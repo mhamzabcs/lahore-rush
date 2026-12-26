@@ -1,0 +1,15 @@
+{
+  "name": "lahore-rush",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lahore Rush — One Night in Lahore: a self-contained procedural 3D night street racer (Three.js + Rapier physics)",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:rapier": "esbuild tools/rapier-entry.js --bundle --minify --format=iife --target=es2020 --legal-comments=none --banner:js=\"/*! Rapier 3D 0.21.0 (@dimforge/rapier3d-compat, Apache-2.0) — embedded WASM vehicle physics for Lahore Rush. Bundled with esbuild; see tools/rapier-entry.js */\" --outfile=rapier.min.js",
+    "start": "node server.js"
+  },
+  "devDependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "esbuild": "0.28.2"
+  }
+}

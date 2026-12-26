@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lahore Rush — One Night in Lahore</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<div id="game">
+  <canvas id="gl"></canvas>
+  <div id="vignette"></div>
+
+  <div id="hud" class="hidden">
+    <!-- top left: position -->
+    <div id="hud-pos" class="panel">
+      <div class="label">POSITION</div>
+      <div class="pos-row">
+        <div id="pos-rank">8<span>/8</span></div>
+        <div class="gaps">
+          <div class="gap"><i class="up">▲</i><b id="gap-ahead">0 m</b><small id="name-ahead">—</small></div>
+          <div class="gap"><i class="dn">▼</i><b id="gap-behind">0 m</b><small id="name-behind">—</small></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- next checkpoint -->
+    <div id="hud-cp" class="panel">
+      <span id="cp-arrow">↑</span>
+      <div class="cp-txt"><b id="cp-dist">0 m</b><small id="cp-label">NEXT CHECKPOINT</small></div>
+    </div>
+
+    <div id="callouts"></div>
+    <div id="drift-live"></div>
+
+    <!-- top right: time -->
+    <div id="hud-time" class="panel tr">
+      <div class="label">TIME</div>
+      <div id="time-val">00:00.00</div>
+      <div id="cp-frac">CHECKPOINT 0/8</div>
+    </div>
+
+    <!-- bottom left: minimap and combo -->
+    <canvas id="minimap" width="804" height="720"></canvas>
+
+    <!-- bottom right: nitro fuel, gear, speed, rev counter -->
+    <canvas id="speedo" width="1200" height="776"></canvas>
+
+    <div id="hint">
+      <kbd>W</kbd>/<kbd>↑</kbd> accelerate &nbsp;·&nbsp; <kbd>S</kbd>/<kbd>↓</kbd> brake &nbsp;·&nbsp; <kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> steer &nbsp;·&nbsp;
+      <kbd>SPACE</kbd> jump &nbsp;·&nbsp; <kbd>C</kbd> handbrake &nbsp;·&nbsp; <kbd>SHIFT</kbd> nitro &nbsp;·&nbsp; <kbd>P</kbd> pause &nbsp;·&nbsp; <kbd>R</kbd> restart &nbsp;·&nbsp; <kbd>M</kbd> mute
+    </div>
+  </div>
+
+  <!-- big center text (countdown, GO, finish, wrong way) -->
+  <div id="overlay-msg"></div>
+
+  <!-- title screen -->
+  <div id="overlay-title" class="overlay">
+    <div class="title-card">
+      <div class="kicker">LAHORE RUSH &nbsp;·&nbsp; NIGHT RUN PROTOTYPE</div>
+      <h1>ONE NIGHT IN<br><em>LAHORE</em></h1>
+      <p class="tag">Rush-hour street race through Lahore after dark. 8 drivers, 8 checkpoints, one winner.</p>
+      <div class="controls">
+        <div><kbd>W</kbd> / <kbd>↑</kbd><span>Accelerate</span></div>
+        <div><kbd>S</kbd> / <kbd>↓</kbd><span>Brake / reverse</span></div>
+        <div><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd><span>Steer</span></div>
+        <div><kbd>SPACE</kbd><span>Jump — hop over cars for bonus points</span></div>
+        <div><kbd>C</kbd><span>Handbrake — drift for points</span></div>
+        <div><kbd>SHIFT</kbd><span>Nitro boost (burns fuel)</span></div>
+        <div><kbd>P</kbd> <kbd>R</kbd> <kbd>M</kbd><span>Pause · Restart · Mute</span></div>
+        <div><kbd>ENTER</kbd><span>Start · race again</span></div>
+      </div>
+      <p class="tips">Slip past rickshaws and jingle trucks for <b>close-call</b> combos, <b>jump</b> clean over cars — and mind the jaywalkers.<!-- Hitting things costs <b>condition</b> — a wrecked car is slow. --></p>
+      <div id="map-bar" class="map-bar"></div>
+      <div class="start">PRESS <kbd>ENTER</kbd> TO START</div>
+      <div class="best" id="title-best"></div>
+      <div class="online-bar"><button id="btn-online" type="button">◉ Online Race with friends <kbd>O</kbd></button></div>
+      <div id="online-panel" class="hidden">
+        <div id="online-form">
+          <div class="row"><label>NAME</label><input id="net-name" maxlength="10" value="PLAYER" spellcheck="false" autocomplete="off"></div>
+          <div class="row"><label>ROOM CODE</label><input id="net-code" maxlength="4" placeholder="ABCD" spellcheck="false" autocomplete="off"><button id="net-join" type="button">Join Room</button></div>
+          <div class="row"><button id="net-create" type="button">Create Room</button><button id="net-close" type="button">Back</button></div>
+          <div id="net-status" class="net-status">Run <code>node server.js</code> and everyone opens the same link: the printed Network one on your Wi-Fi, or a tunnel or hosted address over the internet. One player creates a room and shares the 4-letter code.</div>
+        </div>
+        <div id="online-lobby" class="hidden">
+          <div class="lobby-code">ROOM <b id="lobby-code">----</b></div>
+          <ul id="lobby-players"></ul>
+          <div id="lobby-hint" class="net-status"></div>
+          <div class="row"><button id="net-start" type="button">Start Race ▶</button><button id="net-leave" type="button">Leave Room</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- result screen -->
+  <div id="overlay-result" class="overlay hidden">
+    <div class="result-card">
+      <div class="kicker">RACE COMPLETE</div>
+      <div class="result-top">
+        <div class="result-pos"><small>FINISH POSITION</small><b id="res-pos">1<sup>st</sup><span>/8</span></b></div>
+        <div class="result-times">
+          <div><small>TIME</small><b id="res-time">00:00.00</b></div>
+          <div><small>BEST</small><b id="res-best">00:00.00</b></div>
+          <div><small>SCORE</small><b id="res-score">0</b></div>
+        </div>
+      </div>
+      <div id="res-stats"></div>
+      <div id="res-table"></div>
+      <div class="start" id="res-start">PRESS <kbd>ENTER</kbd> TO RACE AGAIN</div>
+      <div class="best" id="res-online-hint"></div>
+    </div>
+  </div>
+
+  <!-- pause screen -->
+  <div id="overlay-pause" class="overlay hidden">
+    <div class="result-card slim">
+      <div class="kicker">PAUSED</div>
+      <div class="start">PRESS <kbd>P</kbd> TO RESUME</div>
+      <p class="tips">Press <kbd>R</kbd> to restart the race.</p>
+    </div>
+  </div>
+</div>
+
+<script>
+/*__THREE__*/
+</script>
+<script>
+/*__RAPIER__*/
+</script>
+<script>
+/*__GAME__*/
+</script>
+</body>
+</html>
