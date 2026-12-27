@@ -99,7 +99,7 @@ function createPeds() {
   const tmp = {};
   const addPed = (kind, s, d, o) => {
     if (MAP.divided && !(kind === 'crosser' ? [1, -1] : [Math.sign(d)]).every((sd) => world.pavement(s, sd))) return; // side street, underpass or bridge
-    if (kind === 'crosser') while (world.carts.some((c) => Math.abs(c.s - s) < 1.6)) s += 0.5; // not through a fruit cart
+    if (kind === 'crosser') while (world.carts.some((c) => Math.abs(c.s - s) < 1.6) || world.propBlockers.some((b) => Math.abs(b.s - s) < b.halfS + 0.7)) s += 0.5; // not through a cart or street prop
     const side = o.side || 1;
     // strollers turn round where their pavement ends: side streets, ramps, roundabouts
     if (MAP.divided && o.sMin !== undefined) {
@@ -113,6 +113,7 @@ function createPeds() {
     peds.push({
       id, kind, state: 'walk', isPed: true,
       s, d, dirS: o.dirS || 1, dDir: o.dDir || 1, side,
+      homeOut: o.out, out: undefined, // strollers: lateral offset from the kerb, and their current offset while stepping round props
       sMin: o.sMin !== undefined ? o.sMin : s, sMax: o.sMax !== undefined ? o.sMax : s, s0: s, d0: d, dDir0: o.dDir || 1,
       speed: o.speed || 1.3, pauseT: o.pauseT || 0,
       px: 0, py: 0, pz: 0, yaw: 0, rotX: 0, rotZ: 0, groundY: 0,
@@ -133,8 +134,8 @@ function createPeds() {
   for (let s = 34; s < L - 24; s += 62 + R() * 48) {
     const side = R() < 0.5 ? 1 : -1;
     const strip = 12 + R() * 24;
-    const d = edgeD(side, 2.8 + R() * 1.25);
-    addPed('walker', s + R() * 24, d, { side, dirS: R() < 0.5 ? 1 : -1, sMin: s - strip, sMax: s + strip, speed: 1.0 + R() * 0.55 });
+    const out = 2.8 + R() * 1.25;
+    addPed('walker', s + R() * 24, edgeD(side, out), { side, out, dirS: R() < 0.5 ? 1 : -1, sMin: s - strip, sMax: s + strip, speed: 1.0 + R() * 0.55 });
   }
   // 2) people who walk along the kerb lane (just inside the road edge — hittable if you hug the kerb)
   for (let s = 80 + R() * 30; s < L - 60; s += 120 + R() * 70) {
@@ -175,6 +176,7 @@ function resetPeds() {
       pd.d = pd.d0; pd.dDir = pd.dDir0; pd.pauseT = 1 + (pd.id % 5) * 1.1;
     } else {
       pd.s = pd.s0; pd.dirS = 1; pd.pauseT = 0;
+      if (pd.homeOut !== undefined) { pd.out = undefined; pd.d = edgeD(pd.side, pd.homeOut); }
     }
   }
 }
@@ -207,6 +209,16 @@ function updatePeds(dt) {
           pd.s += pd.dirS * pd.speed * dt; moving = 1;
           if (pd.s >= pd.sMax) { pd.s = pd.sMax; pd.dirS = -1; if (pd.kind === 'edge') { pd.pauseT = 0.8 + (pd.id % 3) * 0.5; moving = 0; } }
           else if (pd.s <= pd.sMin) { pd.s = pd.sMin; pd.dirS = 1; if (pd.kind === 'edge') { pd.pauseT = 0.8 + (pd.id % 3) * 0.5; moving = 0; } }
+        }
+        if (pd.homeOut !== undefined) { // strollers: step round street props on the shop side of the pavement
+          let want = pd.homeOut;
+          for (const b of world.propBlockers) {
+            if (b.side !== pd.side || Math.abs(pd.s - b.s) > b.halfS + 0.6) continue;
+            const pass = b.out - b.rOut - 0.36; // kerb side of the prop, with shoulder room
+            if (want > pass) want = pass;
+          }
+          pd.out = pd.out === undefined ? want : damp(pd.out, want, 9, dt);
+          pd.d = edgeD(pd.side, pd.out);
         }
         roadAt(pd.s, pd.d, _PPT);
         pd.px = _PPT.x; pd.pz = _PPT.z;

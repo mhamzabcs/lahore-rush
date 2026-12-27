@@ -19,7 +19,7 @@ const CarPhysics = (() => {
     STIFF: 34, COMP: 4.2, RELAX: 2.6, MAX_SUSP_FORCE: 60000,
     FRIC_F: 3.2, FRIC_R: 3.2, FRIC_HB: 1.2, SIDE_STIFF: 1.0,
     HW: 0.86, HH: 0.27, HL: 2.05, COL_Y: 0.14, DENSITY: 0,
-    TRACK: 0.91, FRONT_Z: 1.42, REAR_Z: -1.40, WHEELBASE: 2.82,
+    TRACK: 0.91, FRONT_Z: 1.28, REAR_Z: -1.22, WHEELBASE: 2.50, // Countach v2 axles
     // powertrain (mirrors the old arcade curves so pace/top speed stay familiar)
     A_NORM: 14.5, A_BOOST: 23.0, VMAX: 46.5, VMAX_BOOST: 57.0,
     BRAKE: 150, HB_BRAKE: 4.0, REVERSE_ACC: 11.0, REVERSE_VMAX: 8.5,
@@ -372,7 +372,9 @@ const CarPhysics = (() => {
   function step(dt, ctrl) {
     if (!ready) return S;
     S.shiftStart = 0; S.shiftEngage = 0; // one-frame gearbox events for audio / camera / HUD
-    const n = Math.max(1, Math.min(8, Math.ceil(dt / CFG.SUBSTEP - 1e-6)));
+    // phones run a single physics substep per 60 fps frame (two at 30 fps) to halve simulation CPU
+    const sub = IS_MOBILE ? 1 / 50 : CFG.SUBSTEP, maxN = IS_MOBILE ? 2 : 8;
+    const n = Math.max(1, Math.min(maxN, Math.ceil(dt / sub - 1e-6)));
     const h = dt / n;
     for (let i = 0; i < n; i++) substep(h, ctrl);
     return read();

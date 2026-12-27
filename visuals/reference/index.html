@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speed FX Reference Board — Lahore Rush</title>
+<style>
+  :root {
+    --bg: #12130f;
+    --panel: #1b1c17;
+    --line: #2e2f27;
+    --ink: #f0eee6;
+    --muted: #9a988c;
+    --accent: #f2b84b;
+    --accent-soft: #3a2f16;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 16px/1.5 "Segoe UI", system-ui, -apple-system, sans-serif;
+    padding: 40px clamp(16px, 4vw, 56px) 72px;
+  }
+  header { max-width: 980px; margin: 0 0 40px; }
+  .kicker {
+    display: inline-block;
+    font: 600 11px/1 ui-monospace, "Cascadia Mono", Consolas, monospace;
+    letter-spacing: .16em;
+    text-transform: uppercase;
+    color: var(--accent);
+    border: 1px solid #5a4720;
+    background: var(--accent-soft);
+    padding: 7px 10px;
+    border-radius: 999px;
+  }
+  h1 {
+    font-size: clamp(32px, 5vw, 56px);
+    line-height: 1.02;
+    letter-spacing: -.03em;
+    margin: 18px 0 14px;
+    font-weight: 800;
+  }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lede { color: var(--muted); font-size: 17px; max-width: 64ch; margin: 0; }
+  .lede a { color: var(--ink); text-decoration-color: var(--accent); text-underline-offset: 4px; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 22px;
+    max-width: 1320px;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .media { background: #0a0b08; border-bottom: 1px solid var(--line); }
+  .media.single img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+  }
+  .media.gifs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1px;
+    background: var(--line);
+  }
+  .media.gifs .gifcell {
+    background:
+      radial-gradient(circle at 50% 50%, #23304a 0%, #10141d 72%);
+    display: grid;
+    place-items: center;
+    padding: 26px 12px;
+    min-height: 210px;
+  }
+  .media.gifs img {
+    width: min(190px, 100%);
+    aspect-ratio: 1;
+    image-rendering: pixelated;
+  }
+  .media .hero-wrap img {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    object-fit: cover;
+    background: #0a0b08;
+  }
+  .media .thumbrow {
+    display: flex;
+    gap: 1px;
+    background: var(--line);
+    border-top: 1px solid var(--line);
+  }
+  .media .thumbrow button {
+    all: unset;
+    cursor: pointer;
+    flex: 1 1 0;
+    min-width: 0;
+    position: relative;
+    background: #0a0b08;
+  }
+  .media .thumbrow img {
+    display: block;
+    width: 100%;
+    height: 64px;
+    object-fit: cover;
+    opacity: .55;
+    transition: opacity .15s ease;
+  }
+  .media .thumbrow button:hover img,
+  .media .thumbrow button[aria-pressed="true"] img { opacity: 1; }
+  .media .thumbrow button[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 2px solid var(--accent);
+    pointer-events: none;
+  }
+
+  .body { padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+  .titlerow { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .num {
+    font: 700 12px/1 ui-monospace, "Cascadia Mono", Consolas, monospace;
+    color: var(--accent);
+    letter-spacing: .08em;
+  }
+  h2 { font-size: 21px; line-height: 1.15; letter-spacing: -.015em; margin: 0; font-weight: 700; }
+  .tag {
+    flex: none;
+    font: 600 10px/1 ui-monospace, "Cascadia Mono", Consolas, monospace;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border: 1px solid var(--line);
+    padding: 5px 7px;
+    border-radius: 5px;
+  }
+  .look { margin: 0; color: #d6d3c7; }
+  .look b { color: var(--ink); font-weight: 600; }
+  .use {
+    margin: 0;
+    background: #151610;
+    border-left: 2px solid var(--accent);
+    padding: 9px 12px;
+    color: var(--muted);
+    font-size: 14px;
+  }
+  .use b { color: var(--accent); font-weight: 600; letter-spacing: .02em; }
+  .src {
+    margin-top: auto;
+    padding-top: 8px;
+    font-size: 12.5px;
+    color: var(--muted);
+  }
+  .src a { color: var(--muted); text-decoration-color: #5a584d; text-underline-offset: 3px; }
+  .src a:hover { color: var(--accent); }
+  footer {
+    max-width: 1320px;
+    margin-top: 34px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 13px;
+  }
+  footer a { color: var(--muted); }
+</style>
+</head>
+<body>
+
+<header>
+  <span class="kicker">Lahore Rush · VFX moodboard</span>
+  <h1>Lines around fast things, <em>in the wild</em></h1>
+  <p class="lede">
+    Eight speed effects, each with a real reference image pulled from the web.
+    Use the captions to decide which ones belong in the game — and how much of each.
+    Files are in <code>visuals/reference/</code>.
+  </p>
+</header>
+
+<main class="grid">
+
+  <!-- 1. Speed lines -->
+  <article class="card">
+    <div class="media gifs">
+      <div class="gifcell"><img src="01a-speed-lines-anime.gif" alt="Animated white anime speed lines, vertical streak style"></div>
+      <div class="gifcell"><img src="01b-speed-lines-radial.gif" alt="Animated white anime speed lines, radial burst style"></div>
+    </div>
+    <div class="body">
+      <div class="titlerow">
+        <div><div class="num">01</div><h2>Speed lines / motion lines</h2></div>
+        <span class="tag">both · stylized</span>
+      </div>
+      <p class="look"><b>What you see:</b> crisp white streaks, no blur — either a side-on dash panel or radial lines bursting from the screen centre. Both previews are animated pixel-art loops (transparent background).</p>
+      <p class="use"><b>In-game:</b> the cheapest, most readable “boost / dash” feedback. Use radial lines for nitrous bursts and edge streaks at top speed; skip them if you want a realistic look.</p>
+      <div class="src">Source: <a href="https://heosphorus.itch.io/speed-line">Heosphorus — Animated Speed Lines (itch.io)</a> · free asset pack, commercial use OK per author</div>
+    </div>
+  </article>
+
+  <!-- 2. Motion blur -->
+  <article class="card" data-gallery>
+    <div class="media">
+      <div class="hero-wrap"><img class="hero" src="02-motion-blur-panning-dtm.jpg" alt="DTM race car panning shot with streaked background"></div>
+      <div class="thumbrow">
+        <button type="button" aria-pressed="true" data-alt="DTM race car panning shot with streaked background"><img src="02-motion-blur-panning-dtm.jpg" alt=""></button>
+        <button type="button" aria-pressed="false" data-alt="Silver DTM car panning shot with blurred background"><img src="02-motion-blur-panning-dtm2.jpg" alt=""></button>
+      </div>
+    </div>
+    <div class="body">
+      <div class="titlerow">
+        <div><div class="num">02</div><h2>Motion blur</h2></div>
+        <span class="tag">both · realistic</span>
+      </div>
+      <p class="look"><b>What you see:</b> the car body stays sharp while the barriers, crowd and asphalt smear into horizontal streaks; the wheels blur into grey discs. That’s a camera panning with the subject.</p>
+      <p class="use"><b>In-game:</b> background/camera blur + wheel spin blur sells raw speed without hiding the car. Keep the hero silhouette sharp — full-frame blur makes gameplay unreadable and can cause motion sickness.</p>
+      <div class="src">Source: <a href="https://commons.wikimedia.org/wiki/File:2023-10-22_Motorsport,_DTM,_Finale_Hockenheimring_2023_1DX_4333.jpg">Wikimedia Commons — DTM Hockenheimring panning shot</a> &amp; <a href="https://commons.wikimedia.org/wiki/File:DTM_car_mercedes2006_Haekkinen2.jpg">DTM Mercedes panning shot</a></div>
+    </div>
+  </article>
+
+  <!-- 3. Streamlines -->
+  <article class="card">
+    <div class="media single">
+      <img src="03-streamlines-model-car.jpg" alt="Model convertible in a wind tunnel with green airflow streamlines wrapping over its body">
+    </div>
+    <div class="body">
+      <div class="titlerow">
+        <div><div class="num">03</div><h2>Streamlines / airflow lines</h2></div>
+        <span class="tag">both · technical</span>
+      </div>
+      <p class="look"><b>What you see:</b> thin green laser-sheet lines flowing over the hood, bending up the windshield and roof, then curling off the rear. Classic wind-tunnel flow visualisation.</p>
+      <p class="use"><b>In-game:</b> great for a garage / tune / “aero analysis” screen or a special ability silhouette. Too busy as a constant effect during racing — if used, keep it faint and only at high speed or on a toggle.</p>
+      <div class="src">Source: <a href="https://commons.wikimedia.org/wiki/File:Aerodynamics_of_model_car.jpg">Wikimedia Commons — Aerodynamics of model car</a></div>
+    </div>
+  </article>
+
+  <!-- 4. Vapor cone -->
+  <article class="card" data-gallery>
+    <div class="media">
+      <div class="hero-wrap"><img class="hero" src="04-vapor-cone-f35.jpg" alt="F-35 fighter jet with a white vapor cone collar around its fuselage"></div>
+      <div class="thumbrow">
+        <button type="button" aria-pressed="true" data-alt="F-35 fighter jet with a white vapor cone collar around its fuselage"><img src="04-vapor-cone-f35.jpg" alt=""></button>
+        <button type="button" aria-pressed="false" data-alt="F/A-18F Super Hornet pulling up with a huge cloud of vapor over its wings"><img src="04-vapor-cone-fa18f.jpg" alt=""></button>
+      </div>
+    </div>
+    <div class="body">
+      <div class="titlerow">
+        <div><div class="num">04</div><h2>Vapor cone (shock collar)</h2></div>
+        <span class="tag">planes · rare</span>
+      </div>
+      <p class="look"><b>What you see:</b> a white cloud shell/ring wrapping the jet as it nears Mach 1 in moist air — the F-35 shot shows it as a dense collar mid-fuselage; the Hornet shot shows the bigger low-pressure cloud during a hard pull-up.</p>
+      <p class="use"><b>In-game:</b> a threshold event, not a constant effect. Fire a 0.5–1.5 s translucent white cone when crossing Mach 1 (or during a jet’s ultimate boost) and it instantly reads as “supersonic”.</p>
+      <div class="src">Source: <a href="https://commons.wikimedia.org/wiki/File:F-35_with_double_vapor_cone,_2016_airshow_RNAF,_Leeuwarden.jpg">Wikimedia Commons — F-35 double vapor cone</a> &amp; <a href="https://commons.wikimedia.org/wiki/File:FA-18F_vapor_over_wings_1.jpg">FA-18F vapor over wings</a></div>
+    </div>
+  </article>
+
+  <!-- 5. Wingtip vortices -->
+  <article class="card" data-gallery>
+    <div class="media">
+      <div class="hero-wrap"><img class="hero" src="05-wingtip-vortices-f15.jpg" alt="F-15 fighter jet with thin white wingtip vortices curling off its wingtips"></div>
+      <div class="thumbrow">
+        <button type="button" aria-pressed="true" data-alt="F-15 fighter jet with thin white wingtip vortices curling off its wingtips"><img src="05-wingtip-vortices-f15.jpg" alt=""></button>
+        <button type="button" aria-pressed="false" data-alt="F/A-18C Hornet with wingtip vapor trails curling over its wings"><img src="05-wingtip-vortices-fa18c.jpg" alt=""></button>
+      </div>
+    </div>
+    <div class="body">
+      <div class="titlerow">
+        <div><div class="num">05</div><h2>Wingtip vortices</h2></div>
+        <span class="tag">planes · turns</span>
+      </div>
+      <p class="look"><b>What you see:</b> two thin white corkscrew trails peeling off the wingtips (F-15, mid-air refuelling) or curling over the wings during a high-G pull (F/A-18C), plus vapor sheets across the wing root.</p>
+      <p class="use"><b>In-game:</b> tie to hard manoeuvres — emit only when G-load or turn rate passes a threshold, fade out quickly. In a dogfight they telegraph “he’s turning hard” better than any HUD arrow.</p>
+      <div class="src">Source: <a href="https://commons.wikimedia.org/wiki/File:F-15_wingtip_vortices.jpg">Wikimedia Commons — F-15 wingtip vortices</a> &amp; <a href="https://commons.wikimedia.org/wiki/File:FA-18C_vapor_LEX_and_wingtip_1.jpg">FA-18C vapor, LEX and wingtip</a></div>
+    </div>
+  </article>
+
+  <!-- 6. Contrails -->
+  <article class="card" data-gallery>
+    <div class="media">
+      <div class="hero-wrap"><img class="hero" src="06-contrails-747.jpg" alt="Boeing 747 with four straight white contrails behind it against blue sky"></div>
+      <div class="thumbrow">
+        <button type="button" aria-pressed="true" data-alt="Boeing 747 with four straight white contrails behind it against blue sky"><img src="06-contrails-747.jpg" alt=""></button>
+        <button type="button" aria-pressed="false" data-alt="Airbus A340 seen from below with four long contrails"><img src="06-contrails-a340.jpg" alt=""></button>
+      </div>
+    </div>
+    <div class="body">
+      <div class="titlerow">
+        <div><div class="num">06</div><h2>Contrails</h2></div>
+        <span class="tag">planes · altitude</span>
+      </div>
+      <p class="look"><b>What you see:</b> two or four straight white plumes streaming from the engines, staying behind in the sky long after the plane has passed. Thick, slightly puffy, and they drift/expand with age.</p>
+      <p class="use"><b>In-game:</b> a persistent ribbon trail at cruising altitude. Great for distant readability (you can spot a rival across the map) and for scale — cheap to do with a fading ribbon mesh.</p>
+      <div class="src">Source: <a href="https://commons.wikimedia.org/wiki/File:Contrail_with_jet_(aka).jpg">Wikimedia Commons — Contrail with jet</a> &amp; <a href="https://commons.wikimedia.org/wiki/File:Contrail.fourengined.arp.jpg">Contrails of an Airbus A340</a></div>
+    </div>
+  </article>
+
+  <!-- 7. Slipstream -->
+  <article class="card" data-gallery>
+    <div class="media">
+      <div class="hero-wrap"><img class="hero" src="07-slipstream-mk8d.png" alt="Mario Kart 8 Deluxe screenshot: faint white wind lines around the kart while drafting behind a rival"></div>
+      <div class="thumbrow">
+        <button type="button" aria-pressed="true" data-alt="Mario Kart 8 Deluxe screenshot: faint white wind lines around the kart while drafting behind a rival"><img src="07-slipstream-mk8d.png" alt=""></button>
+        <button type="button" aria-pressed="false" data-alt="Mario Kart World screenshot: white wind arcs wrapping around the player's kart while slipstreaming"><img src="07-slipstream-mkw.png" alt=""></button>
+      </div>
+    </div>
+    <div class="body">
+      <div class="titlerow">
+        <div><div class="num">07</div><h2>Slipstream / wake (drafting)</h2></div>
+        <span class="tag">both · gameplay</span>
+      </div>
+      <p class="look"><b>What you see:</b> in Mario Kart 8 Deluxe, faint white wind streaks and a shimmering distortion funnel appear around your kart while tucked behind a rival; in Mario Kart World, white wind arcs curl up around the kart and burst when the boost triggers.</p>
+      <p class="use"><b>In-game:</b> this is a mechanic with a visual tell, not just decoration. Charge-up = subtle wind lines curling along the body; release = burst + speed lines for 1–2 s. It teaches players to draft without a tutorial popup.</p>
+      <div class="src">Source: <a href="https://www.mariowiki.com/File:MK8D_Slipstream.png">Super Mario Wiki — MK8D Slipstream</a> &amp; <a href="https://www.mariowiki.com/File:MKW_Slipstream.png">MKW Slipstream</a> (Nintendo screenshots, reference only)</div>
+    </div>
+  </article>
+
+  <!-- 8. Afterburner -->
+  <article class="card" data-gallery>
+    <div class="media">
+      <div class="hero-wrap"><img class="hero" src="08-afterburner-f16.jpg" alt="F-16I taking off with a bright orange afterburner flame shooting from its exhaust"></div>
+      <div class="thumbrow">
+        <button type="button" aria-pressed="true" data-alt="F-16I taking off with a bright orange afterburner flame shooting from its exhaust"><img src="08-afterburner-f16.jpg" alt=""></button>
+        <button type="button" aria-pressed="false" data-alt="F-22 Raptor at dusk with twin glowing afterburner plumes"><img src="08-afterburner-f22.jpg" alt=""></button>
+        <button type="button" aria-pressed="false" data-alt="MiG-17 with a long thin orange afterburner flame trail"><img src="08-afterburner-mig17.jpg" alt=""></button>
+      </div>
+    </div>
+    <div class="body">
+      <div class="titlerow">
+        <div><div class="num">08</div><h2>Afterburner / exhaust streak</h2></div>
+        <span class="tag">both · constant</span>
+      </div>
+      <p class="look"><b>What you see:</b> a bright yellow-orange cone inside the nozzle plus a glowing flame tail behind the jet (F-16 takeoff, F-22 at dusk); the MiG-17 shows the same thing as a long thin orange streak with a blue shock diamond.</p>
+      <p class="use"><b>In-game:</b> the workhorse effect — a stretched additive sprite/ribbon anchored to the exhaust socket, scaled by throttle. Blue-white core for jets, orange for afterburner; add heat shimmer only on the highest tier. It doubles as speed feedback for cars too (boost flame).</p>
+      <div class="src">Source: <a href="https://commons.wikimedia.org/wiki/File:F-16I_Afterburner.jpg">Wikimedia Commons — F-16I Afterburner</a>, <a href="https://commons.wikimedia.org/wiki/File:F-22F119.JPG">F-22 F119</a>, <a href="https://commons.wikimedia.org/wiki/File:MiG-17_afterburner_at_2023_Oshkosh.jpg">MiG-17 afterburner</a></div>
+    </div>
+  </article>
+
+</main>
+
+<footer>
+  Photos from Wikimedia Commons (free licences; check each file page for attribution terms).
+  Speed-line previews © Heosphorus (free asset, commercial use allowed per author).
+  Mario Kart screenshots © Nintendo, included only as visual reference.
+  Full source list: <a href="README.md">README.md</a>.
+</footer>
+
+<script>
+  document.querySelectorAll('[data-gallery]').forEach(function (card) {
+    var hero = card.querySelector('.hero');
+    var buttons = Array.from(card.querySelectorAll('.thumbrow button'));
+    buttons.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var img = btn.querySelector('img');
+        hero.src = img.src;
+        hero.alt = btn.dataset.alt || '';
+        buttons.forEach(function (b) { b.setAttribute('aria-pressed', String(b === btn)); });
+      });
+    });
+  });
+</script>
+</body>
+</html>

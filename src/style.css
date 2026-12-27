@@ -164,3 +164,185 @@ kbd{display:inline-block;font:700 .82em/1 "Arial Narrow",Arial,sans-serif;letter
 #lobby-players li{display:flex;align-items:center;gap:.5vmin;padding:.35vmin 1.1vmin;border-radius:99px;background:rgba(255,255,255,.07);font-size:clamp(11px,1.5vmin,17px);letter-spacing:.08em;font-weight:700}
 #lobby-players li i{width:.85em;height:.85em;border-radius:50%;display:inline-block}
 #lobby-players li.me{background:rgba(255,216,58,.18)}
+
+/* ================= start / resume prompts as real buttons ================= */
+button.start{background:transparent;border-left:0;border-right:0;font-family:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
+button.start:hover,button.start:focus-visible{outline:1px solid rgba(255,216,58,.7);outline-offset:2px}
+.touch-tip{display:none}
+
+/* ================= mobile / touch ================= */
+html,body{touch-action:none;overscroll-behavior:none;-webkit-text-size-adjust:100%}
+#touch-ui{display:none}
+#rotate-hint{display:none}
+
+body.touch{cursor:default}
+body.touch .controls{display:none}
+body.touch .touch-tip{display:block;font-size:clamp(11px,2.1vmin,15px);letter-spacing:.05em;color:#d6dbe3;line-height:1.35;text-transform:none;margin:0 auto 1.6vmin;max-width:44em}
+body.touch .touch-tip b{color:#ffd83a;font-weight:700}
+.title-card:has(#online-panel:not(.hidden)) .touch-tip{display:none}
+
+/* in-race touch controls */
+body.touch #touch-ui{display:block;position:absolute;inset:0;pointer-events:none;z-index:12}
+body.touch{--tc:clamp(58px,17.5vmin,86px)}
+body.touch .tc-cluster{position:absolute;display:flex;pointer-events:none}
+body.touch .tc-left{left:calc(12px + env(safe-area-inset-left));bottom:calc(12px + env(safe-area-inset-bottom));gap:10px}
+body.touch .tc-right{right:calc(12px + env(safe-area-inset-right));bottom:calc(12px + env(safe-area-inset-bottom));flex-direction:column;align-items:flex-end;gap:8px}
+body.touch .tc-row{display:flex;gap:8px;align-items:flex-end;justify-content:flex-end;pointer-events:none}
+body.touch .tc-btn{
+  pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;
+  display:flex;align-items:center;justify-content:center;padding:0;cursor:pointer;
+  font-family:"DIN Condensed","Arial Narrow",Arial,sans-serif;font-weight:700;letter-spacing:.04em;color:#fff;
+  background:rgba(10,13,20,.42);border:1.5px solid rgba(255,255,255,.42);
+  box-shadow:0 2px 10px rgba(0,0,0,.35),inset 0 0 0 1px rgba(0,0,0,.25);
+  text-shadow:0 1px 3px rgba(0,0,0,.85);transition:transform .06s ease,background .06s ease,border-color .06s ease,color .06s ease;
+}
+body.touch .tc-btn.down{background:rgba(255,216,58,.46);border-color:#ffd83a;transform:scale(.94);color:#fff}
+body.touch .tc-steer{width:var(--tc);height:var(--tc);border-radius:50%;font-size:calc(var(--tc)*.34);line-height:1}
+body.touch .tc-small{height:calc(var(--tc)*.54);min-width:calc(var(--tc)*.8);padding:0 8px;border-radius:14px;font-size:clamp(11px,2.6vmin,15px)}
+body.touch .tc-brake{width:calc(var(--tc)*.82);height:calc(var(--tc)*.82);border-radius:50%;font-size:clamp(11px,2.5vmin,15px);line-height:1.05;text-align:center}
+body.touch .tc-gas{width:var(--tc);height:var(--tc);border-radius:50%;font-size:clamp(13px,3vmin,18px);border-color:rgba(255,216,58,.72)}
+body.touch .tc-actions{position:absolute;left:50%;bottom:calc(10px + env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:8px;pointer-events:none}
+body.touch .tc-actions button{
+  pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;
+  width:38px;height:34px;padding:0;border-radius:10px;border:1px solid rgba(255,255,255,.32);background:rgba(10,13,20,.42);color:#fff;
+  font:700 15px/1 "Arial Narrow",Arial,sans-serif;display:flex;align-items:center;justify-content:center;cursor:pointer;
+}
+body.touch .tc-actions button.down{background:rgba(255,216,58,.46);border-color:#ffd83a}
+
+/* compact in-race HUD so the touch controls have the bottom corners */
+body.touch #hint{display:none}
+body.touch #hud-pos{left:calc(8px + env(safe-area-inset-left));top:calc(6px + env(safe-area-inset-top));transform:scale(.8);transform-origin:top left}
+body.touch #hud-time{right:calc(8px + env(safe-area-inset-right));top:calc(6px + env(safe-area-inset-top));transform:scale(.8);transform-origin:top right}
+body.touch #hud-cp{top:calc(4px + env(safe-area-inset-top));transform:translateX(-50%) scale(.8);transform-origin:top center}
+body.touch #minimap{left:calc(8px + env(safe-area-inset-left));top:calc(64px + env(safe-area-inset-top));bottom:auto;height:clamp(78px,23vh,124px);opacity:.94}
+body.touch #speedo{right:calc(8px + env(safe-area-inset-right));top:calc(62px + env(safe-area-inset-top));bottom:auto;height:clamp(68px,20vh,106px);opacity:.95}
+body.touch #callouts{top:17%;width:92vw}
+body.touch .callout{padding:.55vmin 1.8vmin .55vmin 1vmin}
+body.touch .callout b{font-size:clamp(15px,4.2vmin,28px)}
+body.touch .callout small{font-size:clamp(10px,2.8vmin,15px)}
+body.touch #overlay-msg{font-size:clamp(76px,24vmin,220px)}
+
+/* title / result / pause overlays need to scroll on phones and keep the big buttons tappable */
+body.touch .overlay{align-items:flex-start;overflow-y:auto;-webkit-overflow-scrolling:touch;touch-action:pan-y;
+  padding:max(8px,env(safe-area-inset-top)) 6px max(12px,env(safe-area-inset-bottom))}
+body.touch .title-card{width:min(760px,96vw);margin:auto;padding:12px 14px 14px;border-radius:12px}
+body.touch .kicker{font-size:10px;letter-spacing:.24em;margin-bottom:5px}
+body.touch .title-card h1{font-size:clamp(34px,9.2vmin,76px)}
+body.touch .tag{font-size:clamp(11px,2.2vmin,15px);margin:7px auto 9px}
+body.touch .tips{font-size:clamp(10px,2vmin,14px);margin-bottom:1.2vmin}
+body.touch .map-bar{gap:8px;margin-bottom:1.2vmin}
+body.touch .map-bar button{padding:5px 8px;gap:8px;font-size:clamp(11px,2.1vmin,16px)}
+body.touch .map-bar canvas{width:clamp(34px,8.5vmin,56px);height:clamp(34px,8.5vmin,56px)}
+body.touch .map-bar small{font-size:.7em}
+body.touch .map-bar .credit{font-size:9px}
+body.touch .start{font-size:clamp(17px,4.2vmin,28px);padding:8px 18px}
+body.touch .start kbd{display:none}
+body.touch .best{margin-top:8px;font-size:11px}
+body.touch .online-bar{margin-top:8px}
+body.touch .online-bar button,body.touch #online-panel button{padding:8px 12px;font-size:13px}
+body.touch .online-bar kbd{display:none}
+body.touch #online-panel{padding:8px 10px;margin-top:8px}
+body.touch #online-panel .row{margin:5px 0;gap:6px}
+body.touch #online-panel input{font-size:16px;padding:7px 8px}
+body.touch #online-panel .net-status{font-size:11px}
+body.touch .result-card{width:min(720px,96vw);margin:auto;padding:12px 12px 14px;border-radius:12px}
+body.touch .result-card.slim{width:min(520px,94vw)}
+body.touch .result-card .kicker{margin-bottom:4px}
+body.touch .result-top{margin:.6vmin 0 1vmin;gap:2.4vmin}
+body.touch .result-pos b{font-size:clamp(42px,11vmin,92px)}
+body.touch .result-times{gap:2vmin}
+body.touch .result-times b{font-size:clamp(16px,4vmin,28px)}
+body.touch #res-stats{gap:1.2vmin;margin-bottom:1vmin;font-size:clamp(9px,2.1vmin,13px)}
+body.touch #res-table{max-height:26vh;overflow-y:auto;margin-bottom:1.2vmin;font-size:clamp(11px,2.4vmin,15px);touch-action:pan-y}
+body.touch #res-table .row{padding:3px 6px}
+body.touch #res-start{margin-bottom:4px}
+body.touch #btn-resume{margin-bottom:8px}
+
+/* rotate prompt: only on touch devices held in portrait */
+body.touch #rotate-hint{position:absolute;left:50%;top:calc(66px + env(safe-area-inset-top));transform:translateX(-50%);z-index:25;
+  background:rgba(10,12,16,.86);border:1px solid rgba(255,216,58,.55);color:#ffd83a;padding:5px 12px;border-radius:999px;
+  font-size:11px;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;pointer-events:auto;cursor:pointer}
+@media (orientation:portrait){ body.touch #rotate-hint:not(.hidden){display:block} body.touch .tc-actions{bottom:calc(var(--tc) + 26px + env(safe-area-inset-bottom))} }
+body.touch #rotate-hint.hidden{display:none !important}
+
+/* very short landscape phones: trim the title screen further */
+@media (orientation:landscape) and (max-height:460px){
+  body.touch .title-card{padding:9px 12px 11px}
+  body.touch .title-card h1{font-size:clamp(30px,8.4vmin,52px)}
+  body.touch .tips{display:none}
+  body.touch .touch-tip{margin-bottom:1vmin}
+  body.touch .tag{margin:5px auto 7px}
+  body.touch .kicker{margin-bottom:3px}
+  body.touch .map-bar{margin-bottom:8px}
+  body.touch #online-panel{margin-top:6px}
+  body.touch #online-panel .net-status{display:none}
+}
+
+/* ================= carbon callouts (small text, stacked just above the minimap) ================= */
+#callouts{
+  position:absolute; left:3vmin; bottom:calc(2vmin + clamp(190px,29.6vmin,400px) + 10px); top:auto; transform:none;
+  display:flex; flex-direction:column; align-items:flex-start; gap:4px;
+  width:auto; max-width:min(360px,36vw); pointer-events:none; z-index:11;
+}
+.callout{
+  display:flex; align-items:center; gap:6px; padding:4px 9px 4px 7px; margin:0; border-radius:4px;
+  border:1px solid rgba(255,255,255,.13); border-left:2px solid #ffd83a;
+  background-color:#131519;
+  background-image:
+    repeating-linear-gradient(45deg, rgba(255,255,255,.055) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(-45deg, rgba(0,0,0,.55) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, rgba(38,41,47,.96), rgba(14,16,19,.96));
+  box-shadow:0 2px 7px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.05);
+  transform:none; white-space:nowrap; animation:cInCarbon .18s ease-out both;
+}
+.callout > div{display:flex; align-items:baseline; gap:6px; min-width:0}
+.callout.out{animation:cOutCarbon .24s ease-in both}
+.callout i{display:block; flex:none; width:3px; min-width:3px; height:1.55em; border-radius:1px; background:#ffd83a; transform:none}
+.callout b{display:inline; font-size:clamp(11px,1.35vmin,15px); line-height:1.15; font-weight:700; font-style:normal; letter-spacing:.085em; transform:none; text-shadow:0 1px 2px rgba(0,0,0,.8); color:#f3f4f6; text-transform:uppercase}
+.callout small{display:inline; font-size:clamp(9px,1.12vmin,12.5px); line-height:1.15; font-weight:700; letter-spacing:.055em; color:#98a0ab; transform:none; margin-left:0; text-shadow:none; text-transform:uppercase}
+.callout.good{border-left-color:#7bd66b}.callout.good i{background:#7bd66b}
+.callout.bad{border-left-color:#ff5638}.callout.bad i{background:#ff5638}
+.callout.drift{border-left-color:#ff7ad9}.callout.drift i{background:#ff7ad9}
+.callout.big b{font-size:clamp(11px,1.35vmin,15px)}
+@keyframes cInCarbon{from{opacity:0;transform:translateX(-8px)}to{opacity:1;transform:none}}
+@keyframes cOutCarbon{to{opacity:0;transform:translateX(-6px)}}
+
+/* ================= v2 touch controls layout ================= */
+body.touch{--tc:clamp(62px,19vmin,92px)}
+body.touch .tc-cluster{gap:8px}
+body.touch .tc-left{flex-direction:column; align-items:flex-start; gap:8px}
+body.touch .tc-right{align-items:stretch; gap:8px; width:calc(var(--tc)*1.82 + 8px)}
+body.touch .tc-row{gap:8px}
+body.touch .tc-row-top{width:100%; justify-content:space-between}
+body.touch .tc-row-top .tc-small{flex:1 1 0; min-width:0}
+body.touch .tc-row-pedals{align-items:flex-end; justify-content:flex-end}
+body.touch .tc-nitro{
+  width:100%; height:calc(var(--tc)*0.64); border-radius:14px; flex-direction:column; gap:1px;
+  border-color:rgba(95,227,240,.82); background:rgba(8,34,44,.58); color:#eaffff;
+}
+body.touch .tc-nitro span{font-size:clamp(14px,3.5vmin,20px); letter-spacing:.1em; line-height:1}
+body.touch .tc-nitro small{font-size:clamp(8px,1.9vmin,11px); letter-spacing:.12em; color:#5fe3f0; font-weight:700; line-height:1}
+body.touch .tc-nitro.down{background:rgba(24,190,220,.45); border-color:#5fe3f0; transform:scale(.97)}
+body.touch .tc-btn.down{transition:none}
+
+/* mobile HUD: left column = position / carbon callouts / minimap / steering; callouts sit just above the minimap */
+body.touch #minimap{
+  left:calc(10px + env(safe-area-inset-left)); top:auto;
+  bottom:calc(26px + env(safe-area-inset-bottom) + var(--tc) * 1.62);
+  height:clamp(74px,22vh,112px); opacity:.94;
+}
+body.touch #callouts{
+  left:calc(12px + env(safe-area-inset-left)); top:auto;
+  bottom:calc(34px + env(safe-area-inset-bottom) + var(--tc) * 1.62 + clamp(74px,22vh,112px));
+  width:auto; max-width:min(280px,62vw); transform:none; align-items:flex-start; gap:3px;
+}
+body.touch .callout{padding:3px 7px 3px 6px; gap:5px; max-width:100%}
+body.touch .callout > div{gap:5px; flex-wrap:wrap; row-gap:0}
+body.touch .callout b{font-size:clamp(10px,2.35vmin,13px); letter-spacing:.07em}
+body.touch .callout small{font-size:clamp(8.5px,2vmin,11px); letter-spacing:.045em}
+body.touch .callout.big b{font-size:clamp(10px,2.35vmin,13px)}
+
+/* portrait: action buttons clear of the steering / pedal clusters */
+@media (orientation:portrait){
+  body.touch .tc-actions{bottom:calc(env(safe-area-inset-bottom) + 14px + var(--tc) * 1.62 + 12px)}
+}

@@ -2,14 +2,17 @@
    GAME: renderer, entities, physics, AI, race flow
    ========================================================= */
 const canvas = $('gl');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+let renderScale = 1; // reduced automatically on slow phones (see frame() in 50_boot.js)
+const DPR_CAP = IS_MOBILE ? 1.6 : 2;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: !IS_MOBILE, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, DPR_CAP) * renderScale);
 renderer.setSize(innerWidth, innerHeight, false);
 renderer.outputEncoding = THREE.sRGBEncoding;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.15;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+// phones skip the real-time shadow pass completely (vehicle contact blobs still ground everything)
+renderer.shadowMap.enabled = !IS_MOBILE;
+renderer.shadowMap.type = IS_MOBILE ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 const FOG_COLOR = 0x574a3e; // smog lit by street lamps, matched to the sky just above the horizon
@@ -17,13 +20,17 @@ scene.fog = new THREE.Fog(FOG_COLOR, 15, 520);
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 4200);
 
 /* =========================================================
-   POST-FX: custom HDR bloom (bright-pass → separable blur → composite with sRGB encode)
+   POST-FX: custom HDR bloom (bright-pass → 3 widening separable gaussian blurs at 1/4 res → composite with sRGB encode)
    ========================================================= */
 const PostFX = (() => {
-  let rtScene = null, rtA = null, rtB = null, postScene = null, postCam = null, quad = null;
-  let mBright = null, mBlur = null, mComp = null;
-  let hdr = false, ok = false, bloomDiv = 4;
-  const THRESHOLD = 0.92, STRENGTH = 0.75;
+  let rtScene = null, rtA = null, rtB = null, rtRefl = null, rtReflB = null, rtVol = null, rtCone = null, postScene = null, postCam = null, quad = null;
+  let mBright = null, mBlur = null, mComp = null, mVol = null;
+  let hdr = false, ok = false, bloomDiv = IS_MOBILE ? 6 : 4, volOK = false;
+  const THRESHOLD = 0.92, STRENGTH = 0.95, CLIP_BIAS = 0.003, REFL_BLUR = 2.2;
+  const VOL_DENSITY = 0.019, VOL_AMBIENT = 1.0, VOL_MAX_DIST = 130; // smog in-scattering gain / ground haze / scattering reach (m)
+  // virtual camera for the wet road's mirror pass (reflected across the tangent road plane) and its scratch
+  const vCam = new THREE.PerspectiveCamera(), _cp = new THREE.Vector3(), _cf = new THREE.Vector3(), _cu = new THREE.Vector3();
+  const _rot = new THREE.Matrix4(), _plane = new THREE.Plane(), _clip = new THREE.Vector4(), _q = new THREE.Vector4(), _tm = new THREE.Matrix4(), _vis = [];
   const vert = `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
   const brightFrag = `
     varying vec2 vUv; uniform sampler2D tSrc; uniform float threshold;
@@ -44,7 +51,7 @@ const PostFX = (() => {
       gl_FragColor = vec4(s, 1.0);
     }`;
   const compFrag = `
-    varying vec2 vUv; uniform sampler2D tScene, tBloom; uniform float strength, rush, time;
+    varying vec2 vUv; uniform sampler2D tScene, tBloom, tVol, tCone; uniform float strength, rush, burst, aspect, time;
     vec3 toSRGB(vec3 c){ return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(0.4166667)) - 0.055, step(vec3(0.0031308), c)); }
     void main(){
       vec2 q = vUv - 0.5;
@@ -55,10 +62,27 @@ const PostFX = (() => {
         vec2 dv = w * smoothstep(0.2, 0.6, r) * rush * 0.17;
         float j = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
         vec3 a = vec3(0.0);
-        for (int k = 0; k < 8; k++) a += min(texture2D(tScene, vUv - dv * (float(k) + j) * 0.125).rgb, vec3(4.0));
-        c = mix(c, a * 0.125, smoothstep(0.22, 0.32, r));
+        for (int k = 0; k < ${IS_MOBILE ? 4 : 8}; k++) a += min(texture2D(tScene, vUv - dv * (float(k) + j) * ${IS_MOBILE ? '0.25' : '0.125'}).rgb, vec3(4.0));
+        c = mix(c, a * ${IS_MOBILE ? '0.25' : '0.125'}, smoothstep(0.22, 0.32, r));
       }
       c += texture2D(tBloom, vUv).rgb * strength;
+      c += texture2D(tVol, vUv).rgb + texture2D(tCone, vUv).rgb; // volumetric smog scattering + ray-integrated light volumes
+      if (burst > 0.01) { // short anime-style burst: crisp cyan-white radial lines rush outward from the vanishing point on nitro engage / pull-out
+        vec2 bw = (vUv - vec2(0.5, 0.52)) * vec2(aspect, 1.0);
+        float br = length(bw);
+        float ang = atan(bw.y, bw.x);
+        float cells = 58.0;
+        float ct = ang * cells / 6.28318530718;
+        float ci = floor(ct);
+        float h1 = fract(sin(ci * 127.1 + 3.17) * 43758.5453);
+        float h2 = fract(sin(ci * 311.7 + 71.3) * 24634.6345);
+        float cf = abs(fract(ct) - 0.5);
+        float line = smoothstep(0.105, 0.02, cf) * step(0.6, h1);
+        float flow = fract(br * (1.1 + h2 * 1.8) - time * (2.6 + h1 * 2.4) + h2 * 8.0);
+        float dash = smoothstep(0.02, 0.14, flow) * (1.0 - smoothstep(0.52, 0.86, flow));
+        float win = smoothstep(0.32, 0.56, br) * (1.0 - smoothstep(1.02, 1.3, br));
+        c += vec3(0.62, 0.88, 1.0) * (line * dash * win * burst * (0.5 + 0.5 * h2) * 0.85);
+      }
       c *= 1.0 - 0.55 * dot(q, q) * smoothstep(0.1, 0.5, dot(q, q)) * 2.0; // soft vignette
       // grade: slightly drained colour, faintly cool shadows and warm lights, lamps and neon keep theirs, film grain (which also hides banding in the sky)
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -67,15 +91,45 @@ const PostFX = (() => {
       gl_FragColor = vec4(toSRGB(c) + (fract(sin(dot(gl_FragCoord.xy, vec2(39.34, 11.135)) + time) * 43758.5453) - 0.5) * 0.028, 1.0);
     }`;
   function makeTargets(w, h) {
-    if (rtScene) { rtScene.dispose(); rtA.dispose(); rtB.dispose(); }
+    if (rtScene) { if (rtScene.depthTexture) rtScene.depthTexture.dispose(); rtScene.dispose(); rtA.dispose(); rtB.dispose(); }
+    if (rtRefl) { rtRefl.dispose(); rtReflB.dispose(); rtRefl = rtReflB = null; }
+    if (rtVol) { rtVol.dispose(); rtVol = null; }
+    if (rtCone) { rtCone.dispose(); rtCone = null; }
     const bw = Math.max(64, Math.round(w / bloomDiv)), bh = Math.max(64, Math.round(h / bloomDiv));
     const base = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, format: THREE.RGBAFormat, stencilBuffer: false };
     hdr = renderer.capabilities.isWebGL2 && (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
     const type = hdr ? THREE.HalfFloatType : THREE.UnsignedByteType;
-    rtScene = new THREE.WebGLRenderTarget(w, h, Object.assign({}, base, { type, depthBuffer: true, samples: renderer.capabilities.isWebGL2 ? 2 : 0 }));
+    const webgl2 = renderer.capabilities.isWebGL2;
+    // phones skip the heavy smog-scattering + light-cone passes, the planar wet-road mirror and MSAA
+    volOK = webgl2 && hdr && !IS_MOBILE; // depth texture + float targets: the volumetric passes need WebGL2
+    const sceneOpts = Object.assign({}, base, { type, depthBuffer: true, samples: webgl2 && !IS_MOBILE ? 2 : 0 });
+    if (volOK) { // scene depth for the smog scattering pass and the light volumes' occlusion clip
+      const dt = new THREE.DepthTexture(w, h);
+      dt.type = THREE.UnsignedIntType; dt.minFilter = dt.magFilter = THREE.NearestFilter;
+      sceneOpts.depthTexture = dt;
+    }
+    rtScene = new THREE.WebGLRenderTarget(w, h, sceneOpts);
     rtA = new THREE.WebGLRenderTarget(bw, bh, Object.assign({}, base, { type, depthBuffer: false }));
     rtB = new THREE.WebGLRenderTarget(bw, bh, Object.assign({}, base, { type, depthBuffer: false }));
+    if (volOK) {
+      rtVol = new THREE.WebGLRenderTarget(Math.max(64, w >> 1), Math.max(64, h >> 1), Object.assign({}, base, { type, depthBuffer: false, stencilBuffer: false }));
+      rtCone = new THREE.WebGLRenderTarget(w, h, Object.assign({}, base, { type, depthBuffer: false, stencilBuffer: false }));
+    }
+    // half-res mirror target for the wet road; needs WebGL2 + a float colour buffer, otherwise the road keeps the previous-frame bloom reflection
+    let refl = null;
+    if (renderer.capabilities.isWebGL2 && hdr && !IS_MOBILE) {
+      try {
+        const rw = Math.max(64, w >> 1), rh = Math.max(64, h >> 1);
+        rtRefl = new THREE.WebGLRenderTarget(rw, rh, Object.assign({}, base, { type, depthBuffer: true }));
+        rtReflB = new THREE.WebGLRenderTarget(rw, rh, Object.assign({}, base, { type, depthBuffer: false }));
+        refl = rtRefl;
+      } catch (err) {
+        console.warn('Planar reflection target failed, wet road uses the bloom fallback', err);
+        if (rtRefl) rtRefl.dispose(); if (rtReflB) rtReflB.dispose(); rtRefl = rtReflB = null;
+      }
+    }
     if (mBright) mBright.uniforms.threshold.value = hdr ? THRESHOLD : 0.6;
+    world.wet.planar.value = refl ? 1 : 0;
   }
   function init() {
     try {
@@ -83,7 +137,17 @@ const PostFX = (() => {
       postScene = new THREE.Scene();
       mBright = new THREE.ShaderMaterial({ uniforms: { tSrc: { value: null }, threshold: { value: THRESHOLD } }, vertexShader: vert, fragmentShader: brightFrag, depthTest: false, depthWrite: false });
       mBlur = new THREE.ShaderMaterial({ uniforms: { tSrc: { value: null }, dir: { value: new THREE.Vector2() } }, vertexShader: vert, fragmentShader: blurFrag, depthTest: false, depthWrite: false });
-      mComp = new THREE.ShaderMaterial({ uniforms: { tScene: { value: null }, tBloom: { value: null }, strength: { value: STRENGTH }, rush: { value: 0 }, time: { value: 0 } }, vertexShader: vert, fragmentShader: compFrag, depthTest: false, depthWrite: false });
+      mComp = new THREE.ShaderMaterial({ uniforms: { tScene: { value: null }, tBloom: { value: null }, tVol: { value: VOL.blackTex }, tCone: { value: VOL.blackTex }, strength: { value: STRENGTH }, rush: { value: 0 }, burst: { value: 0 }, aspect: { value: 1 }, time: { value: 0 } }, vertexShader: vert, fragmentShader: compFrag, depthTest: false, depthWrite: false });
+      // half-res smog scattering: analytic in-scattering of the nearby lamps / signs / billboards along each view ray
+      mVol = new THREE.ShaderMaterial({
+        uniforms: {
+          tDepth: { value: null }, tFogNoise: { value: VOL.noiseTex }, uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
+          uCamPos: { value: new THREE.Vector3() }, uNear: { value: 0.3 }, uFar: { value: 4200 }, uTime: { value: 0 },
+          uDensity: { value: VOL_DENSITY }, uAmbient: { value: VOL_AMBIENT }, uMaxDist: { value: VOL_MAX_DIST },
+          uLCount: { value: 0 }, uLPos: { value: VOL.lightPos }, uLCol: { value: VOL.lightCol }, uLRange: { value: VOL.lightRange },
+        },
+        vertexShader: vert, fragmentShader: VOL.volFrag, depthTest: false, depthWrite: false,
+      });
       quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mComp);
       quad.frustumCulled = false;
       postScene.add(quad);
@@ -96,37 +160,127 @@ const PostFX = (() => {
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     makeTargets(Math.max(2, size.x), Math.max(2, size.y));
   }
+  /* mirror plane = tangent plane of the road under the player: height from heightAt(s), tilted by the grade along the heading.
+     Following the player keeps the mirror exact on flat road, the flyover/bridge ramps and the underpass floor. */
+  function syncPlane() {
+    const wet = world.wet, s = clamp(P.s, 0, route.L), g = gradeAt(s), a = roadAngle(s);
+    wet.planeP.value.set(P.x, heightAt(s), P.z);
+    wet.planeN.value.set(-g * Math.sin(a), 1, -g * Math.cos(a)).normalize();
+  }
+  /* planar mirror for the wet road: render the city from the camera reflected across wet.planeP / wet.planeN into rtRefl,
+     clip everything behind the mirror with an oblique near plane, blur it so the road reads soft smeared streaks, and hand
+     the shader the texture matrix. Runs before the main scene render, with the shadow map updated once for both passes. */
+  function mirrorPass() {
+    const wet = world.wet, pn = wet.planeN.value, pp = wet.planeP.value;
+    _cp.setFromMatrixPosition(camera.matrixWorld);
+    _rot.extractRotation(camera.matrixWorld);
+    _cf.set(0, 0, -1).applyMatrix4(_rot).add(_cp); // world point the camera looks at
+    _cu.set(0, 1, 0).applyMatrix4(_rot);           // camera up
+    _cu.addScaledVector(pn, -2 * _cu.dot(pn));     // reflect a direction across the plane
+    _cp.addScaledVector(pn, -2 * ((_cp.x - pp.x) * pn.x + (_cp.y - pp.y) * pn.y + (_cp.z - pp.z) * pn.z));
+    _cf.addScaledVector(pn, -2 * ((_cf.x - pp.x) * pn.x + (_cf.y - pp.y) * pn.y + (_cf.z - pp.z) * pn.z));
+    vCam.position.copy(_cp);
+    vCam.up.copy(_cu);
+    vCam.lookAt(_cf);
+    vCam.near = camera.near; vCam.far = camera.far; vCam.layers.mask = camera.layers.mask;
+    vCam.updateMatrixWorld();
+    vCam.projectionMatrix.copy(camera.projectionMatrix);
+    _plane.setFromNormalAndCoplanarPoint(pn, pp).applyMatrix4(vCam.matrixWorldInverse);
+    _clip.set(_plane.normal.x, _plane.normal.y, _plane.normal.z, _plane.constant);
+    const e = vCam.projectionMatrix.elements;
+    _q.set((Math.sign(_clip.x) + e[8]) / e[0], (Math.sign(_clip.y) + e[9]) / e[5], -1, (1 + e[10]) / e[14]);
+    _clip.multiplyScalar(2 / _clip.dot(_q));
+    e[2] = _clip.x; e[6] = _clip.y; e[10] = _clip.z + 1 - CLIP_BIAS; e[14] = _clip.w;
+    vCam.projectionMatrixInverse.copy(vCam.projectionMatrix).invert();
+    _tm.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(vCam.projectionMatrix).multiply(vCam.matrixWorldInverse);
+    wet.reflVP.value.copy(_tm);
+    const skip = wet.skip;
+    for (let i = 0; i < skip.length; i++) { _vis[i] = skip[i].visible; skip[i].visible = false; }
+    try { renderer.setRenderTarget(rtRefl); renderer.render(scene, vCam); }
+    finally { for (let i = 0; i < skip.length; i++) skip[i].visible = _vis[i]; }
+    quad.material = mBlur;
+    mBlur.uniforms.tSrc.value = rtRefl.texture; mBlur.uniforms.dir.value.set(REFL_BLUR / rtRefl.width, 0);
+    renderer.setRenderTarget(rtReflB); renderer.render(postScene, postCam);
+    mBlur.uniforms.tSrc.value = rtReflB.texture; mBlur.uniforms.dir.value.set(0, REFL_BLUR / rtRefl.height);
+    renderer.setRenderTarget(rtRefl); renderer.render(postScene, postCam);
+  }
   function render() {
+    world.wet.time.value = performance.now() * 0.001; // drives rain ripples / shimmer on damp surfaces (see world.wet.setWeather)
     if (!ok) { renderer.setRenderTarget(null); renderer.render(scene, camera); return; }
-    world.wet.tRefl.value = rtA.texture; // last frame's glow, seen from last frame's camera
-    renderer.setRenderTarget(rtScene);
-    renderer.render(scene, camera);
-    world.wet.reflVP.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    camera.updateMatrixWorld();
+    const wet = world.wet, sm = renderer.shadowMap, auto = sm.autoUpdate;
+    let planar = false;
+    syncPlane();
+    const pn = wet.planeN.value, pp = wet.planeP.value;
+    const abovePlane = (camera.position.x - pp.x) * pn.x + (camera.position.y - pp.y) * pn.y + (camera.position.z - pp.z) * pn.z;
+    if (rtRefl && wet.planar.value > 0.5 && abovePlane > 0.05) {
+      sm.autoUpdate = false; sm.needsUpdate = true; // sun shadow map once per frame: the mirror pass builds it, the main pass reuses it
+      try { mirrorPass(); planar = true; }
+      catch (err) { console.warn('Planar reflection pass failed, wet road uses the bloom fallback', err); rtRefl.dispose(); if (rtReflB) rtReflB.dispose(); rtRefl = rtReflB = null; wet.planar.value = 0; sm.needsUpdate = true; }
+    }
+    wet.bloomVP.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    wet.tBloom.value = rtA.texture; // previous frame's blurred glow, read by the fallback path (no planar target, camera behind the mirror plane, or when the pass fails)
+    if (planar) { wet.uPlanar.value = 1; wet.tRefl.value = rtRefl.texture; }
+    else { wet.uPlanar.value = 0; wet.tRefl.value = rtA.texture; wet.reflVP.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse); }
+    try {
+      renderer.setRenderTarget(rtScene);
+      renderer.render(scene, camera);
+    } finally { sm.autoUpdate = auto; }
+    const vol = volOK && rtVol && rtCone;
+    if (vol) {
+      // 1) half-res smog scattering: analytic in-scattering from the nearest lamps / signs / billboards + drifting ground haze
+      const vu = mVol.uniforms;
+      vu.tDepth.value = rtScene.depthTexture;
+      vu.uInvProj.value.copy(camera.projectionMatrixInverse);
+      vu.uCamWorld.value.copy(camera.matrixWorld);
+      vu.uCamPos.value.setFromMatrixPosition(camera.matrixWorld);
+      vu.uNear.value = camera.near; vu.uFar.value = camera.far;
+      vu.uTime.value = wet.time.value % 1000;
+      vu.uLCount.value = VOL.collectLights(vu.uCamPos.value, world.fogLights, racerFogLights());
+      quad.material = mVol;
+      renderer.setRenderTarget(rtVol); renderer.render(postScene, postCam);
+      // 2) additive light volumes (lamp shafts, headlight beams): layer 1 only, occluded analytically with the scene depth
+      VOL.updateConeView(camera, rtScene.depthTexture, rtScene.width, rtScene.height, wet.time.value, true);
+      sm.autoUpdate = false; sm.needsUpdate = false;
+      try {
+        renderer.setRenderTarget(rtCone);
+        camera.layers.set(1);
+        renderer.render(scene, camera);
+      } finally { camera.layers.set(0); sm.autoUpdate = auto; }
+    }
     mComp.uniforms.time.value = performance.now() * 0.001 % 10;
     mComp.uniforms.rush.value = race.state === 'TITLE' ? 0 : P.rush;
+    mComp.uniforms.burst.value = race.state === 'TITLE' ? 0 : (P.lineBurst || 0);
+    mComp.uniforms.aspect.value = rtScene.width / rtScene.height;
     quad.material = mBright; mBright.uniforms.tSrc.value = rtScene.texture;
     renderer.setRenderTarget(rtA); renderer.render(postScene, postCam);
-    const bw = rtA.width, bh = rtA.height;
-    for (let i = 0; i < 2; i++) {
+    // three separable gaussian H/V passes, each wider than the last (tight core + wide soft halo); all at 1/4 resolution
+    const blurPasses = IS_MOBILE ? 2 : 3, bw = rtA.width, bh = rtA.height;
+    for (let i = 0; i < blurPasses; i++) {
+      const step = 1 + i * (IS_MOBILE ? 1.25 : 0.85);
       quad.material = mBlur;
-      mBlur.uniforms.tSrc.value = rtA.texture; mBlur.uniforms.dir.value.set((1 + i * 0.8) / bw, 0);
+      mBlur.uniforms.tSrc.value = rtA.texture; mBlur.uniforms.dir.value.set(step / bw, 0);
       renderer.setRenderTarget(rtB); renderer.render(postScene, postCam);
-      mBlur.uniforms.tSrc.value = rtB.texture; mBlur.uniforms.dir.value.set(0, (1 + i * 0.8) / bh);
+      mBlur.uniforms.tSrc.value = rtB.texture; mBlur.uniforms.dir.value.set(0, step / bh);
       renderer.setRenderTarget(rtA); renderer.render(postScene, postCam);
     }
     quad.material = mComp;
     mComp.uniforms.tScene.value = rtScene.texture; mComp.uniforms.tBloom.value = rtA.texture;
+    mComp.uniforms.tVol.value = vol ? rtVol.texture : VOL.blackTex;
+    mComp.uniforms.tCone.value = vol ? rtCone.texture : VOL.blackTex;
     renderer.setRenderTarget(null); renderer.render(postScene, postCam);
   }
-  return { init, resize, render, isHDR: () => hdr };
+  return { init, resize, render, isHDR: () => hdr, isVolumetric: () => volOK };
 })();
 
 addEventListener('resize', () => {
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, DPR_CAP) * renderScale);
   renderer.setSize(innerWidth, innerHeight, false);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   PostFX.resize();
 });
+addEventListener('orientationchange', () => setTimeout(() => dispatchEvent(new Event('resize')), 250));
 
 /* lights — night: pale moonlight key + grey smog fill; neon comes from emissive materials + bloom */
 scene.add(new THREE.HemisphereLight(0x8b919c, 0x4a4038, 0.72));
@@ -134,13 +288,14 @@ const sun = new THREE.DirectionalLight(0xb9c4d6, 0.5);
 sun.position.set(-95, 100, -65);
 scene.add(sun);
 scene.add(new THREE.AmbientLight(0x35343a, 0.3));
-/* bounce lights: warm white & sodium fills from the city ahead — they only hit lit materials (car bodies, props), not the unlit facades */
-const neonRimA = new THREE.DirectionalLight(0xffdcb0, 0.13); neonRimA.position.set(-70, 45, 90); scene.add(neonRimA);
-const neonRimB = new THREE.DirectionalLight(0xff8a5c, 0.12); neonRimB.position.set(80, 30, 60); scene.add(neonRimB);
+/* bounce lights: warm white & sodium fills from the city ahead — they only hit lit materials (car bodies, props), not the unlit facades.
+   Phones skip the two bounce directionals and the two local point lights: every PBR pixel saves four light evaluations. */
+const neonRimA = new THREE.DirectionalLight(0xffdcb0, 0.13); neonRimA.position.set(-70, 45, 90); if (!IS_MOBILE) scene.add(neonRimA);
+const neonRimB = new THREE.DirectionalLight(0xff8a5c, 0.12); neonRimB.position.set(80, 30, 60); if (!IS_MOBILE) scene.add(neonRimB);
 /* sun shadows: an orthographic shadow frustum that follows the player (snapped to a grid to stop shimmer) */
 const SUN_DIR = new THREE.Vector3(-0.62, 0.66, -0.42).normalize(); // afternoon sun from the right-hand side, ~41° up
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.castShadow = !IS_MOBILE;
+sun.shadow.mapSize.set(IS_MOBILE ? 1024 : 2048, IS_MOBILE ? 1024 : 2048);
 sun.shadow.camera.near = 30;
 sun.shadow.camera.far = 380;
 sun.shadow.camera.left = -88; sun.shadow.camera.right = 88;
@@ -161,12 +316,19 @@ function updateSun() {
 /* world */
 const world = buildWorld(scene);
 const L = world.L;
+VOL.addShafts(scene, world.shafts); // volumetric lamp cones / underpass beams (drawn on layer 1 by PostFX)
+// Static city geometry never moves: compute its world matrices once and skip it in every per-frame scene graph traversal.
+scene.updateMatrixWorld(true);
+for (const o of scene.children.slice()) {
+  if (o === world.sky || o.isLight || o === sun.target) continue;
+  o.matrixWorldAutoUpdate = false;
+}
 
 /* real headlights for the player: they light traffic, walls and barriers as you close in */
 const headlight = new THREE.SpotLight(0xffe2b0, 0, 62, 0.5, 0.75, 1.1);
 /* the street lamp and the shop sign nearest the car: their light sweeps over the paint as you pass */
 const lampLight = new THREE.PointLight(0xffb070, 0, 26, 1.4), signLight = new THREE.PointLight(0xffffff, 0, 17, 1.4);
-scene.add(lampLight, signLight);
+if (!IS_MOBILE) scene.add(lampLight, signLight);
 function sweepLight(light, list, power) {
   let b = null, bd = 1e9, next = 1e9;
   for (const o of list) { if (Math.abs(o.s - P.s) > 30) continue; const d = Math.hypot(o.x - P.x, o.z - P.z); if (d < bd) { next = bd; bd = d; b = o; } else if (d < next) next = d; }
@@ -174,8 +336,22 @@ function sweepLight(light, list, power) {
   if (b) { light.position.set(b.x, b.y, b.z); light.color.setRGB(...b.c); }
 }
 function updateCarLights() {
+  if (IS_MOBILE) return;
   sweepLight(lampLight, world.lamps, 1.5);
   sweepLight(signLight, world.signs, 1.1);
+}
+/* racer headlamps as smog lights: the lamps' glow in the haze around every car whose beams are on */
+const _fogV = new THREE.Vector3(), racerFog = [];
+function racerFogLights() {
+  racerFog.length = 0;
+  for (const r of racers) {
+    const beams = r.car.group.userData.beams;
+    if (!beams || !beams[0].visible) continue;
+    r.car.group.updateMatrixWorld();
+    _fogV.set(0, 0.55, r.halfLen + 0.1).applyMatrix4(r.car.group.matrixWorld);
+    racerFog.push({ x: _fogV.x, y: _fogV.y, z: _fogV.z, r: 1.0, g: 0.82, b: 0.58, power: r.isPlayer ? 0.55 : 0.35, soft: 0.8 });
+  }
+  return racerFog;
 }
 
 /* image-based lighting: build a PMREM environment map from a painted street at night so car paint, glass & rims reflect it */
@@ -216,13 +392,16 @@ const PLAYER_COLOR = 0x8e1420;
 /* jump tuning: apex = JUMP_V² / (2 × 17 m/s² Rapier gravity) ≈ 1.9 m, air time ≈ 0.95 s — clears cars & AI, not trucks/buses */
 const JUMP_V = 8.2;
 const JUMP_KEYS = ['Space']; // SPACE = jump; handbrake/drift moved to C
+/* raw-speed wind streamers (slipFx): start curling off the car at ~137 km/h, fully developed at ~216 km/h */
+const WIND_V0 = 38, WIND_V1 = 60; // m/s
+function speedWind(v) { const t = clamp((Math.abs(v) - WIND_V0) / (WIND_V1 - WIND_V0), 0, 1); return t * t * (3 - 2 * t); }
 
 const P = {
   x: 0, z: 0, heading: 0, vx: 0, vz: 0, steer: 0, vF: 0, vL: 0, s: 0, d: 0, si: 0, hb: false,
   y: 0, vy: 0, grounded: true, jumpCool: 0, pitch: 0, airTime: 0, hops: 0, spinVel: 0,
   gear: 1, rpm: 0.18, shifting: false, shiftDir: 0, surge: 0, shiftKick: 0, shiftJerk: 0,
   condition: 100, fuel: 100, nitroActive: false, peds: 0,
-  draft: 0, draftCool: 0, rush: 0, // slipstream 0..1, and how strongly the screen edges streak
+  draft: 0, draftCool: 0, slipBurst: 0, lineBurst: 0, inTow: false, rush: 0, // slipstream 0..1, pull-out wind burst, radial speed-line burst, and how strongly the screen edges streak
   gy: 0, slope: 0, camGy: 0, // road height under the car, its pitch, and the height the camera last followed
   driftActive: false, driftPts: 0, driftTime: 0, driftsBanked: 0,
   combo: 0, comboT: 0, score: 0, nearMisses: 0, overtakes: 0, crashes: 0, topSpeed: 0,
@@ -231,10 +410,16 @@ const P = {
   smokeAcc: 0, halfLen: CAR_PROFILES.roadster.halfLen, halfWid: CAR_PROFILES.roadster.halfWid,
 };
 
-const playerCar = makeCar({ color: PLAYER_COLOR, plate: 'LEA 786', glow: 0x18e0ff, flames: true });
+const playerCar = makeCar({ color: PLAYER_COLOR, plate: 'LEA 786', glow: 0x18e0ff, flames: true, jetFlame: true });
 scene.add(playerCar.group);
+const slipFx = makeSlipstreamFx();
+playerCar.group.add(slipFx.mesh);
+const _slipCam = new THREE.Vector3();
 headlight.position.set(0, 0.9, 2.1); headlight.target.position.set(0, 0.35, 22);
 playerCar.group.add(headlight, headlight.target);
+// phones: the additive headlight beam quad still throws light on the road, but skip the real SpotLight — it costs
+// a per-pixel light evaluation on every PBR surface (road, cars, props) across the frame
+if (IS_MOBILE) headlight.visible = false;
 // the player can jump, so the car pitches about its local X axis and the blob shadow stays on the road
 playerCar.group.rotation.order = 'YXZ';
 const playerBody = playerCar.bodyG;           // sprung body shell (visual lean / squat)
@@ -321,6 +506,8 @@ function spawnTraffic() {
           len: def.l, wid: def.w, halfLen: def.l / 2, halfWid: def.w / 2,
           group: makeTrafficMesh(kind, vi), nmCool: -9, relPrev: 0,
         };
+        const grp = e.group;
+        grp.traverse((o) => { if (o !== grp) { o.updateMatrix(); o.matrixAutoUpdate = false; } }); // children keep static local poses; only the group moves
         scene.add(e.group);
         traffic.push(e);
         s += def.l + rand(stepMin, stepMax) * thin;
@@ -457,6 +644,9 @@ const skids = (() => {
     },
   };
 })();
+// road-hugging decals stay out of the wet road's mirror pass (they are re-shown right after it)
+world.wet.skip.push(playerShadow, skids.mesh);
+for (const g of [playerCar.group, ...aiRacers.map((a) => a.car.group)]) world.wet.skip.push(g.userData.shadow, ...g.userData.beams);
 
 /* ---------------------------------------------------------
    RACE STATE
@@ -482,14 +672,32 @@ function placeCar(group, s, d) {
   placeOnRoad(group, _T, _T.a);
 }
 
-/* nitro trails grow out of the tail lamps and shrink back; without dt they switch at once (resets) */
+/* nitro afterburner: twin jets grow out of the exhaust pipes, flicker, and fade back when the boost lifts; without dt they switch at once (resets) */
 function setFlames(car, on, dt) {
+  const now = performance.now() * 0.001;
   car.flames.forEach((f, i) => {
-    const k = f.userData.k = dt ? damp(f.userData.k || 0, on ? 1 : 0, on ? 7 : 5, dt) : +on;
+    const u = f.userData;
+    const k = u.k = dt ? damp(u.k || 0, on ? 1 : 0, on ? 8 : 6, dt) : +on;
     f.visible = k > 0.02;
-    f.scale.z = 2.4 * k * (1 + 0.06 * Math.sin(performance.now() * 0.04 + i * 2));
-    f.material.opacity = k * rand(0.88, 1);
+    if (!f.visible) return;
+    const flick = 1 + 0.055 * Math.sin(now * 43 + u.phase) + 0.04 * Math.sin(now * 79 + u.phase * 1.7 + i);
+    const len = (2.05 + 0.95 * k) * k * flick;
+    u.outer.scale.z = len;
+    u.outer.material.opacity = k * (0.8 + 0.16 * flick);
+    u.core.scale.z = len * (0.5 + 0.06 * Math.sin(now * 59 + i * 2.3));
+    u.core.material.opacity = k * (0.85 + 0.1 * Math.sin(now * 67 + u.phase));
+    const gs = (0.4 + 0.34 * k) * (1 + 0.08 * Math.sin(now * 53 + u.phase));
+    u.glow.scale.set(gs, gs, 1);
+    u.glow.material.opacity = k * 0.9;
   });
+  if (car.flamePool) {
+    const k = car.flames.length ? car.flames[0].userData.k || 0 : 0;
+    car.flamePool.visible = k > 0.02;
+    if (car.flamePool.visible) {
+      car.flamePool.material.opacity = k * 0.85;
+      car.flamePool.scale.set(3.0 + 0.5 * k, 1, 4.4 + 1.2 * k);
+    }
+  }
 }
 
 function resetRace() {
@@ -514,7 +722,7 @@ function resetRace() {
   P.combo = 0; P.comboT = 0; P.score = 0; P.nearMisses = 0; P.overtakes = 0; P.crashes = 0; P.topSpeed = 0;
   P.rank = 8; P.lastRank = 8; P.wrongWayT = 0; P.wrongWayShown = false; P.hitCool = 0; P.slowT = 0; repairCar(playerCar.group);
   P.camYaw = _T.a; P.rubCool = 0; P.camShake = 0; P.finishRank = 0; P.finishTime = null; P.smokeAcc = 0; P.hb = false;
-  P.draft = 0; P.draftCool = 0; P.rush = 0; skids.clear();
+  P.draft = 0; P.draftCool = 0; P.slipBurst = 0; P.lineBurst = 0; P.inTow = false; P.rush = 0; slipFx.reset(); skids.clear();
   P.y = 0; P.gy = 0; P.slope = 0; P.camGy = 0; P.vy = 0; P.grounded = true; P.jumpCool = 0; P.pitch = 0; P.airTime = 0; P.hops = 0;
   P.gear = 1; P.rpm = 0.18; P.shifting = false; P.shiftDir = 0; P.surge = 0; P.shiftKick = 0; P.shiftJerk = 0;
   playerRacer.s = P.s; playerRacer.d = P.d; playerRacer.finish = null; playerRacer.relPrev = 0; playerRacer.nmCool = -9;
@@ -580,7 +788,7 @@ function updatePlayer(dt) {
   // nitro / fuel decision uses last frame's forward speed (same rule as the old arcade model)
   const vF0 = P.vF;
   const boosting = wantNitro && P.fuel > 0.6 && vF0 > 4 && thr > 0;
-  if (boosting && !P.nitroActive) audio.nitroOn();
+  if (boosting && !P.nitroActive) { audio.nitroOn(); P.lineBurst = 1; } // nitro engage: crisp radial speed-line burst
   P.nitroActive = boosting;
   const condFactor = 0.64 + 0.36 * (P.condition / 100);
 
@@ -593,7 +801,14 @@ function updatePlayer(dt) {
   }
   P.draft = damp(P.draft, tow, tow ? 1.6 : 2.5, dt);
   P.draftCool = Math.max(0, P.draftCool - dt);
-  if (P.draft > 0.75 && !P.draftCool) { P.draftCool = 8; callout('SLIPSTREAM!', 'PULL OUT AND PASS', 'good'); }
+  P.lineBurst = Math.max(0, P.lineBurst - dt * 2.3);
+  P.slipBurst = Math.max(0, P.slipBurst - dt * 2.8);
+  if (tow) P.inTow = true;
+  else if (P.inTow) { // pulling out of the tow: one wind burst + radial speed-line flash
+    P.inTow = false;
+    if (P.draft > 0.36) { P.slipBurst = 1; P.lineBurst = Math.max(P.lineBurst, 0.72); }
+  }
+  if (P.draft > 0.75 && !P.draftCool) { P.draftCool = 8; P.lineBurst = Math.max(P.lineBurst, 0.5); callout('SLIPSTREAM!', 'PULL OUT AND PASS', 'good'); }
   // ---- hills: gravity along the road, exaggerated so a short ramp is felt
   const push = CarPhysics.CFG.G * Math.sin(P.slope) * 2.4 + P.draft * 3.2;
 
@@ -742,6 +957,10 @@ function updatePlayer(dt) {
   setFlames(playerCar, P.nitroActive, dt);
   const slipA = P.vF > 4 ? clamp(Math.atan2(P.vL, P.vF), -0.5, 0.5) : 0; // in a slide the trails follow the way the car moves
   playerCar.flames.forEach((f) => { f.rotation.y = slipA; });
+  // slipstream wind lines around the player's car (camera in car-local space keeps the ribbons facing the view)
+  playerCar.group.updateMatrixWorld();
+  _slipCam.copy(camera.position); playerCar.group.worldToLocal(_slipCam);
+  slipFx.update(dt, P.draft, speedWind(P.vF), P.slipBurst, _slipCam, live);
   playerRacer.s = P.s; playerRacer.d = P.d;
 }
 
@@ -766,6 +985,7 @@ function setupTrafficLights() {
   trafficBeams = new THREE.InstancedMesh(bGeo, bMat, N);
   trafficBeams.frustumCulled = false; trafficBeams.renderOrder = 3;
   trafficBeams.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  world.wet.skip.push(trafficBeams);
   const lGeo = new THREE.PlaneGeometry(1, 1);
   const lMat = new THREE.MeshBasicMaterial({ map: makeGlowTex(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
   trafficLamps = new THREE.InstancedMesh(lGeo, lMat, N * 4);
@@ -996,21 +1216,46 @@ function updateAI(dt) {
 /* ---------------------------------------------------------
    TRAFFIC
    --------------------------------------------------------- */
-/* nearest vehicle ahead of traffic car `e` in its lane (drives car-following) */
+/* nearest vehicle ahead of traffic car `e` in its lane (drives car-following).
+   Uses the per-frame s-sorted traffic list and active-crosser list (set in updateTraffic) so it only visits nearby cars
+   instead of scanning the whole fleet and every pedestrian for every vehicle. */
+let _trafficSorted = [], _crossers = [], _trafficMaxLen = Math.max(...Object.values(TRAFFIC_DEFS).map((d) => d.l));
+function _lowerBoundS(arr, s) {
+  let lo = 0, hi = arr.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid].s < s) lo = mid + 1; else hi = mid; }
+  return lo;
+}
 function trafficObstacleAhead(e, maxLook) {
   let best = null, bestGap = maxLook;
-  const eDir = e.dir;
-  for (const o of traffic) {
-    if (o === e || o.dir !== eDir) continue;
-    const ds = (o.s - e.s) * eDir;
-    if (ds <= 0 || ds - (e.len + o.len) * 0.5 > bestGap) continue;
-    if (Math.abs(o.d - e.d) > 2.3) continue;
-    const gap = ds - (e.len + o.len) * 0.5;
-    if (gap < bestGap) { bestGap = gap; best = o; }
+  const eDir = e.dir, arr = _trafficSorted, N = arr.length;
+  const reach = maxLook + (e.len + _trafficMaxLen) * 0.5;
+  if (eDir > 0) {
+    let i = _lowerBoundS(arr, e.s);
+    while (i < N && arr[i].s <= e.s) i++;
+    for (; i < N; i++) {
+      const o = arr[i], ds = o.s - e.s;
+      if (ds > reach) break;
+      if (o === e || o.dir !== 1) continue;
+      if (ds - (e.len + o.len) * 0.5 > bestGap) continue;
+      if (Math.abs(o.d - e.d) > 2.3) continue;
+      const gap = ds - (e.len + o.len) * 0.5;
+      if (gap < bestGap) { bestGap = gap; best = o; }
+    }
+  } else {
+    let i = _lowerBoundS(arr, e.s) - 1;
+    while (i >= 0 && arr[i].s >= e.s) i--;
+    for (; i >= 0; i--) {
+      const o = arr[i], ds = e.s - o.s;
+      if (ds > reach) break;
+      if (o === e || o.dir !== -1) continue;
+      if (ds - (e.len + o.len) * 0.5 > bestGap) continue;
+      if (Math.abs(o.d - e.d) > 2.3) continue;
+      const gap = ds - (e.len + o.len) * 0.5;
+      if (gap < bestGap) { bestGap = gap; best = o; }
+    }
   }
   // yielding to jaywalkers on the carriageway
-  for (const pd of peds) {
-    if (pd.kind !== 'crosser' || pd.state !== 'walk' || !pedIsOnRoad(pd)) continue;
+  for (const pd of _crossers) {
     const ds = (pd.s - e.s) * eDir;
     if (ds <= 0 || ds - e.len * 0.5 > bestGap) continue;
     if (Math.abs(pd.d - e.d) > 1.9) continue;
@@ -1109,11 +1354,19 @@ function collideTrafficRacer(e, a) {
   a.thinkT = 0; a.hitT = Math.max(a.hitT, 0.5);
 }
 function resolveTrafficWorldCollisions() {
-  const T = traffic;
-  for (let i = 0; i < T.length; i++) {
+  // sweep the s-sorted fleet: only neighbours within 19 m can overlap (was an all-pairs loop of ~50k checks/frame)
+  const T = traffic.slice().sort((a, b) => a.s - b.s), N = T.length;
+  for (let i = 0; i < N; i++) {
     const e = T[i];
-    for (const a of aiRacers) collideTrafficRacer(e, a);
-    for (let j = i + 1; j < T.length; j++) collideTrafficPair(e, T[j]);
+    for (const a of aiRacers) {
+      if (Math.abs(a.s - e.s) <= 15 && Math.abs(a.d - e.d) <= 2.8) collideTrafficRacer(e, a);
+    }
+    for (let j = i + 1; j < N; j++) {
+      const o = T[j];
+      if (o.s - e.s > 19) break;
+      if (Math.abs(o.d - e.d) > 2.9) continue;
+      collideTrafficPair(e, o);
+    }
   }
 }
 
@@ -1158,6 +1411,10 @@ function followHost(e, dt) {
 
 function updateTraffic(dt) {
   const guest = net.guest();
+  // spatial snapshots for this frame: s-sorted fleet + pedestrians actually crossing the carriageway
+  _trafficSorted = traffic.slice().sort((a, b) => a.s - b.s);
+  _crossers = [];
+  for (const pd of peds) if (pd.kind === 'crosser' && pd.state === 'walk' && pedIsOnRoad(pd)) _crossers.push(pd);
   // 1) car-following (IDM) + simple lane changes when stuck behind a slow vehicle
   for (const e of traffic) {
     if (e.hazT > 0) e.hazT -= dt;
@@ -1638,6 +1895,122 @@ function setPaused(on) {
     race.paused = false;
     $('overlay-pause').classList.add('hidden');
   }
+  const pb = document.querySelector('#touch-ui [data-act="pause"]');
+  if (pb) pb.textContent = on ? '▶' : 'II';
+}
+
+/* ---------------------------------------------------------
+   MOBILE / TOUCH CONTROLS
+   --------------------------------------------------------- */
+function requestMobileFullscreen() {
+  if (!IS_TOUCH) return;
+  try {
+    const el = document.documentElement;
+    if (!document.fullscreenElement && el.requestFullscreen) {
+      const p = el.requestFullscreen({ navigationUI: 'hide' });
+      if (p && p.catch) p.catch(() => {});
+    }
+  } catch (e) { /* fullscreen not available */ }
+  try {
+    if (screen.orientation && screen.orientation.lock) {
+      const p = screen.orientation.lock('landscape');
+      if (p && p.catch) p.catch(() => {});
+    }
+  } catch (e) { /* orientation lock not available */ }
+}
+
+function initTouchControls() {
+  if (IS_MOBILE) {
+    const bs0 = $('btn-start'), rs0 = $('res-start'), br0 = $('btn-resume');
+    if (bs0) bs0.textContent = 'TAP TO START';
+    if (rs0) rs0.textContent = 'TAP TO RACE AGAIN';
+    if (br0) br0.textContent = 'TAP TO RESUME';
+    const tip = document.querySelector('#overlay-pause .tips');
+    if (tip) tip.textContent = 'Use ↻ to restart the race.';
+  }
+  const bs = $('btn-start');
+  if (bs) bs.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (race.state === 'TITLE' && !net.uiOpen) { requestMobileFullscreen(); startRace(); }
+  });
+  const rs = $('res-start');
+  if (rs) rs.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (race.state === 'RESULT' && !net.racing) { requestMobileFullscreen(); restartToCountdown(); }
+  });
+  const br = $('btn-resume');
+  if (br) br.addEventListener('click', (e) => { e.preventDefault(); setPaused(false); });
+  const pauseOv = $('overlay-pause');
+  if (pauseOv) pauseOv.addEventListener('click', (e) => { if (race.paused && e.target === pauseOv) setPaused(false); });
+
+  const touchUi = $('touch-ui');
+  if (!touchUi) return;
+  touchUi.addEventListener('contextmenu', (e) => e.preventDefault());
+  // held driving buttons: pointer capture keeps multi-touch steering + throttle + nitro + jump working independently.
+  // The NITRO button carries data-gas: holding it presses both ShiftLeft and KeyW, so nitro alone accelerates + boosts.
+  const activePointers = new Map();
+  const touchHeld = Object.create(null);
+  const acquire = (code) => {
+    touchHeld[code] = (touchHeld[code] || 0) + 1;
+    input.press(code);
+  };
+  const drop = (code) => {
+    touchHeld[code] = Math.max(0, (touchHeld[code] || 0) - 1);
+    if (!touchHeld[code]) input.release(code);
+  };
+  const releasePointer = (pointerId) => {
+    const rec = activePointers.get(pointerId);
+    if (!rec) return;
+    activePointers.delete(pointerId);
+    rec.btn.classList.remove('down');
+    rec.codes.forEach(drop);
+  };
+  touchUi.querySelectorAll('[data-key]').forEach((btn) => {
+    const codes = [btn.getAttribute('data-key')];
+    if (btn.hasAttribute('data-gas')) codes.push('KeyW');
+    btn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      releasePointer(e.pointerId);
+      try { btn.setPointerCapture(e.pointerId); } catch (err) {}
+      btn.classList.add('down');
+      activePointers.set(e.pointerId, { btn, codes });
+      codes.forEach(acquire);
+      try { if (navigator.vibrate) navigator.vibrate(5); } catch (err) { /* no haptics */ }
+    });
+    btn.addEventListener('lostpointercapture', (e) => releasePointer(e.pointerId));
+    btn.addEventListener('dragstart', (e) => e.preventDefault());
+  });
+  const globalUp = (e) => releasePointer(e.pointerId);
+  addEventListener('pointerup', globalUp, true);
+  addEventListener('pointercancel', globalUp, true);
+  addEventListener('blur', () => { for (const pid of [...activePointers.keys()]) releasePointer(pid); });
+  // small action buttons: pause / restart / mute
+  touchUi.addEventListener('pointerdown', (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    e.preventDefault();
+    btn.classList.add('down');
+    const act = btn.getAttribute('data-act');
+    if (act === 'pause') {
+      if (!net.racing && (race.state === 'RACE' || race.state === 'COUNTDOWN' || race.state === 'FINISHED' || race.paused)) setPaused(!race.paused);
+    } else if (act === 'restart') {
+      if (!net.racing && race.state !== 'TITLE') { if (race.paused) setPaused(false); restartToCountdown(); }
+    } else if (act === 'mute') {
+      audio.toggleMute();
+      btn.textContent = audio.muted ? '✕' : '♪';
+    }
+    try { if (navigator.vibrate) navigator.vibrate(7); } catch (err) { /* no haptics */ }
+  });
+  const clearAct = (e) => { const btn = e.target.closest && e.target.closest('[data-act]'); if (btn) btn.classList.remove('down'); };
+  addEventListener('pointerup', clearAct, true);
+  addEventListener('pointercancel', clearAct, true);
+  // rotate hint on portrait phones
+  const rh = $('rotate-hint');
+  if (rh) {
+    rh.addEventListener('pointerdown', (e) => { e.preventDefault(); rh.classList.add('hidden'); });
+    setTimeout(() => rh.classList.add('hidden'), 10000);
+  }
+  if (audio.muted) { const mb = touchUi.querySelector('[data-act="mute"]'); if (mb) mb.textContent = '✕'; }
 }
 
 /* ---------------------------------------------------------

@@ -2,7 +2,8 @@
    VEHICLES: shared vehicle materials + low-poly traffic
    ========================================================= */
 /* Scraped paint: `scuff` (0..1 per vertex, added by dentCar) wears the paint through to primer and bare metal in streaks.
-   Undamaged geometry has no such attribute and WebGL then reads 0, so every car shares one shader. */
+   Undamaged geometry has no such attribute and WebGL then reads 0, so every car shares one shader.
+   scWorn/scBare are left in scope for the material wrappers: the scrape rim is primer, its core bare metal. */
 function scuffable(mat, extra = '') {
   mat.onBeforeCompile = (sh) => {
     sh.vertexShader = 'attribute float scuff; varying float vScuff; varying vec3 vScP;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vScuff = scuff; vScP = position;');
@@ -10,22 +11,90 @@ function scuffable(mat, extra = '') {
       float scH(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
       float scN(vec2 p){ vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * f); return mix(mix(scH(i), scH(i + vec2(1.0, 0.0)), f.x), mix(scH(i + vec2(0.0, 1.0)), scH(i + 1.0), f.x), f.y); }
     ` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      float scWorn = 0.0, scBare = 0.0;
       if (vScuff > 0.01) {
         float n = scN(vec2((vScP.x + vScP.z) * 2.6, vScP.y * 46.0)) * 0.6 + scN(vec2((vScP.x - vScP.z) * 8.0, vScP.y * 12.0)) * 0.4;
-        float worn = smoothstep(0.0, 0.12, vScuff - n);
+        float edge = vScuff - n, worn = smoothstep(0.0, 0.12, edge);
         vec3 metal = mix(vec3(0.02), vec3(0.17, 0.17, 0.18), scN(vec2((vScP.x + vScP.z) * 3.0, vScP.y * 60.0)));
         diffuseColor.rgb = mix(diffuseColor.rgb, metal, worn);
         totalEmissiveRadiance *= 1.0 - 0.8 * worn;
+        scWorn = worn; scBare = smoothstep(0.05, 0.11, edge);
       }` + extra);
   };
   return mat;
 }
 const _matCache = {};
+/* Car paint: glossy metallic base + three procedural layers in model space (the GLB has no uvs), all pure ALU:
+   per-car wear (dull blotches, road film low on the body), hairline scratches (long, diagonal, wash-swirl arcs) and bump from the
+   scratch height. Paint colours, scratch colours and seeds are uniforms set per material, so every racer shares one program. */
+let _paintSeq = 0;
+const _PAINT_DUST = new THREE.Vector3(0.052, 0.043, 0.034), _PAINT_CHALK = new THREE.Vector3(0.33, 0.34, 0.36); // road film and pale scratch tint (linear)
 function paintMat(color) {
   const key = 'p' + color;
   if (!_matCache[key]) {
     const c = new THREE.Color(color), l = c.r * 0.3 + c.g * 0.6 + c.b * 0.1; c.lerp(new THREE.Color(l, l, l), 0.06).multiplyScalar(0.55); // real paint is duller than the HUD colour
-    _matCache[key] = scuffable(new THREE.MeshStandardMaterial({ color: c, metalness: 0.45, roughness: 0.16, envMapIntensity: 1.6, emissive: c, emissiveIntensity: 0.03 }));
+    const m = scuffable(new THREE.MeshStandardMaterial({ color: c, metalness: 0.45, roughness: 0.16, envMapIntensity: 1.6, emissive: c, emissiveIntensity: 0.03 }));
+    const rnd = mulberry32(((color | 0) ^ 0x9e3779b9) + ++_paintSeq * 7919);
+    const seed = { value: new THREE.Vector4(1 + rnd() * 37, 1 + rnd() * 37, 1 + rnd() * 37, 1 + rnd() * 37) }; // domain offsets so rivals differ
+    const wear = { value: 0.28 + rnd() * 0.6 }; // how tired this paint is (dull area + scratch density)
+    const dust = { value: _PAINT_DUST }, chalk = { value: _PAINT_CHALK }, base = m.onBeforeCompile;
+    m.onBeforeCompile = (sh) => {
+      base(sh);
+      Object.assign(sh.uniforms, { uPaintSeed: seed, uPaintWear: wear, uPaintDust: dust, uPaintChalk: chalk });
+      sh.vertexShader = 'varying vec3 vScV;\n' + sh.vertexShader.replace('vScP = position;', 'vScP = position; vScV = (modelViewMatrix * vec4(position, 1.0)).xyz;');
+      sh.fragmentShader = `uniform vec4 uPaintSeed; uniform float uPaintWear; uniform vec3 uPaintDust, uPaintChalk; varying vec3 vScV;
+        float cpH3(vec3 p){ p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+        float cpN3(vec3 p){ vec3 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * f);
+          return mix(mix(mix(cpH3(i), cpH3(i + vec3(1.0, 0.0, 0.0)), f.x), mix(cpH3(i + vec3(0.0, 1.0, 0.0)), cpH3(i + 1.0), f.x), f.y),
+                     mix(mix(cpH3(i + vec3(0.0, 0.0, 1.0)), cpH3(i + vec3(1.0, 0.0, 1.0)), f.x), mix(cpH3(i + vec3(0.0, 1.0, 1.0)), cpH3(i + 1.0), f.x), f.y), f.z); }
+      ` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      // ambient wear: two octaves of 3D noise in model space (x forward, y up, z sideways) shifted by the car's seed
+      vec3 cpW = vScP * vec3(0.82, 1.15, 0.82) + uPaintSeed.xyz * 17.0;
+      float cpBig = cpN3(cpW) * 0.62 + cpN3(cpW * 2.6 + 4.1) * 0.38;
+      float cpDull = smoothstep(0.40, 0.70, cpBig + (uPaintWear - 0.55) * 0.45); // oxidised, dull patches
+      float cpSill = smoothstep(0.62, 0.20, vScP.y) * smoothstep(0.25, 0.72, cpBig + 0.2); // road film climbing from the sills
+      float cpGrime = clamp(cpDull * 0.7 + cpSill * 0.65, 0.0, 1.0);
+      // panel coords: x along the car, y + z wraps from sills over the roof, so scratches stay continuous across panels.
+      // cpPx = metres per pixel: ridges widen to ~1.6 px with fwidth so hairlines neither alias nor vanish with distance
+      vec2 cpQ = vec2(vScP.x, vScP.y + vScP.z * 0.85) + uPaintSeed.xy * 9.0;
+      float cpPx = length(fwidth(cpQ)), cpHalo = smoothstep(0.015, 0.45, vScuff), cpFar = 1.0 - smoothstep(0.03, 0.12, cpPx);
+      float cpDens = 0.3 + 0.7 * cpDull + 2.0 * cpHalo, cpSwD = 0.55 + 0.35 * cpDull + 1.6 * cpHalo; // more on worn panels and around crash scrapes
+      // long hairline scratches along the car: 0.5 level-sets of noise stretched ~40:1, bent by a slow domain warp, in patches
+      vec2 cpWq = vec2(scN(cpQ * 1.7 + 1.3), scN(cpQ * 1.9 + 7.1)) - 0.5;
+      float cpN1 = scN(vec2(cpQ.x * 0.5, cpQ.y * 21.0 + cpQ.x * 1.2) + cpWq * vec2(1.8, 3.6));
+      float cpL1 = (1.0 - smoothstep(0.0, max(0.032, fwidth(cpN1) * 0.8), abs(cpN1 - 0.5))) * smoothstep(0.42, 0.68, scN(cpQ * 1.15 + 13.0));
+      // shorter cross scratches, rotated ~34° across the panels
+      vec2 cpWq2 = vec2(scN(cpQ * 2.3 + 31.7), scN(cpQ * 2.1 + 17.4)) - 0.5;
+      vec2 cpR = vec2(cpQ.x * 0.83 + cpQ.y * 0.56, cpQ.y * 0.83 - cpQ.x * 0.56);
+      float cpN2 = scN(vec2(cpR.x * 1.1, cpR.y * 26.0) + cpWq2 * vec2(1.5, 4.0));
+      float cpL2 = (1.0 - smoothstep(0.0, max(0.032, fwidth(cpN2) * 0.8), abs(cpN2 - 0.5))) * smoothstep(0.54, 0.76, scN(cpQ * 1.45 + 41.0));
+      // wash swirls: one short curved arc in roughly half the 32 cm cells, faded out before the cell edges so the hash grid never shows
+      vec2 cpS = cpQ * 3.1 + uPaintSeed.zw * 5.0, cpCi = floor(cpS), cpCf = fract(cpS);
+      float cpH1 = scH(cpCi), cpH2 = scH(cpCi + 19.7);
+      vec2 cpDv = cpCf - (0.5 + (vec2(cpH1, cpH2) - 0.5) * 0.3);
+      float cpRr = length(cpDv * vec2(1.0, 1.0 + (cpH1 - 0.5) * 0.5));
+      float cpArc = (1.0 - smoothstep(0.0, max(0.05, fwidth(cpRr) * 1.2), abs(cpRr - (0.24 + cpH1 * 0.2)))) * smoothstep(0.1, 0.55, sin(atan(cpDv.y, cpDv.x) * 2.0 + cpH1 * 12.0) * 0.5 + 0.5);
+      float cpL3 = cpArc * smoothstep(0.0, 0.16, min(min(cpCf.x, 1.0 - cpCf.x), min(cpCf.y, 1.0 - cpCf.y))) * step(0.52, cpH2) * smoothstep(0.35, 0.65, scN(cpQ * 0.9 + 57.0));
+      float cpScr = clamp(((cpL1 * 0.85 + cpL2 * 0.6) * cpDens + cpL3 * cpSwD * 0.7) * cpFar, 0.0, 1.0);
+      // colour: dull patches lose a little depth + pick up dust, sills take road film, scratches turn slightly pale/chalky; self-glow fades with grime
+      diffuseColor.rgb = mix(diffuseColor.rgb, mix(vec3(dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1))), diffuseColor.rgb, 0.78) * 0.86 + uPaintDust * 0.12, cpDull * 0.55);
+      diffuseColor.rgb = mix(diffuseColor.rgb, uPaintDust, cpSill * 0.3);
+      diffuseColor.rgb = mix(diffuseColor.rgb, mix(diffuseColor.rgb, uPaintChalk, 0.45), cpScr * 0.5);
+      totalEmissiveRadiance *= 1.0 - 0.5 * cpGrime;`).replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      roughnessFactor = mix(roughnessFactor, 0.42, cpGrime * 0.75); // dull panels and road film scatter light instead of mirroring the street
+      roughnessFactor = clamp(roughnessFactor + cpScr * 0.26, 0.0, 1.0); // scratches blur the reflection inside the groove
+      roughnessFactor = mix(roughnessFactor, mix(0.55, 0.30, scBare), scWorn); // primer rim is matte, bare metal duller than paint`).replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
+      metalnessFactor = mix(metalnessFactor, 0.28, cpGrime * 0.45);
+      metalnessFactor = mix(metalnessFactor, mix(0.18, 0.9, scBare), scWorn);`).replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      { // scratch grooves bend the view-space normal: bump gradient from screen derivatives of cpScr, no uv or tangent needed (r147 keeps normal in view space)
+        float cpH = -cpScr, cpHx = dFdx(cpH), cpHY = dFdy(cpH);
+        vec3 cpDx = dFdx(vScV), cpDy = dFdy(vScV), cpR1 = cross(cpDy, normal), cpR2 = cross(normal, cpDx);
+        float cpDet = dot(cpDx, cpR1), cpSg = cpDet < 0.0 ? -1.0 : 1.0;
+        normal = normalize(abs(cpDet) * normal - (cpHx * cpR1 + cpHY * cpR2) * (cpSg * 0.00045) + normal * 1e-12); // 1e-12*normal: no NaN where derivatives degenerate
+      }`);
+    };
+    m.customProgramCacheKey = () => 'carpaint'; // seed/wear/dust are uniforms, so every racer's paint shares this one compiled program
+    _matCache[key] = m;
   }
   return _matCache[key];
 }
@@ -265,7 +334,9 @@ function getTrafficAsset(kind, variantIdx) {
   stampVehicle(b, g, kind, spec); TRAFFIC_MODELS[kind](g, spec);
   // baked ground occlusion: paint darkens towards the road
   for (let i = 0; i < b.c.length; i++) b.c[i] *= 0.45 + 0.55 * clamp(b.p[i - i % 3 + 1] / 0.9, 0, 1);
-  const glowMat = new THREE.MeshBasicMaterial({ map: makeTrafficAtlas(kind, spec), vertexColors: true, toneMapped: false });
+  // atlas texels below HDR (bus saloon strip lights, lit windows, sign boards) get a gentle bloom lift; the lamp vertex colours are
+  // already > 1 and are excluded by maxIn so they keep their own brightness
+  const glowMat = bloomMat(new THREE.MeshBasicMaterial({ map: makeTrafficAtlas(kind, spec), vertexColors: true, toneMapped: false }), { gain: 1.3, lo: 0.3, hi: 0.6, maxIn: 1.0, key: 'trafficGlow' });
   _trafficCache[key] = { body: b.build(TRAFFIC_BODY_MAT, kind), glow: g.build(glowMat, kind + 'Glow') };
   return _trafficCache[key];
 }
@@ -352,12 +423,16 @@ function ownGeo(mesh, u) {
 }
 /* dent a vehicle at (x, z) in its own frame (+x left, +z forward), pushed along (ix, iz); `hit` = closing speed, m/s */
 function dentCar(group, x, z, ix, iz, hit) {
-  const u = group.userData, end = Math.abs(iz) > Math.abs(ix);
+  const u = group.userData;
+  const end = Math.abs(iz) > Math.abs(ix);
   if (end) z = -Math.sign(iz) * u.halfLen; else x = -Math.sign(ix) * u.halfWid;
   const depth = clamp((hit - 2.5) * 0.026, 0, DENT_MAX), wear = clamp(0.35 + hit * 0.03, 0, 0.8), grow = 0.75 + Math.min(hit, 22) * 0.03;
   const rx = end ? grow : 0.9, rz = end ? 1.1 : grow * 1.25, y0 = u.halfLen > 3 ? 1.0 : 0.62, ry = u.halfLen > 3 ? 1.1 : 0.7;
+  // centre of the impact in raw geometry coordinates + radius for the localized normal rebuild
+  const cx = u.turned ? z : x, cz = u.turned ? -x : z, cr = Math.max(rx, rz, ry) * 1.15 + 0.28;
   for (const mesh of u.skin) {
     const g = ownGeo(mesh, u), p = g.attributes.position.array, b = mesh.userData.base.userData.fine.attributes.position.array, sc = g.attributes.scuff.array;
+    let moved = false;
     for (let i = 0; i < p.length; i += 3) {
       const bx = b[i], by = b[i + 1], bz = b[i + 2], gx = u.turned ? -bz : bx, gz = u.turned ? bx : bz;
       const q = ((gx - x) / rx) ** 2 + ((gz - z) / rz) ** 2 + ((by - y0) / ry) ** 2;
@@ -370,9 +445,10 @@ function dentCar(group, x, z, ix, iz, hit) {
       const k = Math.min(1, DENT_MAX / (Math.hypot(ox, oz) || 1)); ox *= k; oz *= k;
       p[i] = bx + ox; p[i + 2] = bz + oz;
       p[i + 1] = by + clamp(p[i + 1] - by + (r - 0.4) * w * 0.5, -0.12, 0.12);
+      moved = true;
     }
     g.attributes.position.needsUpdate = g.attributes.scuff.needsUpdate = true;
-    creaseNormals(g);
+    if (moved) creaseNormals(g, cx, y0, cz, cr); // only rebuild normals around the crumpled patch (was the whole mesh on every hit)
   }
   if (hit > 7 && Math.abs(z) > u.halfLen * 0.6) breakLamp(group, (x > 0 ? 1 : 0) + (z > 0 ? 0 : 2));
 }

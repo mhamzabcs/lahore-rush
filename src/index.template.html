@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <title>Lahore Rush — One Night in Lahore</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0c0d10">
 <style>
 /*__CSS__*/
 </style>
@@ -52,7 +54,35 @@
       <kbd>W</kbd>/<kbd>↑</kbd> accelerate &nbsp;·&nbsp; <kbd>S</kbd>/<kbd>↓</kbd> brake &nbsp;·&nbsp; <kbd>A</kbd><kbd>D</kbd>/<kbd>←</kbd><kbd>→</kbd> steer &nbsp;·&nbsp;
       <kbd>SPACE</kbd> jump &nbsp;·&nbsp; <kbd>C</kbd> handbrake &nbsp;·&nbsp; <kbd>SHIFT</kbd> nitro &nbsp;·&nbsp; <kbd>P</kbd> pause &nbsp;·&nbsp; <kbd>R</kbd> restart &nbsp;·&nbsp; <kbd>M</kbd> mute
     </div>
+
+    <!-- on-screen controls (shown on touch devices only) -->
+    <div id="touch-ui">
+      <div class="tc-cluster tc-left">
+        <div class="tc-row tc-row-top">
+          <button class="tc-btn tc-small" type="button" data-key="Space" data-hit="1" aria-label="Jump">JUMP</button>
+          <button class="tc-btn tc-small" type="button" data-key="KeyC" aria-label="Handbrake and drift">DRIFT</button>
+        </div>
+        <div class="tc-row tc-row-pedals">
+          <button class="tc-btn tc-steer" type="button" data-key="KeyA" aria-label="Steer left">◀</button>
+          <button class="tc-btn tc-steer" type="button" data-key="KeyD" aria-label="Steer right">▶</button>
+        </div>
+      </div>
+      <div class="tc-cluster tc-right">
+        <button class="tc-btn tc-nitro" type="button" data-key="ShiftLeft" data-gas="1" aria-label="Nitro boost (also accelerates)"><span>NITRO</span><small>GAS + BOOST</small></button>
+        <div class="tc-row tc-row-pedals">
+          <button class="tc-btn tc-brake" type="button" data-key="KeyS" aria-label="Brake and reverse">BRAKE</button>
+          <button class="tc-btn tc-gas" type="button" data-key="KeyW" aria-label="Accelerate">GAS</button>
+        </div>
+      </div>
+      <div class="tc-actions">
+        <button type="button" data-act="pause" aria-label="Pause or resume">II</button>
+        <button type="button" data-act="restart" aria-label="Restart race">↻</button>
+        <button type="button" data-act="mute" aria-label="Mute sound">♪</button>
+      </div>
+    </div>
   </div>
+
+  <div id="rotate-hint">↻ Rotate your phone for widescreen — tap to hide</div>
 
   <!-- big center text (countdown, GO, finish, wrong way) -->
   <div id="overlay-msg"></div>
@@ -73,9 +103,10 @@
         <div><kbd>P</kbd> <kbd>R</kbd> <kbd>M</kbd><span>Pause · Restart · Mute</span></div>
         <div><kbd>ENTER</kbd><span>Start · race again</span></div>
       </div>
+      <p class="touch-tip"><b>◀ ▶</b> steer · <b>JUMP / DRIFT</b> above them · <b>NITRO</b> = gas + boost · <b>GAS / BRAKE</b> on the right</p>
       <p class="tips">Slip past rickshaws and jingle trucks for <b>close-call</b> combos, <b>jump</b> clean over cars — and mind the jaywalkers.<!-- Hitting things costs <b>condition</b> — a wrecked car is slow. --></p>
       <div id="map-bar" class="map-bar"></div>
-      <div class="start">PRESS <kbd>ENTER</kbd> TO START</div>
+      <button id="btn-start" class="start" type="button">PRESS <kbd>ENTER</kbd> TO START</button>
       <div class="best" id="title-best"></div>
       <div class="online-bar"><button id="btn-online" type="button">◉ Online Race with friends <kbd>O</kbd></button></div>
       <div id="online-panel" class="hidden">
@@ -109,7 +140,7 @@
       </div>
       <div id="res-stats"></div>
       <div id="res-table"></div>
-      <div class="start" id="res-start">PRESS <kbd>ENTER</kbd> TO RACE AGAIN</div>
+      <button class="start" id="res-start" type="button">PRESS <kbd>ENTER</kbd> TO RACE AGAIN</button>
       <div class="best" id="res-online-hint"></div>
     </div>
   </div>
@@ -118,7 +149,7 @@
   <div id="overlay-pause" class="overlay hidden">
     <div class="result-card slim">
       <div class="kicker">PAUSED</div>
-      <div class="start">PRESS <kbd>P</kbd> TO RESUME</div>
+      <button class="start" id="btn-resume" type="button">PRESS <kbd>P</kbd> TO RESUME</button>
       <p class="tips">Press <kbd>R</kbd> to restart the race.</p>
     </div>
   </div>

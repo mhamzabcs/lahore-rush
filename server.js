@@ -10,18 +10,37 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const zlib = require('zlib');
 
 const PORT = Number(process.argv[2] || process.env.PORT || 8080);
 const INDEX = path.join(__dirname, 'index.html');
 
 /* ---------- static server ---------- */
+/* the single-file game is ~6.4 MB uncompressed but only ~2.4 MB gzipped / ~1.9 MB brotli;
+   compressing once at startup makes phone/tunnel loads several times faster */
+let indexRaw = null, indexGzip = null, indexBr = null;
+function loadIndex() {
+  const buf = fs.readFileSync(INDEX);
+  indexRaw = buf;
+  indexGzip = zlib.gzipSync(buf, { level: 9 });
+  indexBr = zlib.brotliCompressSync(buf);
+}
 const server = http.createServer((req, res) => {
   const url = (req.url || '/').split('?')[0];
   if (url === '/' || url === '/index.html') {
-    fs.readFile(INDEX, (err, buf) => {
+    fs.stat(INDEX, (err, st) => {
       if (err) { res.writeHead(500); res.end('index.html not found next to server.js'); return; }
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-      res.end(buf);
+      try {
+        if (!indexRaw || st.mtimeMs !== loadIndex.mtime) { loadIndex(); loadIndex.mtime = st.mtimeMs; }
+      } catch (e) { res.writeHead(500); res.end('index.html could not be read'); return; }
+      const ae = String(req.headers['accept-encoding'] || '');
+      const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Vary': 'Accept-Encoding' };
+      let body = indexRaw;
+      if (ae.includes('br')) { headers['Content-Encoding'] = 'br'; body = indexBr; }
+      else if (ae.includes('gzip')) { headers['Content-Encoding'] = 'gzip'; body = indexGzip; }
+      headers['Content-Length'] = body.length;
+      res.writeHead(200, headers);
+      res.end(body);
     });
   } else if (url === '/health') { res.writeHead(200); res.end('ok'); }
   else if (url === '/favicon.ico') { res.writeHead(204); res.end(); }

@@ -3,6 +3,10 @@ if (THREE.ColorManagement) THREE.ColorManagement.legacyMode = false;
 
 /* ---------- core helpers ---------- */
 const $ = (id) => document.getElementById(id);
+/* phone / tablet detection: drives touch controls and the lighter mobile render path */
+const IS_TOUCH = ((navigator.maxTouchPoints || 0) > 0) && (matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window);
+const IS_MOBILE = IS_TOUCH || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+if (IS_MOBILE) document.body.classList.add('touch');
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
 const damp = (a, b, k, dt) => a + (b - a) * (1 - Math.exp(-k * dt));
@@ -92,12 +96,15 @@ const input = {
     addEventListener('keydown', (e) => {
       const c = e.code;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(c)) e.preventDefault();
-      if (!this.keys[c]) this.hits[c] = true;
-      this.keys[c] = true;
+      this.press(c);
     });
-    addEventListener('keyup', (e) => { this.keys[e.code] = false; });
-    addEventListener('blur', () => { this.keys = Object.create(null); });
+    addEventListener('keyup', (e) => { this.release(e.code); });
+    addEventListener('blur', () => { this.releaseAll(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.releaseAll(); });
   },
+  press(code) { if (!this.keys[code]) this.hits[code] = true; this.keys[code] = true; },
+  release(code) { this.keys[code] = false; },
+  releaseAll() { this.keys = Object.create(null); },
   down(...codes) { for (const c of codes) if (this.keys[c]) return true; return false; },
   hit(code) { if (this.hits[code]) { this.hits[code] = false; return true; } return false; },
   clearHits() { this.hits = Object.create(null); },
