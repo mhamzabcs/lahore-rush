@@ -346,3 +346,43 @@ body.touch .callout.big b{font-size:clamp(10px,2.35vmin,13px)}
 @media (orientation:portrait){
   body.touch .tc-actions{bottom:calc(env(safe-area-inset-bottom) + 14px + var(--tc) * 1.62 + 12px)}
 }
+
+/* ================= dev-only color grading panel (open with ?dev / #dev, toggle with `) ================= */
+#grade-tab{position:fixed;left:0;top:50%;transform:translateY(-50%);z-index:80;writing-mode:vertical-rl;
+  padding:10px 5px;border:1px solid rgba(255,216,58,.55);border-left:0;border-radius:0 6px 6px 0;
+  background:rgba(10,12,18,.88);color:#ffd83a;font:700 10px/1 ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;
+  letter-spacing:.18em;text-transform:uppercase;cursor:pointer;-webkit-tap-highlight-color:transparent}
+#grade-tab:hover,#grade-tab:focus-visible{background:rgba(255,216,58,.18);outline:none}
+#grade-panel{position:fixed;left:12px;top:50%;transform:translateY(-50%);z-index:81;width:340px;
+  max-height:calc(100vh - 24px);overflow-y:auto;overscroll-behavior:contain;padding:10px 12px 10px;
+  border:1px solid rgba(255,255,255,.16);border-radius:8px;background:rgba(9,11,16,.92);color:#dfe4ea;
+  box-shadow:0 10px 34px rgba(0,0,0,.55);font:11px/1.35 ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;
+  text-transform:none;letter-spacing:0;text-align:left;cursor:default}
+#grade-panel *{box-sizing:border-box}
+#grade-panel[hidden],#grade-tab[hidden],#gp-json[hidden]{display:none !important}
+#grade-panel .gp-head{display:flex;align-items:center;gap:6px;margin-bottom:8px}
+#grade-panel .gp-head b{font-size:11px;letter-spacing:.14em;color:#fff}
+#grade-panel .gp-tag{font-size:9px;letter-spacing:.12em;padding:1px 5px;border-radius:3px;background:rgba(255,216,58,.16);color:#ffd83a;border:1px solid rgba(255,216,58,.4)}
+#grade-panel .gp-head button{margin-left:auto;width:22px;height:22px;padding:0;border:1px solid rgba(255,255,255,.18);border-radius:4px;background:rgba(255,255,255,.06);color:#fff;font:14px/1 ui-monospace,monospace;cursor:pointer}
+#grade-panel .gp-head button:hover{border-color:#ffd83a;color:#ffd83a}
+#grade-panel .gp-presets{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px}
+#grade-panel .gp-presets button{padding:6px 4px;border:1px solid rgba(255,255,255,.16);border-radius:5px;background:rgba(255,255,255,.05);color:#cfd6de;font:700 10px/1.15 ui-monospace,monospace;letter-spacing:.02em;cursor:pointer}
+#grade-panel .gp-presets button:hover{border-color:rgba(255,216,58,.65);color:#fff}
+#grade-panel .gp-presets button.on{border-color:#ffd83a;background:rgba(255,216,58,.16);color:#ffd83a}
+#grade-panel .gp-hint{margin:6px 0 7px;min-height:2.7em;color:#9aa4b2;font-size:10px;line-height:1.35}
+#grade-panel .gp-toggle{display:flex;align-items:center;gap:6px;padding:6px 7px;margin-bottom:8px;border:1px solid rgba(255,255,255,.1);border-radius:5px;background:rgba(255,255,255,.035);cursor:pointer}
+#grade-panel .gp-toggle input{accent-color:#ffd83a;margin:0}
+#grade-panel .gp-toggle em{margin-left:auto;font-style:normal;font-size:9.5px;color:#8f98a6;text-align:right}
+#grade-panel .gp-list{display:grid;gap:5px;padding-bottom:8px;border-bottom:1px solid rgba(255,255,255,.1)}
+#grade-panel .gp-row{display:grid;grid-template-columns:122px 1fr 72px;align-items:center;gap:6px;min-height:20px}
+#grade-panel .gp-name{color:#cfd6de;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#grade-panel .gp-row input[type=range]{width:100%;height:14px;margin:0;accent-color:#ffd83a;background:transparent;cursor:pointer}
+#grade-panel .gp-row input[type=color]{width:100%;height:20px;padding:0 1px;border:1px solid rgba(255,255,255,.2);border-radius:4px;background:rgba(255,255,255,.05);cursor:pointer}
+#grade-panel .gp-row output{color:#9aa4b2;font-size:9.5px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+#grade-panel .gp-actions{display:flex;gap:6px;margin-top:8px}
+#grade-panel .gp-actions button{flex:1;padding:6px 6px;border:1px solid rgba(255,255,255,.18);border-radius:5px;background:rgba(255,255,255,.06);color:#fff;font:700 10px/1 ui-monospace,monospace;letter-spacing:.04em;cursor:pointer}
+#grade-panel .gp-actions button:hover{border-color:#ffd83a;background:rgba(255,216,58,.16)}
+#grade-panel #gp-copy{border-color:rgba(255,216,58,.55);color:#ffd83a}
+#grade-panel #gp-json{width:100%;margin-top:7px;padding:6px;border:1px solid rgba(255,255,255,.16);border-radius:5px;background:rgba(0,0,0,.55);color:#dfe4ea;font:10px/1.35 ui-monospace,Consolas,monospace;resize:vertical;outline:none;text-transform:none;user-select:text;-webkit-user-select:text}
+#grade-panel #gp-json:focus{border-color:#ffd83a}
+#grade-panel #gp-status{margin-top:6px;min-height:1.2em;color:#8f98a6;font-size:9.5px}

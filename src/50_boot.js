@@ -72,7 +72,7 @@ async function boot() {
   camera.position.set(P.x + 6, 2.4, P.z - 7);
   /* debug / automated-test hooks */
   window.__JR = {
-    P, race, aiRacers, traffic, peds, world, camera, renderer, scene, route, input, PostFX, VOL, audio, net, CarPhysics, playerCar,
+    P, race, aiRacers, traffic, peds, world, camera, renderer, scene, route, input, PostFX, ColorGrade, VOL, audio, net, CarPhysics, playerCar,
     skids, smokePool, sparkPool, debris, dentCar, headlight, lampLight, signLight, heightAt, RAPIER: window.RAPIER, startRace, resetRace, step, roadAt, roadAngle, worldToRoad, debugTeleport,
     getTrafficCount: () => traffic.length, getPedCount: () => peds.length,
   };

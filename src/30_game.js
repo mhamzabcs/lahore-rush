@@ -23,9 +23,9 @@ const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.3, 42
    POST-FX: custom HDR bloom (bright-pass → 3 widening separable gaussian blurs at 1/4 res → composite with sRGB encode)
    ========================================================= */
 const PostFX = (() => {
-  let rtScene = null, rtA = null, rtB = null, rtRefl = null, rtReflB = null, rtVol = null, rtCone = null, postScene = null, postCam = null, quad = null;
+  let rtScene = null, rtA = null, rtB = null, rtRefl = null, rtReflB = null, rtVol = null, rtCone = null, rtComp = null, postScene = null, postCam = null, quad = null;
   let mBright = null, mBlur = null, mComp = null, mVol = null;
-  let hdr = false, ok = false, bloomDiv = IS_MOBILE ? 6 : 4, volOK = false;
+  let hdr = false, ok = false, bloomDiv = IS_MOBILE ? 6 : 4, volOK = false, gradeOK = false;
   const THRESHOLD = 0.92, STRENGTH = 0.95, CLIP_BIAS = 0.003, REFL_BLUR = 2.2;
   const VOL_DENSITY = 0.019, VOL_AMBIENT = 1.0, VOL_MAX_DIST = 130; // smog in-scattering gain / ground haze / scattering reach (m)
   // virtual camera for the wet road's mirror pass (reflected across the tangent road plane) and its scratch
@@ -51,7 +51,7 @@ const PostFX = (() => {
       gl_FragColor = vec4(s, 1.0);
     }`;
   const compFrag = `
-    varying vec2 vUv; uniform sampler2D tScene, tBloom, tVol, tCone; uniform float strength, rush, burst, aspect, time;
+    varying vec2 vUv; uniform sampler2D tScene, tBloom, tVol, tCone; uniform float strength, rush, burst, aspect, time, linearOut;
     vec3 toSRGB(vec3 c){ return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(0.4166667)) - 0.055, step(vec3(0.0031308), c)); }
     void main(){
       vec2 q = vUv - 0.5;
@@ -84,17 +84,23 @@ const PostFX = (() => {
         c += vec3(0.62, 0.88, 1.0) * (line * dash * win * burst * (0.5 + 0.5 * h2) * 0.85);
       }
       c *= 1.0 - 0.55 * dot(q, q) * smoothstep(0.1, 0.5, dot(q, q)) * 2.0; // soft vignette
-      // grade: slightly drained colour, faintly cool shadows and warm lights, lamps and neon keep theirs, film grain (which also hides banding in the sky)
-      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c = mix(vec3(l), c, mix(0.86, 1.08, smoothstep(0.3, 0.9, l))) * mix(vec3(0.97, 1.0, 1.04), vec3(1.03, 1.0, 0.96), smoothstep(0.02, 0.45, l));
-      c = clamp(c, vec3(0.0), vec3(1.0));
-      gl_FragColor = vec4(toSRGB(c) + (fract(sin(dot(gl_FragCoord.xy, vec2(39.34, 11.135)) + time) * 43758.5453) - 0.5) * 0.028, 1.0);
+      if (linearOut > 0.5) {
+        // graded path: hand the unclamped display-linear composite to the grading pass (ColorGrade encodes to sRGB once)
+        gl_FragColor = vec4(max(c, vec3(0.0)), 1.0);
+      } else {
+        // Original (bypass): the untouched legacy look — slightly drained colour, cool shadows, warm lights, film grain, then sRGB encode
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        c = mix(vec3(l), c, mix(0.86, 1.08, smoothstep(0.3, 0.9, l))) * mix(vec3(0.97, 1.0, 1.04), vec3(1.03, 1.0, 0.96), smoothstep(0.02, 0.45, l));
+        c = clamp(c, vec3(0.0), vec3(1.0));
+        gl_FragColor = vec4(toSRGB(c) + (fract(sin(dot(gl_FragCoord.xy, vec2(39.34, 11.135)) + time) * 43758.5453) - 0.5) * 0.028, 1.0);
+      }
     }`;
   function makeTargets(w, h) {
     if (rtScene) { if (rtScene.depthTexture) rtScene.depthTexture.dispose(); rtScene.dispose(); rtA.dispose(); rtB.dispose(); }
     if (rtRefl) { rtRefl.dispose(); rtReflB.dispose(); rtRefl = rtReflB = null; }
     if (rtVol) { rtVol.dispose(); rtVol = null; }
     if (rtCone) { rtCone.dispose(); rtCone = null; }
+    if (rtComp) { rtComp.dispose(); rtComp = null; }
     const bw = Math.max(64, Math.round(w / bloomDiv)), bh = Math.max(64, Math.round(h / bloomDiv));
     const base = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, format: THREE.RGBAFormat, stencilBuffer: false };
     hdr = renderer.capabilities.isWebGL2 && (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
@@ -111,6 +117,8 @@ const PostFX = (() => {
     rtScene = new THREE.WebGLRenderTarget(w, h, sceneOpts);
     rtA = new THREE.WebGLRenderTarget(bw, bh, Object.assign({}, base, { type, depthBuffer: false }));
     rtB = new THREE.WebGLRenderTarget(bw, bh, Object.assign({}, base, { type, depthBuffer: false }));
+    // full-res linear composite target for the grading pass (half-float keeps dark-gradient precision and highlight headroom for the rolloff)
+    rtComp = new THREE.WebGLRenderTarget(w, h, Object.assign({}, base, { type, depthBuffer: false, stencilBuffer: false }));
     if (volOK) {
       rtVol = new THREE.WebGLRenderTarget(Math.max(64, w >> 1), Math.max(64, h >> 1), Object.assign({}, base, { type, depthBuffer: false, stencilBuffer: false }));
       rtCone = new THREE.WebGLRenderTarget(w, h, Object.assign({}, base, { type, depthBuffer: false, stencilBuffer: false }));
@@ -137,7 +145,7 @@ const PostFX = (() => {
       postScene = new THREE.Scene();
       mBright = new THREE.ShaderMaterial({ uniforms: { tSrc: { value: null }, threshold: { value: THRESHOLD } }, vertexShader: vert, fragmentShader: brightFrag, depthTest: false, depthWrite: false });
       mBlur = new THREE.ShaderMaterial({ uniforms: { tSrc: { value: null }, dir: { value: new THREE.Vector2() } }, vertexShader: vert, fragmentShader: blurFrag, depthTest: false, depthWrite: false });
-      mComp = new THREE.ShaderMaterial({ uniforms: { tScene: { value: null }, tBloom: { value: null }, tVol: { value: VOL.blackTex }, tCone: { value: VOL.blackTex }, strength: { value: STRENGTH }, rush: { value: 0 }, burst: { value: 0 }, aspect: { value: 1 }, time: { value: 0 } }, vertexShader: vert, fragmentShader: compFrag, depthTest: false, depthWrite: false });
+      mComp = new THREE.ShaderMaterial({ uniforms: { tScene: { value: null }, tBloom: { value: null }, tVol: { value: VOL.blackTex }, tCone: { value: VOL.blackTex }, strength: { value: STRENGTH }, rush: { value: 0 }, burst: { value: 0 }, aspect: { value: 1 }, time: { value: 0 }, linearOut: { value: 0 } }, vertexShader: vert, fragmentShader: compFrag, depthTest: false, depthWrite: false });
       // half-res smog scattering: analytic in-scattering of the nearby lamps / signs / billboards along each view ray
       mVol = new THREE.ShaderMaterial({
         uniforms: {
@@ -152,6 +160,8 @@ const PostFX = (() => {
       quad.frustumCulled = false;
       postScene.add(quad);
       resize();
+      try { ColorGrade.init(); gradeOK = !!ColorGrade.material; } catch (err) { console.warn('Color grade init failed, using the original composite', err); gradeOK = false; }
+      if (GRADE_DEV) { try { ColorGrade.initDevPanel(); } catch (err) { console.warn('Grade dev panel failed', err); } }
       ok = true;
     } catch (err) { console.warn('PostFX init failed, falling back to direct rendering', err); ok = false; }
   }
@@ -268,9 +278,20 @@ const PostFX = (() => {
     mComp.uniforms.tScene.value = rtScene.texture; mComp.uniforms.tBloom.value = rtA.texture;
     mComp.uniforms.tVol.value = vol ? rtVol.texture : VOL.blackTex;
     mComp.uniforms.tCone.value = vol ? rtCone.texture : VOL.blackTex;
-    renderer.setRenderTarget(null); renderer.render(postScene, postCam);
+    const graded = gradeOK && rtComp && ColorGrade.active();
+    mComp.uniforms.linearOut.value = graded ? 1 : 0;
+    if (graded) {
+      // composite -> linear target, then the single grading pass encodes to sRGB once and writes the frame
+      renderer.setRenderTarget(rtComp); renderer.render(postScene, postCam);
+      quad.material = ColorGrade.material;
+      ColorGrade.material.uniforms.tComp.value = rtComp.texture;
+      ColorGrade.sync(mComp.uniforms.time.value);
+      renderer.setRenderTarget(null); renderer.render(postScene, postCam);
+    } else {
+      renderer.setRenderTarget(null); renderer.render(postScene, postCam); // Original (bypass) or PostFX fallback
+    }
   }
-  return { init, resize, render, isHDR: () => hdr, isVolumetric: () => volOK };
+  return { init, resize, render, isHDR: () => hdr, isVolumetric: () => volOK, isGraded: () => gradeOK && ColorGrade.active(), compTarget: () => rtComp };
 })();
 
 addEventListener('resize', () => {
