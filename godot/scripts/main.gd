@@ -1,54 +1,63 @@
 extends Node3D
-## Phase 1 — feel first: night boulevard, player roadster (ray-cast wheel physics on Jolt),
-## chase camera and the speed cluster. Game flow (countdown, traffic, AI rivals, checkpoints,
-## audio) arrives in later phases; see godot/README.md for the roadmap.
+## Phase 2 — real route (Gulberg -> DHA Rahbar), procedural night city, rush-hour traffic,
+## checkpoints and race flow (countdown, timer, finish, restart).
+## Scene assembly order matters for the 120 Hz physics tick: Main (inputs) -> Car (forces) ->
+## Traffic (road-coordinate sim + player collisions) -> physics step.
 
-const START_POS := Vector3(5.6, 0.0, 0.0) # race lane centre (x = 5.6)
-const START_YAW := 0.0
+const MAP_ID := "rahbar"
+const START_S := 8.0
+const START_D := 5.6 # middle race lane
 const JUMP_V := 8.2
 const JUMP_COOL := 0.32
+const COUNTDOWN_TIME := 3.0
+const HUD_CP_COLOR := Color(0.86, 0.95, 1.0)
+const HUD_GOLD := Color(1.0, 0.85, 0.36)
 
+var route: Route
 var car # RigidBody3D with scripts/car.gd
-var road # Node3D with scripts/night_road.gd
+var world # Node3D with scripts/city_world.gd
 var camera # Camera3D with scripts/chase_camera.gd
 var hud # Control with scripts/hud_speedo.gd
+var traffic # Node3D with scripts/traffic.gd
 var fuel := 100.0
+var start_s_override := -1.0 # capture/debug: spawn further down the route (underpass 1063, flyover 5460)
+
+# race state
+var race_state := "countdown" # countdown | race | finished
+var count_t := COUNTDOWN_TIME
+var race_time := 0.0
+var finish_time := 0.0
+var cp := 0
+var seed_override := -1
 
 var _steer := 0.0
 var _jump_cool := 0.0
+var _last_count := -1
+var _place_next := 0
 var _hint: Label
 var _hint_t := 12.0
+var _cp_label: Label
+var _time_label: Label
+var _msg_label: Label
+var _msg_t := 0.0
+var _msg_fade := false
 
 
 func _ready() -> void:
 	_build_environment()
 	_build_moon()
-
-	var road_node := Node3D.new()
-	road_node.name = "NightRoad"
-	road_node.set_script(load("res://scripts/night_road.gd"))
-	add_child(road_node)
-	road = road_node
-
-	var car_node := RigidBody3D.new()
-	car_node.name = "Car"
-	car_node.set_script(load("res://scripts/car.gd"))
-	add_child(car_node)
-	car = car_node
-	car.road_min_x = car.ROAD_INSET
-	car.road_max_x = car.ROAD_HALF - car.ROAD_INSET
-	car.reset_at(START_POS, START_YAW)
-	road.target = car
-
-	var cam := Camera3D.new()
-	cam.set_script(load("res://scripts/chase_camera.gd"))
-	add_child(cam)
-	cam.target = car
-	camera = cam
-	camera.snap()
-
+	_build_city()
+	_build_car()
+	_build_camera()
 	_build_hud()
-	print("phase 1 ready — Godot ", Engine.get_version_info().string)
+	_build_traffic()
+	_build_gantry_labels()
+	if start_s_override >= 0.0:
+		reset_race_at(start_s_override, true)
+		_clear_msg()
+	else:
+		reset_race()
+	print("phase 2 ready — Godot ", Engine.get_version_info().string)
 
 
 func _build_environment() -> void:
@@ -67,21 +76,16 @@ func _build_environment() -> void:
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.065, 0.085, 0.14)
-	env.fog_light_energy = 0.6
-	env.fog_density = 0.0018
+	env.fog_light_energy = 0.65
+	env.fog_density = 0.0022
 	env.fog_sky_affect = 1.0
-	env.volumetric_fog_enabled = true
-	env.volumetric_fog_density = 0.011
-	env.volumetric_fog_albedo = Color(0.58, 0.66, 0.82)
-	env.volumetric_fog_emission = Color(0.03, 0.055, 0.11)
-	env.volumetric_fog_emission_energy = 1.0
-	env.volumetric_fog_length = 70.0
-	env.volumetric_fog_ambient_inject = 0.5
+	# depth fog + glow carry the night haze; volumetric froxel fog was ~2.5 ms/frame for little gain here
+	env.volumetric_fog_enabled = false
 	env.ssr_enabled = true
-	env.ssr_max_steps = 56
+	env.ssr_max_steps = 24
 	env.ssr_fade_in = 0.15
 	env.ssr_fade_out = 2.0
-	env.ssr_depth_tolerance = 0.25
+	env.ssr_depth_tolerance = 0.3
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
 	world_env.environment = env
@@ -95,8 +99,48 @@ func _build_moon() -> void:
 	moon.light_energy = 0.55
 	moon.rotation_degrees = Vector3(-46.0, 35.0, 0.0)
 	moon.shadow_enabled = true
-	moon.directional_shadow_max_distance = 90.0
+	moon.directional_shadow_max_distance = 70.0
 	add_child(moon)
+
+
+func _build_city() -> void:
+	route = Route.load_map(MAP_ID)
+	var world_node = Node3D.new()
+	world_node.name = "CityWorld"
+	world_node.set_script(load("res://scripts/city_world.gd"))
+	world_node.route = route
+	add_child(world_node)
+	world = world_node
+
+
+func _build_car() -> void:
+	var car_node = RigidBody3D.new()
+	car_node.name = "Car"
+	car_node.set_script(load("res://scripts/car.gd"))
+	add_child(car_node)
+	car = car_node
+	car.route = route
+	car.reset_on_route(START_S, START_D)
+	world.target = car
+
+
+func _build_camera() -> void:
+	var cam = Camera3D.new()
+	cam.set_script(load("res://scripts/chase_camera.gd"))
+	add_child(cam)
+	cam.target = car
+	camera = cam
+	camera.snap()
+
+
+func _build_traffic() -> void:
+	var tn = Node3D.new()
+	tn.name = "Traffic"
+	tn.set_script(load("res://scripts/traffic.gd"))
+	tn.route = route
+	add_child(tn)
+	traffic = tn
+	traffic.player = car
 
 
 func _build_hud() -> void:
@@ -111,35 +155,205 @@ func _build_hud() -> void:
 	speedo.car = car
 	hud = speedo
 
+	var font := SystemFont.new()
+	font.font_names = PackedStringArray(["DIN Condensed", "Arial Narrow", "Impact", "Helvetica Neue"])
+	font.font_weight = 700
+
+	_cp_label = Label.new()
+	_cp_label.name = "CheckpointLabel"
+	_cp_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_cp_label.offset_top = 14.0
+	_cp_label.offset_bottom = 52.0
+	_cp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_cp_label.add_theme_font_override("font", font)
+	_cp_label.add_theme_font_size_override("font_size", 26)
+	_cp_label.add_theme_color_override("font_color", HUD_CP_COLOR)
+	_cp_label.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.07, 0.9))
+	_cp_label.add_theme_constant_override("outline_size", 8)
+	_cp_label.text = "CHECKPOINT 0 / 8"
+	layer.add_child(_cp_label)
+
+	_time_label = Label.new()
+	_time_label.name = "TimeLabel"
+	_time_label.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+	_time_label.offset_left = -280.0
+	_time_label.offset_top = 12.0
+	_time_label.offset_right = -22.0
+	_time_label.offset_bottom = 56.0
+	_time_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_time_label.add_theme_font_override("font", font)
+	_time_label.add_theme_font_size_override("font_size", 30)
+	_time_label.add_theme_color_override("font_color", HUD_CP_COLOR)
+	_time_label.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.07, 0.9))
+	_time_label.add_theme_constant_override("outline_size", 8)
+	_time_label.text = "00:00.00"
+	layer.add_child(_time_label)
+
+	_msg_label = Label.new()
+	_msg_label.name = "MessageLabel"
+	_msg_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_msg_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_msg_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_msg_label.add_theme_font_override("font", font)
+	_msg_label.add_theme_font_size_override("font_size", 78)
+	_msg_label.add_theme_color_override("font_color", Color.WHITE)
+	_msg_label.add_theme_color_override("font_outline_color", Color(0.01, 0.02, 0.05, 0.92))
+	_msg_label.add_theme_constant_override("outline_size", 18)
+	_msg_label.text = ""
+	layer.add_child(_msg_label)
+
 	_hint = Label.new()
 	_hint.name = "Hint"
 	_hint.position = Vector2(18.0, 14.0)
-	_hint.add_theme_font_size_override("font_size", 17)
-	_hint.add_theme_color_override("font_color", Color(0.82, 0.94, 1.0, 0.88))
-	_hint.text = "LAHORE RUSH v2 — phase 1 feel test\nWASD / arrows drive · SHIFT nitro · C handbrake · SPACE jump · R reset"
+	_hint.add_theme_font_size_override("font_size", 16)
+	_hint.add_theme_color_override("font_color", Color(0.82, 0.94, 1.0, 0.85))
+	_hint.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.07, 0.9))
+	_hint.add_theme_constant_override("outline_size", 6)
+	_hint.text = "LAHORE RUSH v2 — Gulberg → DHA Rahbar\nWASD / arrows drive · SHIFT nitro · C handbrake · SPACE jump · R restart"
 	layer.add_child(_hint)
+
+
+func _build_gantry_labels() -> void:
+	var posts: Array = world.gantry_posts()
+	for i in posts.size():
+		var info: Dictionary = posts[i]
+		var lbl := Label3D.new()
+		lbl.name = "GantryLabel%d" % i
+		lbl.text = "FINISH" if i == Route.NCP - 1 else "CHECKPOINT %d / %d" % [i + 1, Route.NCP]
+		lbl.font_size = 120
+		lbl.pixel_size = 0.0125
+		lbl.outline_size = 26
+		lbl.modulate = Color(1.9, 1.45, 0.36) if i < Route.NCP - 1 else Color(2.1, 1.65, 0.45)
+		lbl.outline_modulate = Color(0.05, 0.04, 0.02)
+		lbl.shaded = false
+		lbl.double_sided = false
+		lbl.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+		var A: float = info.yaw
+		var T := Vector3(sin(A), 0.0, cos(A))
+		var N := Vector3(cos(A), 0.0, -sin(A))
+		# Label3D faces +Z: point +Z back along the road (-T) so approaching cars read it
+		lbl.transform = Transform3D(Basis(-N, Vector3.UP, -T), info.pos + Vector3(0.0, 0.15, 0.0))
+		world.add_child(lbl)
+
+
+# ============================================================ race flow
+
+func reset_race() -> void:
+	reset_race_at(START_S, false)
+
+
+func reset_race_at(s: float, racing_now: bool) -> void:
+	car.route = route
+	car.reset_on_route(s, START_D)
+	fuel = 100.0
+	_steer = 0.0
+	_jump_cool = 0.0
+	camera.snap()
+	hud.fuel = fuel
+	var sd := seed_override if seed_override >= 0 else -1
+	traffic.spawn(sd)
+	race_time = 0.0
+	finish_time = 0.0
+	_place_next = 0
+	# starting further down the route (debug/capture): sync checkpoint counter
+	cp = 0
+	for c in route.checkpoints:
+		if s >= float(c):
+			cp += 1
+	_last_count = -1
+	if racing_now:
+		race_state = "race"
+		count_t = 0.0
+		_clear_msg()
+	else:
+		race_state = "countdown"
+		count_t = COUNTDOWN_TIME
+
+
+## Used by tests / the capture tool: skip the 3-2-1 countdown and race immediately.
+func skip_countdown() -> void:
+	if race_state == "countdown":
+		race_state = "race"
+		count_t = 0.0
+		_clear_msg()
+
+
+func _fmt_time(t: float) -> String:
+	var m := int(t) / 60
+	var s := t - float(m * 60)
+	return "%02d:%05.2f" % [m, s]
+
+
+func _clear_msg() -> void:
+	_msg_t = 0.0
+	_msg_label.text = ""
+	_msg_label.modulate = Color(1, 1, 1, 1)
+
+
+func _show_msg(text: String, dur: float, color: Color) -> void:
+	_msg_label.text = text
+	_msg_label.add_theme_color_override("font_color", color)
+	_msg_label.modulate = Color(1, 1, 1, 1)
+	_msg_t = dur
+	_msg_fade = dur > 0.0
 
 
 func _physics_process(delta: float) -> void:
 	if Input.is_action_just_pressed("restart"):
-		reset_run()
+		reset_race()
+	elif race_state == "finished" and Input.is_action_just_pressed("start"):
+		reset_race()
 
-	var thr := 1.0 if Input.is_action_pressed("accelerate") else 0.0
-	var brk := 1.0 if Input.is_action_pressed("brake") else 0.0
-	var steer_in := (1.0 if Input.is_action_pressed("steer_right") else 0.0) - (1.0 if Input.is_action_pressed("steer_left") else 0.0)
-	var hb := Input.is_action_pressed("handbrake")
-	var want_nitro := Input.is_action_pressed("nitro")
+	# ---- state machine
+	if race_state == "countdown":
+		count_t -= delta
+		var num := ceili(count_t)
+		if num != _last_count and num >= 1 and num <= 3:
+			_last_count = num
+			_show_msg(str(num), 0.9, Color(1, 1, 1))
+		if count_t <= 0.0:
+			race_state = "race"
+			race_time = 0.0
+			_last_count = -1
+			_show_msg("GO!", 0.9, Color(0.55, 0.95, 1.0))
+	elif race_state == "race":
+		race_time += delta
+		while cp < Route.NCP and car.road_s >= float(route.checkpoints[cp]):
+			cp += 1
+			if cp < Route.NCP:
+				_show_msg("CHECKPOINT %d / %d\n%s" % [cp, Route.NCP, _fmt_time(race_time)], 1.5, HUD_GOLD)
+		if _place_next < route.places.size() and car.road_s >= float(route.places[_place_next][0]):
+			if _msg_t <= 0.0:
+				var pl: Array = route.places[_place_next]
+				_show_msg("%s — %s" % [pl[1], pl[2]], 2.2, Color(0.72, 0.9, 1.0))
+			_place_next += 1
+		if cp >= Route.NCP:
+			race_state = "finished"
+			finish_time = race_time
+			_show_msg("FINISH!\n%s\nENTER / R — RACE AGAIN" % _fmt_time(finish_time), -1.0, HUD_GOLD)
+
+	# ---- inputs (locked during countdown; auto-brake after the finish)
+	var live := race_state == "race"
+	var thr := 1.0 if (live and Input.is_action_pressed("accelerate") and not Input.is_action_just_pressed("restart")) else 0.0
+	var brk := 0.0
+	if race_state == "finished":
+		brk = 0.8 if car.v_f > 0.6 else 0.0
+	elif live and Input.is_action_pressed("brake"):
+		brk = 1.0
+	var steer_in := 0.0
+	if live:
+		steer_in = (1.0 if Input.is_action_pressed("steer_right") else 0.0) - (1.0 if Input.is_action_pressed("steer_left") else 0.0)
+	var hb := race_state == "countdown" or (live and Input.is_action_pressed("handbrake"))
+	var want_nitro := live and Input.is_action_pressed("nitro")
 
 	_steer = JRUtil.damp(_steer, steer_in, 12.0, delta)
 	_jump_cool = maxf(0.0, _jump_cool - delta)
-
 	var boosting: bool = want_nitro and fuel > 0.6 and car.v_f > 4.0 and thr > 0.0 and brk <= 0.0
 
-	if Input.is_action_just_pressed("jump") and car.grounded and _jump_cool <= 0.0:
+	if live and Input.is_action_just_pressed("jump") and car.grounded and _jump_cool <= 0.0:
 		car.jump(JUMP_V)
 		_jump_cool = JUMP_COOL
 
-	# fuel: drains slowly while driving, very fast while boosting (web updatePlayer)
 	if thr > 0.0:
 		fuel = maxf(0.0, fuel - (0.12 + thr * 0.26 + (5.2 if boosting else 0.0)) * delta)
 
@@ -154,6 +368,20 @@ func _physics_process(delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+	# centre message fade (dur < 0 = persistent)
+	if _msg_t > 0.0:
+		_msg_t -= delta
+		if _msg_t <= 0.0:
+			if _msg_fade:
+				_msg_label.text = ""
+		elif _msg_t < 0.3 and _msg_fade:
+			_msg_label.modulate = Color(1, 1, 1, _msg_t / 0.3)
+
+	# HUD readouts
+	_cp_label.text = "CHECKPOINT %d / %d" % [cp, Route.NCP]
+	var shown_time := finish_time if race_state == "finished" else race_time
+	_time_label.text = _fmt_time(shown_time)
+
 	# fade the controls hint after a few seconds
 	if _hint_t > 0.0:
 		_hint_t -= delta
@@ -161,12 +389,3 @@ func _process(delta: float) -> void:
 			_hint.modulate.a = clampf(_hint_t / 2.0, 0.0, 1.0)
 			if _hint_t <= 0.0:
 				_hint.visible = false
-
-
-func reset_run() -> void:
-	car.reset_at(START_POS, START_YAW)
-	fuel = 100.0
-	_steer = 0.0
-	_jump_cool = 0.0
-	camera.snap()
-	hud.fuel = fuel

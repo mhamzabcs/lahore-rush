@@ -72,10 +72,8 @@ const BRAKE_N_PER_UNIT := 122.0
 
 const REST_SUSP := REST_H + CONN_Y - WHEEL_R
 const WHEEL_COUNT := 4
-# road edges (straight Phase 1 boulevard): set by Main to clamp the car centre inside the carriageway
-# (web: loD = 0 + inset, hiD = ROAD_HALF - inset, inset = halfWid 1.04 + 0.05). Huge = no clamp.
+# road-edge clamp inset (web: halfWid 1.04 + 0.05); the boundaries come from Route
 const ROAD_INSET := 1.09
-const ROAD_HALF := 11.0
 
 # local wheel positions (Godot frame: front = -Z)
 const WHEELS := [
@@ -96,8 +94,15 @@ var in_handbrake := false
 var in_boost := false # only true while nitro is actually firing
 var cond_factor := 1.0
 var push := 0.0
-var road_min_x := -1.0e9
-var road_max_x := 1.0e9
+
+# route / road coordinates (set by Main; route == null = flat test plane, e.g. physics_probe)
+var route: Route = null
+var road_i := 0
+var road_s := 0.0
+var road_d := 0.0
+var road_angle := 0.0
+var road_y := 0.0
+var road_slope := 0.0
 
 # ============================ state (read by camera / HUD) ============================
 var v_f := 0.0 # forward speed, m/s (+ forward)
@@ -229,6 +234,17 @@ func reset_at(ground_pos: Vector3, yaw: float) -> void:
 	_sync_visual_pose(0.0)
 
 
+func reset_on_route(s: float, d: float) -> void:
+	var fr := route.frame_at(s, d)
+	reset_at(Vector3(fr.x, fr.y, fr.z), float(fr.a) + PI)
+	road_i = int(s)
+	road_s = s
+	road_d = d
+	road_angle = fr.a
+	road_y = fr.y
+	road_slope = 0.0
+
+
 func jump(vy: float) -> void:
 	apply_central_impulse(Vector3.UP * MASS * vy)
 
@@ -275,45 +291,56 @@ func _read_state(delta: float) -> void:
 	yaw_rate = ang.y
 	var grounded0 := contacts > 0
 
-	# ---- kerb / road-edge clamp (web updatePlayer: rectangular road edges, turn the nose round and scrub)
-	var cx := xf.origin.x
-	if cx > road_max_x or cx < road_min_x:
-		var sgn := 1.0 if cx > road_max_x else -1.0
-		var over := cx - (road_max_x if sgn > 0.0 else road_min_x)
-		var vn := lin.x * sgn # velocity into the wall
-		var bound := road_max_x if sgn > 0.0 else road_min_x
-		var end_s := -1.0 if v_f < -0.2 else 1.0
-		var into := end_s * (-sin(heading) * sgn) # nose (or tail) driving into the wall: 0 parallel, 1 nose-on
-		var new_heading := heading
-		if vn > 0.0:
-			if into > 0.0 and grounded0:
-				var way := 0.0
-				if into < 0.7:
-					way = -signf(heading)
-				elif absf(in_steer) > 0.2:
-					way = -signf(in_steer)
-				else:
-					way = sgn
-				var a := way * minf(1.6, into * 4.0 + 0.25) * delta
-				new_heading = heading + a
-				b = Basis(Vector3.UP, a) * b
-			lin.x -= sgn * vn * 1.08
-			if absf(vn) > 3.5 and grounded0:
-				cam_shake = maxf(cam_shake, 0.18)
-		# stay on the boundary while the nose still points into it (so the clamp keeps turning it every frame);
-		# once parallel or pointing away, step 5 cm onto the road so the car peels off cleanly
-		var new_x := bound if into > 0.0 else bound - sgn * 0.05
-		var scrub := exp(-0.9 * delta) * (1.0 - 0.5 * delta * minf(1.0, absf(vn) * 0.2 + 0.3))
-		lin.x *= scrub
-		lin.z *= scrub
-		global_transform = Transform3D(b, Vector3(new_x, xf.origin.y, xf.origin.z))
-		linear_velocity = lin
-		heading = new_heading
-		fwd = -b.z
-		right = b.x
-		v_f = lin.dot(fwd)
-		v_lat_left = -lin.dot(right)
-		yaw_rate = linear_velocity.y * 0.0 + angular_velocity.y
+	# ---- road coordinates + kerb / road-edge clamp (ported from web updatePlayer lines ~896-937)
+	if route != null:
+		_update_road(xf.origin)
+		var inset := ROAD_INSET
+		var lo_d := (0.0 if route.divided else -route.road_half) + inset
+		var hi_d := route.road_half - inset
+		if road_d > hi_d or road_d < lo_d:
+			var sgn := 1.0 if road_d > hi_d else -1.0
+			var over := (road_d - hi_d) if sgn > 0.0 else (lo_d - road_d)
+			var nx := route.NX[clampi(road_i, 0, route.N - 2)]
+			var nz := route.NZ[clampi(road_i, 0, route.N - 2)]
+			var vn := (lin.x * nx + lin.z * nz) * sgn # velocity into the wall
+			var yaw_err := wrapf(heading - (road_angle + PI), -PI, PI) # car yaw relative to road direction
+			var end_s := -1.0 if v_f < -0.2 else 1.0
+			var into := end_s * sgn * sin(yaw_err) # 0 parallel, 1 nose-on into the wall
+			var new_heading := heading
+			if vn > 0.0:
+				if into > 0.0 and grounded0:
+					var way := 0.0
+					if into < 0.7:
+						way = -end_s * sgn * signf(cos(yaw_err))
+					elif absf(in_steer) > 0.2:
+						way = -end_s * signf(in_steer)
+					else:
+						way = -end_s * sgn
+					var a := way * minf(1.6, into * 4.0 + 0.25) * delta
+					new_heading = heading + a
+					b = Basis(Vector3.UP, a) * b
+				lin.x -= nx * sgn * vn * 1.08
+				lin.z -= nz * sgn * vn * 1.08
+				if absf(vn) > 3.5 and grounded0:
+					cam_shake = maxf(cam_shake, 0.18)
+			# stay on the boundary while the nose still points into it (keeps turning it every tick);
+			# once parallel or pointing away, step 5 cm onto the road so the car peels off cleanly
+			var extra := 0.0 if into > 0.0 else 0.05
+			var pos := xf.origin
+			pos.x -= nx * sgn * (over + extra)
+			pos.z -= nz * sgn * (over + extra)
+			var scrub := exp(-0.9 * delta) * (1.0 - 0.5 * delta * minf(1.0, absf(vn) * 0.2 + 0.3))
+			lin.x *= scrub
+			lin.z *= scrub
+			global_transform = Transform3D(b, pos)
+			linear_velocity = lin
+			heading = new_heading
+			fwd = -b.z
+			right = b.x
+			v_f = lin.dot(fwd)
+			v_lat_left = -lin.dot(right)
+			yaw_rate = angular_velocity.y
+			_update_road(pos)
 
 	grounded = contacts > 0
 	if grounded and not _was_grounded:
@@ -328,6 +355,17 @@ func _read_state(delta: float) -> void:
 	shifting = _shift_t > 0.0
 	shift_dir = _shift_dir
 	surge = (_surge_t / SHIFT_SURGE_T) if _surge_t > 0.0 else 0.0
+
+
+func _update_road(pos: Vector3) -> void:
+	var wr := route.world_to_road(pos.x, pos.z, road_i)
+	road_i = int(wr.i)
+	road_s = wr.s
+	road_d = wr.d
+	road_angle = route.road_angle(road_s)
+	road_y = route.height_at(road_s)
+	var yaw_err := wrapf(heading - (road_angle + PI), -PI, PI)
+	road_slope = -atan(route.grade_at(road_s)) * cos(yaw_err)
 
 
 func _calc_rpm(g: int, vf: float) -> float:
@@ -536,9 +574,13 @@ func _substep(dt: float) -> void:
 		var dv := minf(avF, roll) * signf(vF)
 		if dv != 0.0:
 			apply_central_impulse(-fwd * dv * MASS)
-	# hills / slipstream push along the nose
-	if grounded_now and push != 0.0 and avF > 1.0:
-		apply_central_impulse(fwd * push * dt * MASS)
+	# hills / slipstream push along the nose (web: push = G * sin(slope) * 2.4 + draft).
+	# On the real 3D road the trimesh already adds 1x gravity downhill, so add 1.4x to feel like the web's 2.4x.
+	var push_total := push
+	if route != null:
+		push_total += G * sin(road_slope) * 1.4
+	if grounded_now and push_total != 0.0 and avF > 1.0:
+		apply_central_impulse(fwd * push_total * dt * MASS)
 	# clutch / engine braking during the shift pause
 	if shifting_now and grounded_now and avF > 0.01:
 		var dv := minf(avF, SHIFT_DRAG * dt) * signf(vF)

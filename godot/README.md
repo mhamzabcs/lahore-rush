@@ -19,9 +19,15 @@ Run from the repo root (`jakarta-rush/`):
 godot --path godot                  # run the game
 godot --path godot -e               # open the editor
 
+# re-export the map data from ../src/05_maps.js -> assets/data/maps.json
+node godot/tools/export_map.mjs
+
 # headless checks — run after every change
 godot --headless --path godot --script res://tests/smoke_test.gd
+godot --headless --path godot --script res://tests/route_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/bounds_test.gd
+godot --headless --path godot --fixed-fps 120 --script res://tests/race_test.gd
+godot --headless --path godot --fixed-fps 120 --script res://tests/traffic_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/physics_probe.gd
 
 # feel-parity reference from the web build's Rapier controller (Node, no browser)
@@ -31,6 +37,8 @@ node godot/tools/web_physics_reference.mjs
 godot --path godot --script res://tools/capture.gd -- res://captures/idle.png 40 ""
 godot --path godot --script res://tools/capture.gd -- res://captures/drive.png 150 drive
 godot --path godot --script res://tools/capture.gd -- res://captures/drift.png 150 drive 95 "handbrake,steer_right"
+# spawn further down the route (6th arg): underpass at 1040, checkpoint gantry at 772; 7th arg "countdown" keeps the countdown
+godot --path godot --script res://tools/capture.gd -- res://captures/gantry.png 30 "" -1 "" 772
 
 # regenerate the input map in project.godot from tools/setup_input.gd
 godot --headless --path godot --script res://tools/setup_input.gd
@@ -44,13 +52,17 @@ Captures go to `godot/captures/` (git-ignored).
 ## Status
 
 - **Phase 0 — done**: project scaffold, input map, headless smoke test, screenshot harness.
-- **Phase 1 — done (feel first)**: night boulevard, player roadster physics + visuals, chase camera,
-  speed cluster, kerb clamp, feel-parity tests. No audio, traffic, AI rivals, race flow or real map yet.
-- **Phase 2 — next**: one map from exported route data (`../src/05_maps.js`), curved road mesh with
-  height/slope (flyover/underpass), procedural city with `MultiMesh`, traffic (IDM / lane changes),
-  collisions, checkpoints.
-- **Phase 3**: AI rivals, pedestrians, damage/particles, audio buses, full glow/volumetric look.
-- **Phase 4**: second map, content pipeline, online (reuse `../server.js` relay), exports.
+- **Phase 1 — done (feel first)**: roadster physics + visuals, chase camera, speed cluster, kerb clamp,
+  feel-parity tests.
+- **Phase 2 — done**: real Gulberg → DHA Rahbar route (L = 8267 m) with height/slope (Kalma Chowk
+  underpass −5.6 m, Khayaban-e-Jinnah flyover +7 m, Pine Avenue bridge +2.4 m), curved road mesh +
+  trimesh collider, procedural city (MultiMesh buildings, 1385 neon signs, 298 lamp posts with pooled
+  real lights, light pools/spills, checkpoint gantries), rush-hour traffic (297 vehicles, IDM, lane
+  changes, wall breaker, knock/pull, traffic-traffic + player momentum collisions), race flow
+  (3-2-1-GO countdown, timer, 8 checkpoints, place banners, FINISH, R/Enter restart), HUD additions.
+- **Phase 3 — next**: AI rivals, pedestrians, damage/particles/dents, audio buses, glossy car
+  reflections + neon light washes (the reference-style light on the car), minimap.
+- **Phase 4**: Old City map (already exported to maps.json), online (reuse `../server.js` relay), exports.
 
 ## Feel parity (Phase 1)
 
@@ -109,33 +121,66 @@ behind the car that flares under braking.
 
 ```
 godot/
-├── project.godot        Godot 4.8, Forward+, Jolt, 120 Hz physics, gravity 17, input map
+├── project.godot        Godot 4.8, Forward+, Jolt, 120 Hz physics, gravity 17, input map, physics interpolation
 ├── scenes/main.tscn     root scene: a tiny .tscn with only the Main script attached
 ├── scripts/
-│   ├── main.gd          scene assembly, input → car controls, fuel/nitro, jump, reset, environment
-│   ├── car.gd           RigidBody3D raycast-wheel car: physics, gearbox, kerb clamp, visuals
-│   ├── chase_camera.gd  chase camera (damped yaw, speed distance/FOV, shift kick, shake, roll)
-│   ├── hud_speedo.gd    speed cluster (nitro bar, rev arc, gear + cog, 7-seg speed) via _draw
-│   ├── night_road.gd    Phase 1 straight test boulevard (MultiMesh city blocks, lamps, pools)
+│   ├── main.gd          scene assembly, race flow (countdown/timer/checkpoints/finish/restart), inputs, env, HUD labels
+│   ├── route.gd         Route: centreline from maps.json, height/grade ramps, road_at/world_to_road, rings, bends, checkpoints
+│   ├── city_world.gd    road ribbons + collider, markings, pavements, underpass walls/bridge parapets, buildings, signs,
+│   │                    lamps + pooled lights, glow pools, gantry frames
+│   ├── car.gd           RigidBody3D raycast-wheel car: physics, gearbox, route kerb clamp, slope push, visuals
+│   ├── traffic.gd       road-coordinate traffic sim (Veh class): IDM, lane changes, wall breaker, collisions, visuals
+│   ├── chase_camera.gd  chase camera with road-height / slope following, shift kick, shake, roll
+│   ├── hud_speedo.gd    speed cluster (nitro bar, rev arc, gear + cog, 7-seg speed)
 │   └── util.gd          JRUtil: damp/damp_angle + procedural radial/beam/flame textures
-├── shaders/
-│   ├── facade.gdshader  buildings: lit shop bays + upper-floor windows (world-space grid)
-│   ├── sign.gdshader    HDR neon quads driven by MultiMesh instance colour
-│   └── glow_quad.gdshader  additive light pools / neon spill
+├── shaders/             facade / sign / glow_quad (see Phase 1 notes)
 ├── assets/
-│   ├── models/          car.glb (copied from ../assets/car.glb); traffic models arrive in Phase 2
-│   ├── audio/           engine loops, voice, sfx from ../assets (Phase 3)
-│   └── data/            map routes and tuning tables (Phase 2)
+│   ├── data/maps.json   exported from ../src/05_maps.js by tools/export_map.mjs (+ checkpoints, finishS, L, N)
+│   └── models/          car.glb + traffic hatch/rickshaw/truck/bus.glb (copied from ../assets)
 ├── tests/
-│   ├── smoke_test.gd    input map + main scene boots + core nodes + 120 Hz
-│   ├── physics_probe.gd scripted feel metrics (mirrors tools/web_physics_reference.mjs)
-│   └── bounds_test.gd   kerb clamp: stays on the carriageway, straightens, keeps driving
+│   ├── smoke_test.gd    input map, main scene boots, 120 Hz, route + traffic + 8 gantries
+│   ├── route_test.gd    exported maps, centreline, road_at<->world_to_road round-trip, underpass/bridge heights
+│   ├── bounds_test.gd   route kerb clamp on the real road: stays on carriageway, straightens, keeps driving
+│   ├── race_test.gd     countdown lock, GO, checkpoints -> finish, frozen time, R restart
+│   ├── traffic_test.gd  fleet spawn/movement, wrap-around, player momentum collision
+│   └── physics_probe.gd feel metrics vs tools/web_physics_reference.mjs (flat plane, route == null)
 ├── tools/
-│   ├── setup_input.gd   input-map generator (source of truth for action names/keys)
-│   ├── capture.gd       screenshot harness for CLI/AI visual checks
-│   └── web_physics_reference.mjs  runs the web Rapier car in Node for parity numbers
+│   ├── setup_input.gd   input-map generator
+│   ├── export_map.mjs   src/05_maps.js -> assets/data/maps.json
+│   ├── capture.gd       screenshot harness (two-stage actions, start_s override, countdown arg)
+│   └── web_physics_reference.mjs  web Rapier car metrics in Node
 └── captures/            screenshots (git-ignored)
 ```
+
+### Phase 2 notes
+
+- **Route data**: `Route.load_map("rahbar")` builds the 1 m sampled centreline from `maps.json` with the
+  same formulas as `buildRoute` in `../src/10_world.js` (including centring long maps on the origin, ring
+  oncoming paths, bend-speed table `BEND_V`). `height_at(s)` applies smoothstep ramps for `under` and
+  `bridges`; `frame_at(s, d)` is `roadAt` (with ground-level pavements beside the underpass and ring
+  oncoming path); `world_to_road` is the windowed nearest-sample projection.
+- **Road collider**: a trimesh of the race carriageway ribbon (d 0..11, 2 m rows) on layer 1 — the car
+  physically climbs/descends the ramps. Slope push adds `G·sin(slope)·1.4` on route (trimesh gravity
+  already gives 1×, matching the web's 2.4×).
+- **City**: asphalt ribbon including median + oncoming, solid lines as thin ribbons, lane dashes as one
+  merged mesh, median/pavement/kerb ribbons (median skipped through the trench), retaining walls for
+  underpasses and parapets for elevated decks, ~1000 building boxes in one MultiMesh (facade shader uses
+  world position + facade tangent so window grids stay straight on curved streets), 1385 neon sign quads
+  in one MultiMesh, 298 median lamp posts (3 MultiMeshes), 10 pooled `OmniLight3D`s on the nearest 5 lamps,
+  6 pooled coloured lights on the nearest signs, lamp pools + neon spills in 2 MultiMeshes.
+- **Traffic** (`traffic.gd`, ported from `src/30_game.js`): 297 vehicles at web-like spacing (slightly
+  thinned: `thin = 1.45`), 4 vehicle kinds / 16 variants from the traffic GLBs, IDM + lane-change
+  behaviour + wall breaker + knock/pull + traffic-traffic collisions + player momentum model
+  (`_collide_with_player`). Runs in `_process` at render rate (like the web build), with an incremental
+  insertion-sort of the fleet, zero-allocation obstacle scan (`Veh.obs_*` fields), nearby-only visual
+  sync (|Δs| < 370 m). Collisions move/impulse the RigidBody3D directly before the next physics tick.
+- **Race flow** (`main.gd`): `countdown` (3 s, throttle/steer locked, handbrake held, 3-2-1-GO) → `race`
+  (timer, checkpoints at `route.checkpoints`, place banners, `CHECKPOINT n/8` messages) → `finished`
+  (auto-brake, frozen time, FINISH panel, Enter/R restarts). HUD: top-centre `CHECKPOINT n / 8`,
+  top-right `mm:ss.cc`, centre message label, plus the Phase 1 speed cluster.
+- **Performance** (M1 Pro, 1280×720): ~149 fps uncapped with the full scene + 297 traffic vehicles
+  (≈6.7 ms/frame); 60 fps with vsync. Volumetric froxel fog disabled (~2.5 ms for little gain), SSR
+  24 steps, depth fog + glow carry the haze. Physics scripts ~0.9 ms/tick at 120 Hz.
 
 ## Conventions (AI-first, code-first)
 

@@ -6,7 +6,7 @@ const EXPECTED_ACTIONS: Array[String] = [
 	"accelerate", "brake", "steer_left", "steer_right", "jump", "handbrake",
 	"nitro", "start", "pause", "restart", "mute", "online",
 ]
-const REQUIRED_NODES: Array[String] = ["WorldEnvironment", "NightRoad", "Car", "Camera3D", "HUD"]
+const REQUIRED_NODES: Array[String] = ["WorldEnvironment", "CityWorld", "Car", "Camera3D", "HUD"]
 
 var _failed := false
 
@@ -40,6 +40,10 @@ func _run() -> void:
 		for node_name: String in REQUIRED_NODES:
 			_check(main.get_node_or_null(node_name) != null, "node '%s' built" % node_name)
 		_check(Engine.physics_ticks_per_second == 120, "physics ticks = 120 Hz (got %d)" % Engine.physics_ticks_per_second)
+		_check(main.route != null and main.route.L > 8000.0, "Rahbar route loaded (L=%.0f m)" % (main.route.L if main.route != null else 0.0))
+		_check(main.traffic != null and main.traffic.vehicles.size() > 150, "traffic fleet spawned (%d vehicles)" % (main.traffic.vehicles.size() if main.traffic != null else 0))
+		_check(main.world.gantry_posts().size() == 8, "8 checkpoint gantries built")
+		_check(main.race_state == "countdown", "race starts in countdown")
 		main.queue_free()
 		await process_frame
 

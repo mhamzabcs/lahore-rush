@@ -46,7 +46,11 @@ func _run() -> void:
 		quit(1)
 		return
 	var main := packed.instantiate()
+	if args.size() > 5:
+		main.set("start_s_override", float(args[5]))
 	root.add_child(main)
+	if args.size() <= 6 or args[6] != "countdown":
+		main.skip_countdown()
 
 	_press(stage1, true)
 	for i in frames:

@@ -35,7 +35,10 @@ void fragment() {
 	SPECULAR = 0.3;
 
 	float wall = step(0.5, 1.0 - abs(n.y));
-	float along = mix(v_world.x, v_world.z, step(abs(n.x), abs(n.z)));
+	// horizontal coordinate along any vertical facade (works for curved/angled buildings)
+	vec2 flat_n = normalize(n.xz + vec2(1e-5, 0.0));
+	vec2 along_dir = vec2(-flat_n.y, flat_n.x);
+	float along = dot(v_world.xz, along_dir);
 	float y = v_world.y;
 
 	// street-level shop bays: wide glass with pillars between bays
