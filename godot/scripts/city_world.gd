@@ -30,6 +30,7 @@ var _lamps: Array = [] # [{s, z, heads: [[posL, posR]]}]
 var _sign_spots: Array = [] # sorted by s: [{s, pos, color}]
 var _lamp_center := -99999
 var _arm_spots: Array = [] # side-street arms that open at street level
+var _extra_pools: Array = [] # light pools appended by furniture/landmarks: [pos, basis, color]
 
 # materials shared across builders
 var _asphalt_mat: StandardMaterial3D
@@ -54,6 +55,7 @@ func _ready() -> void:
 	_build_buildings_and_signs()
 	_build_arms()
 	_build_underpass_lamps()
+	_build_furniture()
 	_build_lamps()
 	_build_glow_pools()
 	_build_gantry_frames()
@@ -430,6 +432,9 @@ func _build_buildings_and_signs() -> void:
 
 	# side streets open through the facade line: leave a gap on the side each arm leaves to
 	var gaps: Array = [[], []]
+	if route.minar > 0.0:
+		# Iqbal Park: open ground around the Minar landmark on the left
+		gaps[0].append([route.minar - 95.0, route.minar + 95.0])
 	for arm in _arm_spots:
 		var span: float = maxf(2.2, float(arm.w) * maxf(0.3, absf(sin(deg_to_rad(float(arm.rel))))))
 		var gsd := 0 if int(arm.side) > 0 else 1
@@ -717,6 +722,738 @@ func _build_underpass_lamps() -> void:
 		add_child(l)
 
 
+
+# ============================================================ street furniture & landmarks (web 10_world.js)
+
+func _build_furniture() -> void:
+	_build_zebra_and_finish()
+	_build_traffic_lights()
+	_build_bus_shelters()
+	_build_gate()
+	_build_flyovers()
+	_build_billboards()
+	_build_bazaar_bulbs()
+	_build_minar()
+	_build_trees()
+
+
+func _flat_quad(st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3) -> void:
+	for v in [p0, p1, p2, p0, p2, p3]:
+		st.set_normal(Vector3.UP)
+		st.add_vertex(v)
+
+
+func _build_zebra_and_finish() -> void:
+	var rh := route.road_half
+	var rt := route.right
+	var med := route.med
+	# zebra crossings: worn white stripes across both carriageways
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var any := false
+	for s0 in route.zebra:
+		var s := float(s0)
+		if s < 4.0 or s > route.L - 4.0 or route.height_at(s) < -0.2:
+			continue
+		var base_y := route.height_at(s) + 0.024
+		var d := -rt + 0.8
+		while d < rh - 0.8:
+			if route.divided and d < 0.3 and d > -med - 0.8:
+				d += 0.96
+				continue
+			var p0 := route.frame_at(s - 1.9, d)
+			var p1 := route.frame_at(s - 1.9, d + 0.5)
+			var p2 := route.frame_at(s + 1.9, d + 0.5)
+			var p3 := route.frame_at(s + 1.9, d)
+			_flat_quad(st, Vector3(p0.x, base_y, p0.z), Vector3(p1.x, base_y, p1.z), Vector3(p2.x, base_y, p2.z), Vector3(p3.x, base_y, p3.z))
+			any = true
+			d += 0.96
+	if any:
+		var mi := MeshInstance3D.new()
+		mi.name = "ZebraCrossings"
+		mi.mesh = st.commit()
+		var zm := StandardMaterial3D.new()
+		zm.albedo_color = Color(0.89, 0.89, 0.85, 0.78)
+		zm.roughness = 0.75
+		zm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		zm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mi.material_override = zm
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
+
+	# checkered finish line under the FINISH gantry (race carriageway, 3 m deep)
+	var fs := route.finish_s
+	if fs > 2.0 and fs < route.L - 2.0:
+		var y := route.height_at(fs) + 0.026
+		var d_lo := 0.0 if route.divided else -rh
+		var cols := 14
+		var cw := (rh - d_lo) / float(cols)
+		var dark := SurfaceTool.new()
+		var light := SurfaceTool.new()
+		dark.begin(Mesh.PRIMITIVE_TRIANGLES)
+		light.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for row in 2:
+			var sa := fs - 1.5 + float(row) * 1.5
+			var sb := sa + 1.5
+			for col in cols:
+				var da := d_lo + float(col) * cw
+				var db := da + cw
+				var p0 := route.frame_at(sa, da)
+				var p1 := route.frame_at(sa, db)
+				var p2 := route.frame_at(sb, db)
+				var p3 := route.frame_at(sb, da)
+				var target := light if (row + col) % 2 == 0 else dark
+				_flat_quad(target, Vector3(p0.x, y, p0.z), Vector3(p1.x, y, p1.z), Vector3(p2.x, y, p2.z), Vector3(p3.x, y, p3.z))
+		for pair in [[light, Color(0.86, 0.86, 0.83)], [dark, Color(0.035, 0.035, 0.04)]]:
+			var mi2 := MeshInstance3D.new()
+			mi2.name = "FinishCheckerLight" if pair[1].r > 0.5 else "FinishCheckerDark"
+			mi2.mesh = (pair[0] as SurfaceTool).commit()
+			var m2 := StandardMaterial3D.new()
+			m2.albedo_color = pair[1]
+			m2.roughness = 0.8
+			mi2.material_override = m2
+			mi2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(mi2)
+
+
+func _build_traffic_lights() -> void:
+	# mast-arm signals over the race lanes at the junctions listed in MAP.lights (alternating red / green)
+	var rh := route.road_half
+	var red_mat := StandardMaterial3D.new()
+	red_mat.albedo_color = Color(0.1, 0.02, 0.02)
+	red_mat.emission_enabled = true
+	red_mat.emission = Color(1.0, 0.16, 0.1)
+	red_mat.emission_energy_multiplier = 6.0
+	var green_mat := StandardMaterial3D.new()
+	green_mat.albedo_color = Color(0.02, 0.1, 0.04)
+	green_mat.emission_enabled = true
+	green_mat.emission = Color(0.2, 1.0, 0.45)
+	green_mat.emission_energy_multiplier = 6.0
+	var idx := 0
+	for s0 in route.lights:
+		var s := float(s0)
+		if s < 6.0 or s > route.L - 6.0 or route.height_at(s) < -0.2:
+			continue
+		var pole_d: float = -route.med * 0.5 if route.divided else -(rh + 1.15)
+		var y0 := route.height_at(s)
+		var root := Node3D.new()
+		root.name = "TrafficLight%d" % idx
+		add_child(root)
+		var fr := route.frame_at(s, pole_d)
+		var basis := Basis(Vector3.UP, fr.a)
+		# pole
+		var pole := MeshInstance3D.new()
+		var pm := BoxMesh.new()
+		pm.size = Vector3(0.3, 7.2, 0.3)
+		pm.material = _concrete_mat
+		pole.mesh = pm
+		pole.transform = Transform3D(basis, Vector3(fr.x, y0 + 3.6, fr.z))
+		root.add_child(pole)
+		# mast arm reaching over the lanes
+		var arm := MeshInstance3D.new()
+		var am := BoxMesh.new()
+		am.size = Vector3(6.8, 0.2, 0.22)
+		am.material = _dark_metal
+		arm.mesh = am
+		var fa := route.frame_at(s, pole_d + 3.4)
+		arm.transform = Transform3D(basis, Vector3(fa.x, y0 + 6.95, fa.z))
+		root.add_child(arm)
+		# head housing + lit lens
+		var fh := route.frame_at(s, pole_d + 5.6)
+		var head := MeshInstance3D.new()
+		var hm := BoxMesh.new()
+		hm.size = Vector3(0.46, 1.3, 0.34)
+		hm.material = _dark_metal
+		head.mesh = hm
+		head.transform = Transform3D(basis, Vector3(fh.x, y0 + 6.15, fh.z))
+		root.add_child(head)
+		var lens := MeshInstance3D.new()
+		var lm := BoxMesh.new()
+		lm.size = Vector3(0.3, 0.86, 0.06)
+		lm.material = red_mat if idx % 2 == 0 else green_mat
+		lens.mesh = lm
+		var tdir := Vector3(sin(fr.a), 0.0, cos(fr.a))
+		lens.transform = Transform3D(basis, Vector3(fh.x, y0 + 6.12, fh.z) - tdir * 0.2)
+		lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(lens)
+		idx += 1
+
+
+func _text_label(text: String, font_size: int, pixel_size: float, color: Color, outline: Color, outline_size: int, pos: Vector3, basis: Basis) -> Label3D:
+	var lbl := Label3D.new()
+	lbl.text = text
+	lbl.font_size = font_size
+	lbl.pixel_size = pixel_size
+	lbl.modulate = color
+	lbl.outline_modulate = outline
+	lbl.outline_size = outline_size
+	lbl.shaded = false
+	lbl.double_sided = false
+	lbl.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	lbl.transform = Transform3D(basis, pos)
+	add_child(lbl)
+	return lbl
+
+
+func _build_bus_shelters() -> void:
+	# "HALTE" shelters on the left pavement: posts, roof, glass back, bench, strip light, sign with text
+	var rh := route.road_half
+	var sb := rh + 0.9
+	var glass_mat := StandardMaterial3D.new()
+	glass_mat.albedo_color = Color(0.62, 0.77, 0.84, 0.3)
+	glass_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	glass_mat.roughness = 0.2
+	glass_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var sign_bg := StandardMaterial3D.new()
+	sign_bg.albedo_color = Color(0.07, 0.24, 0.48)
+	sign_bg.roughness = 0.6
+	var sign_stripe := StandardMaterial3D.new()
+	sign_stripe.albedo_color = Color(1.0, 0.847, 0.227)
+	sign_stripe.emission_enabled = true
+	sign_stripe.emission = Color(1.0, 0.847, 0.227)
+	sign_stripe.emission_energy_multiplier = 1.4
+	var strip_mat := StandardMaterial3D.new()
+	strip_mat.albedo_color = Color(0.1, 0.08, 0.06)
+	strip_mat.emission_enabled = true
+	strip_mat.emission = Color(1.0, 0.9, 0.74)
+	strip_mat.emission_energy_multiplier = 4.0
+	for s0 in route.halts:
+		var s := float(s0)
+		if s < 8.0 or s > route.L - 8.0 or route.height_at(s) < -0.2 or route.height_at(s) > 0.15:
+			continue
+		var y0 := route.height_at(s)
+		var root := Node3D.new()
+		root.name = "BusShelter_%d" % int(s)
+		add_child(root)
+		for off in [[0.05, -2.9], [0.05, 2.9], [1.85, -2.9], [1.85, 2.9]]:
+			var fr := route.frame_at(s + float(off[1]), sb + float(off[0]))
+			var post := MeshInstance3D.new()
+			var pm := BoxMesh.new()
+			pm.size = Vector3(0.16, 3.2, 0.16)
+			pm.material = _concrete_mat
+			post.mesh = pm
+			post.transform = Transform3D(Basis(Vector3.UP, fr.a), Vector3(fr.x, y0 + 0.2 + 1.6, fr.z))
+			root.add_child(post)
+		var frc := route.frame_at(s, sb + 0.95)
+		var basis := Basis(Vector3.UP, frc.a)
+		# roof
+		var roof := MeshInstance3D.new()
+		var rm := BoxMesh.new()
+		rm.size = Vector3(2.7, 0.14, 6.7)
+		rm.material = _concrete_mat
+		roof.mesh = rm
+		roof.transform = Transform3D(basis, Vector3(frc.x, y0 + 0.2 + 3.24, frc.z))
+		root.add_child(roof)
+		# glass back
+		var fg := route.frame_at(s, sb + 1.9)
+		var glass := MeshInstance3D.new()
+		var gm := BoxMesh.new()
+		gm.size = Vector3(0.05, 2.7, 5.7)
+		gm.material = glass_mat
+		glass.mesh = gm
+		glass.transform = Transform3D(basis, Vector3(fg.x, y0 + 0.2 + 1.64, fg.z))
+		glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(glass)
+		# bench
+		var fb := route.frame_at(s, sb + 1.5)
+		var bench := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(0.55, 0.1, 3.6)
+		bm.material = _dark_metal
+		bench.mesh = bm
+		bench.transform = Transform3D(basis, Vector3(fb.x, y0 + 0.2 + 0.6, fb.z))
+		root.add_child(bench)
+		# warm strip light under the roof
+		var fl := route.frame_at(s, sb + 0.95)
+		var strip := MeshInstance3D.new()
+		var sm := BoxMesh.new()
+		sm.size = Vector3(0.25, 0.05, 4.6)
+		sm.material = strip_mat
+		strip.mesh = sm
+		strip.transform = Transform3D(basis, Vector3(fl.x, y0 + 0.2 + 3.15, fl.z))
+		strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(strip)
+		_extra_pools.append([Vector3(frc.x, y0 + 0.2 + 0.24, frc.z), Basis(Vector3.UP, frc.a) * Basis.from_scale(Vector3(5.5, 1.0, 8.5)), Color(0.4, 0.34, 0.26, 0.9)])
+		# sign board at the road end of the shelter (faces approaching traffic)
+		var fsn := route.frame_at(s - 3.345, sb + 0.95)
+		var T := Vector3(sin(fsn.a), 0.0, cos(fsn.a))
+		var N := Vector3(cos(fsn.a), 0.0, -sin(fsn.a))
+		var lbasis := Basis(-N, Vector3.UP, -T)
+		var board := MeshInstance3D.new()
+		var bdm := BoxMesh.new()
+		bdm.size = Vector3(2.5, 0.86, 0.1)
+		bdm.material = sign_bg
+		board.mesh = bdm
+		board.transform = Transform3D(basis, Vector3(fsn.x, y0 + 0.2 + 3.64, fsn.z))
+		root.add_child(board)
+		var stripe := MeshInstance3D.new()
+		var stm := BoxMesh.new()
+		stm.size = Vector3(2.42, 0.07, 0.12)
+		stm.material = sign_stripe
+		stripe.mesh = stm
+		stripe.transform = Transform3D(basis, Vector3(fsn.x, y0 + 0.2 + 3.64 - 0.36, fsn.z))
+		stripe.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(stripe)
+		_text_label("BUS STOP · LAHORE", 64, 0.0062, Color(1, 1, 1), Color(0.05, 0.1, 0.2), 10, Vector3(fsn.x, y0 + 0.2 + 3.7, fsn.z) - T * 0.08, lbasis)
+		_text_label("LAHORE METRO · CITY LINE", 28, 0.0062, Color(0.8, 0.88, 1.0), Color(0.05, 0.1, 0.2), 6, Vector3(fsn.x, y0 + 0.2 + 3.43, fsn.z) - T * 0.08, lbasis)
+
+
+func _build_gate() -> void:
+	# housing-society entrance: gantry banner between two heavy stone pillars (MAP.gate)
+	if not (route.gate is Dictionary):
+		return
+	var g: Dictionary = route.gate
+	var s := float(g.get("s", -1.0))
+	if s < 8.0 or s > route.L - 8.0:
+		return
+	var main_txt := String(g.get("main", ""))
+	var sub_txt := String(g.get("sub", ""))
+	var y0 := route.height_at(s)
+	var fr := route.frame_at(s, 0.0)
+	var basis := Basis(Vector3.UP, fr.a)
+	var T := Vector3(sin(fr.a), 0.0, cos(fr.a))
+	var N := Vector3(cos(fr.a), 0.0, -sin(fr.a))
+	var accent := Color(0.54, 1.0, 0.78)
+	# pillars (left kerb + right kerb edge of the whole road)
+	var rh := route.road_half
+	var rt := route.right
+	var pillars := [rh + 2.4, -(rt + 2.4)]
+	for pd in pillars:
+		var fp := route.frame_at(s, pd)
+		for part in [[2.2, 9.2, 2.2, 4.6], [2.8, 0.4, 2.8, 9.4]]:
+			var pi := MeshInstance3D.new()
+			var pm := BoxMesh.new()
+			pm.size = Vector3(part[0], part[1], part[2])
+			pm.material = _concrete_mat
+			pi.mesh = pm
+			pi.transform = Transform3D(basis, Vector3(fp.x, y0 + float(part[3]), fp.z))
+			add_child(pi)
+		var light := MeshInstance3D.new()
+		var lm := BoxMesh.new()
+		lm.size = Vector3(0.7, 0.5, 0.7)
+		lm.material = _dark_metal
+		light.mesh = lm
+		light.transform = Transform3D(basis, Vector3(fp.x, y0 + 9.8, fp.z))
+		add_child(light)
+	# banner panel across the whole road
+	var width := rh + rt + 2.0
+	var panel := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(width, 1.45, 0.16)
+	bm.material = _dark_metal
+	panel.mesh = bm
+	panel.transform = Transform3D(basis, Vector3(fr.x, y0 + 6.9, fr.z))
+	add_child(panel)
+	var lbasis := Basis(-N, Vector3.UP, -T)
+	_text_label(main_txt, 112, 0.0086, accent, Color(0.03, 0.07, 0.06), 18, Vector3(fr.x, y0 + 7.12, fr.z) - T * 0.1, lbasis)
+	_text_label(sub_txt, 52, 0.0066, Color(0.86, 0.95, 0.92), Color(0.03, 0.07, 0.06), 10, Vector3(fr.x, y0 + 6.44, fr.z) - T * 0.1, lbasis)
+
+
+func _build_flyovers() -> void:
+	# decorative overhead flyovers high above the road (MAP.flyovers, Old City)
+	var span := 2.0 * (route.road_half + route.sidewalk + 22.0)
+	for fs0 in route.flyovers:
+		var s := float(fs0)
+		if s < 20.0 or s > route.L - 20.0:
+			continue
+		var y0 := route.height_at(s)
+		var fr := route.frame_at(s, 0.0)
+		var basis := Basis(Vector3.UP, fr.a)
+		# deck slab
+		var deck := MeshInstance3D.new()
+		var dm := BoxMesh.new()
+		dm.size = Vector3(span, 1.5, 9.0)
+		dm.material = _concrete_mat
+		deck.mesh = dm
+		deck.transform = Transform3D(basis, Vector3(fr.x, y0 + 8.6, fr.z))
+		add_child(deck)
+		# parapets on both edges
+		for lz in [-4.3, 4.3]:
+			var fp := route.frame_at(s + float(lz), 0.0)
+			var par := MeshInstance3D.new()
+			var pm := BoxMesh.new()
+			pm.size = Vector3(span, 0.9, 0.35)
+			pm.material = _concrete_mat
+			par.mesh = pm
+			par.transform = Transform3D(basis, Vector3(fp.x, y0 + 9.8, fp.z))
+			add_child(par)
+		# pillars on the pavements
+		for lx in [-(route.road_half + 2.3), route.road_half + 2.3]:
+			var pp := route.frame_at(s, lx)
+			var pil := MeshInstance3D.new()
+			var pmm := BoxMesh.new()
+			pmm.size = Vector3(1.7, 7.9, 1.7)
+			pmm.material = _concrete_mat
+			pil.mesh = pmm
+			pil.transform = Transform3D(basis, Vector3(pp.x, y0 + 3.95, pp.z))
+			add_child(pil)
+			var cap := MeshInstance3D.new()
+			var cm := BoxMesh.new()
+			cm.size = Vector3(2.6, 0.5, 2.6)
+			cm.material = _concrete_mat
+			cap.mesh = cm
+			cap.transform = Transform3D(basis, Vector3(pp.x, y0 + 7.95, pp.z))
+			add_child(cap)
+
+
+const BILLBOARDS := [
+	{"t1": "DOODH PATTI", "t2": "CHAI · 2 CUPS FOR 50", "bg2": Color(0.23, 0.1, 0.29), "accent": Color("ffb03a"), "fg2": Color("ffe9b0")},
+	{"t1": "FASTEST 5G", "t2": "STREAM WITHOUT BUFFERING", "bg2": Color(0.07, 0.16, 0.43), "accent": Color("37d6ff"), "fg2": Color("bfe0ff")},
+	{"t1": "MEGA SALE 50%", "t2": "ANARKALI BAZAAR · THIS WEEK", "bg2": Color(0.43, 0.07, 0.19), "accent": Color("ffd83a"), "fg2": Color("fff3c4")},
+	{"t1": "LAHORE NIGHTS", "t2": "FOOD STREET · EVERY FRIDAY", "bg2": Color(0.05, 0.29, 0.24), "accent": Color("35f0b0"), "fg2": Color("c9f2e2")},
+	{"t1": "NIGHT RUN 2026", "t2": "REGISTER AT IQBAL PARK", "bg2": Color(0.23, 0.12, 0.55), "accent": Color("ff4fb0"), "fg2": Color("ffd0ec")},
+	{"t1": "STREAMING NOW", "t2": "NEW SERIES EVERY FRIDAY", "bg2": Color(0.11, 0.14, 0.25), "accent": Color("9f8bff"), "fg2": Color("cfd6ff")},
+	{"t1": "TOUR LAHORE FORT", "t2": "GUIDED WALKS EVERY HOUR", "bg2": Color(0.06, 0.31, 0.43), "accent": Color("ffc23a"), "fg2": Color("c9ecff")},
+	{"t1": "HOTEL SHAHI", "t2": "ROOMS FROM 5,500 / NIGHT", "bg2": Color(0.35, 0.23, 0.09), "accent": Color("f0c060"), "fg2": Color("fff0cc")},
+]
+
+
+func _build_billboards() -> void:
+	# roadside billboards every ~330 m (250 m undivided) on alternating sides (web BILLBOARDS loop)
+	var rh := route.road_half
+	var rt := route.right
+	var defs: Array = []
+	for d in BILLBOARDS:
+		defs.append(d.duplicate())
+	for k in route.ads:
+		var idx := int(String(k))
+		if idx >= 0 and idx < defs.size() and route.ads[k] is Array and (route.ads[k] as Array).size() >= 2:
+			defs[idx]["t1"] = String(route.ads[k][0])
+			defs[idx]["t2"] = String(route.ads[k][1])
+	var halts: Array = route.halts
+	var s := 150.0
+	var bb_idx := 0
+	while s < route.L - 120.0:
+		var side := -1 if (bb_idx % 2 == 0) else 1
+		var ss := s + float(bb_idx % 3) * 24.0
+		if route.gate is Dictionary and absf(float(route.gate.get("s", -9999.0)) - ss) < 24.0:
+			ss += 48.0
+		for cp in route.checkpoints:
+			if absf(float(cp) - ss) < 24.0:
+				ss += 48.0
+				break
+		if route.divided:
+			var tries := 0
+			while tries < 30 and (route.height_at(ss) < -0.1 or route.height_at(ss) > 0.1):
+				ss += 6.0
+				tries += 1
+			for sg in route.signs:
+				if absf(float(sg.get("s", 0.0)) - ss) < 14.0:
+					ss += 6.0
+			for h in halts:
+				if absf(float(h) - ss) < 14.0:
+					ss += 6.0
+		var d_edge: float = (rh + 1.9) if side > 0 else -(rt + 1.9)
+		var fr := route.frame_at(ss, d_edge)
+		var y0 := route.height_at(ss)
+		if absf(route.height_at(ss)) > 0.15:
+			s += 330.0 if route.divided else 250.0
+			bb_idx += 1
+			continue
+		var basis := Basis(Vector3.UP, fr.a)
+		var T := Vector3(sin(fr.a), 0.0, cos(fr.a))
+		var N := Vector3(cos(fr.a), 0.0, -sin(fr.a))
+		var root := Node3D.new()
+		root.name = "Billboard%d" % bb_idx
+		add_child(root)
+		# three concrete poles
+		for lz in [-2.4, 0.0, 2.4]:
+			var fp := route.frame_at(ss + lz, d_edge)
+			var pole := MeshInstance3D.new()
+			var pm := BoxMesh.new()
+			pm.size = Vector3(0.34, 8.8, 0.34)
+			pm.material = _concrete_mat
+			pole.mesh = pm
+			pole.transform = Transform3D(basis, Vector3(fp.x, y0 + 4.4, fp.z))
+			root.add_child(pole)
+		var def: Dictionary = defs[bb_idx % defs.size()]
+		var accent: Color = def.accent
+		var bg2: Color = def.bg2
+		# backing + lit face
+		var back := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = Vector3(6.8, 2.65, 0.2)
+		bm.material = _dark_metal
+		back.mesh = bm
+		back.transform = Transform3D(basis, Vector3(fr.x, y0 + 9.6, fr.z))
+		root.add_child(back)
+		var face_mat := StandardMaterial3D.new()
+		face_mat.albedo_color = bg2
+		face_mat.emission_enabled = true
+		face_mat.emission = bg2
+		face_mat.emission_energy_multiplier = 0.9
+		face_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		var face := MeshInstance3D.new()
+		var fm := BoxMesh.new()
+		fm.size = Vector3(6.6, 2.45, 0.06)
+		fm.material = face_mat
+		face.mesh = fm
+		face.transform = Transform3D(basis, Vector3(fr.x, y0 + 9.6, fr.z) - T * 0.12)
+		root.add_child(face)
+		var stripe_mat := StandardMaterial3D.new()
+		stripe_mat.albedo_color = accent
+		stripe_mat.emission_enabled = true
+		stripe_mat.emission = accent
+		stripe_mat.emission_energy_multiplier = 2.2
+		stripe_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		for sy in [-1.12, 1.12]:
+			var stripe := MeshInstance3D.new()
+			var sm := BoxMesh.new()
+			sm.size = Vector3(6.6, 0.11, 0.05)
+			sm.material = stripe_mat
+			stripe.mesh = sm
+			stripe.transform = Transform3D(basis, Vector3(fr.x, y0 + 9.6 + sy, fr.z) - T * 0.16)
+			stripe.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(stripe)
+		# text
+		var lbasis := Basis(-N, Vector3.UP, -T)
+		var tsize := 92
+		var tpx := 0.0060
+		while tpx * tsize * 0.62 * float(String(def.t1).length()) > 5.9:
+			tsize -= 6
+		_text_label(String(def.t1), tsize, tpx, accent, bg2.darkened(0.55), 14, Vector3(fr.x, y0 + 9.82, fr.z) - T * 0.19, lbasis)
+		_text_label(String(def.t2), 46, 0.0052, def.fg2, bg2.darkened(0.55), 8, Vector3(fr.x, y0 + 9.16, fr.z) - T * 0.19, lbasis)
+		# coloured spill onto the road in front of the billboard
+		var fp2 := route.frame_at(ss + 7.0, (rh - 4.4) if side > 0 else -(rt - 4.4))
+		_extra_pools.append([Vector3(fp2.x, y0 + 0.035, fp2.z), Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(6.0, 1.0, 13.0)), Color(accent.r * 0.24, accent.g * 0.24, accent.b * 0.24, 0.8)])
+		s += 330.0 if route.divided else 250.0
+		bb_idx += 1
+
+
+func _build_bazaar_bulbs() -> void:
+	# zig-zag strings of coloured bulbs across the street in the bazaar stretches (MAP.bulbs)
+	if route.bulbs.is_empty():
+		return
+	const COL := [Color(1.0, 0.77, 0.42), Color(1.0, 0.35, 0.54), Color(0.35, 0.85, 1.0), Color(1.0, 0.77, 0.42), Color(0.62, 1.0, 0.48)]
+	const NN := 26
+	var D := route.sidewalk + 0.6
+	var xf: Array[Transform3D] = []
+	var cols: Array[Color] = []
+	var wire_pts := PackedVector3Array()
+	for s0 in route.bulbs:
+		for k in 5:
+			var flip := -1.0 if k % 2 == 1 else 1.0
+			var d1: float = -(route.right + D) * (-flip) if (-flip) > 0.0 else -(route.right + D)
+			# edgeD(side, out): side>0 -> ROAD_HALF + out ; side<0 -> -(RIGHT + out)
+			var side_a := -flip
+			var side_b := flip
+			var fr_a := route.frame_at(float(s0) + float(k) * 9.0, (route.road_half + D) if side_a > 0.0 else -(route.right + D))
+			var fr_b := route.frame_at(float(s0) + float(k + 1) * 9.0, (route.road_half + D) if side_b > 0.0 else -(route.right + D))
+			var base_y: float = (float(fr_a.y) + float(fr_b.y)) * 0.5
+			var prev := Vector3.ZERO
+			for i in NN + 1:
+				var t := float(i) / float(NN)
+				var q := Vector3(lerpf(fr_a.x, fr_b.x, t), base_y + 9.3 - 1.5 * sin(PI * t), lerpf(fr_a.z, fr_b.z, t))
+				if i > 0:
+					wire_pts.append(prev)
+					wire_pts.append(q)
+				prev = q
+				xf.append(Transform3D(Basis(Vector3.UP, 0.6), Vector3(q.x, q.y - 0.12, q.z)))
+				cols.append(COL[(i + k) % COL.size()])
+	if xf.is_empty():
+		return
+	var bm := BoxMesh.new()
+	bm.size = Vector3(0.16, 0.21, 0.16)
+	var bulb_mat := StandardMaterial3D.new()
+	bulb_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bulb_mat.vertex_color_use_as_albedo = true
+	bm.material = bulb_mat
+	var mmi := _multimesh(bm, xf.size(), true)
+	mmi.name = "BazaarBulbs"
+	for i in xf.size():
+		mmi.multimesh.set_instance_transform(i, xf[i])
+		var c: Color = cols[i]
+		mmi.multimesh.set_instance_color(i, Color(c.r * 2.6, c.g * 2.6, c.b * 2.6, 1.0))
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	# wires
+	var am := ArrayMesh.new()
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = wire_pts
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
+	var wm := StandardMaterial3D.new()
+	wm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	wm.albedo_color = Color(0.055, 0.06, 0.07)
+	var wmi := MeshInstance3D.new()
+	wmi.name = "BazaarWires"
+	wmi.mesh = am
+	wmi.material_override = wm
+	wmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(wmi)
+
+
+func _build_minar() -> void:
+	# Minar-e-Pakistan–style landmark in Iqbal Park (Old City): floodlit tapering tower + golden crescent
+	if route.minar <= 0.0:
+		return
+	var fr := route.frame_at(route.minar, 66.0)
+	var grp := Node3D.new()
+	grp.name = "Minar"
+	grp.position = Vector3(fr.x, 0.0, fr.z)
+	grp.rotation.y = fr.a
+	grp.scale = Vector3(1.95, 1.95, 1.95)
+	add_child(grp)
+	var sand := StandardMaterial3D.new()
+	sand.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	sand.albedo_color = Color(0.58, 0.51, 0.42)
+	var sand_dark := StandardMaterial3D.new()
+	sand_dark.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	sand_dark.albedo_color = Color(0.4, 0.34, 0.27)
+	var gold := StandardMaterial3D.new()
+	gold.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	gold.albedo_color = Color(1.0, 0.72, 0.25)
+	var parts := [
+		[19.0, 21.0, 2.2, 8, sand, 1.1],       # plinth
+		[12.5, 14.0, 2.6, 8, sand, 3.5],       # terrace
+		[7.5, 9.2, 6.5, 20, sand, 8.05],       # flared base
+		[3.9, 6.4, 27.0, 20, sand, 24.8],      # tapering shaft
+		[5.0, 4.6, 1.1, 24, sand_dark, 39.0],  # balcony
+		[3.3, 3.7, 9.0, 20, sand, 44.0],       # upper shaft
+	]
+	for pt in parts:
+		var cyl := CylinderMesh.new()
+		cyl.top_radius = float(pt[0])
+		cyl.bottom_radius = float(pt[1])
+		cyl.height = float(pt[2])
+		cyl.radial_segments = int(pt[3])
+		cyl.rings = 1
+		cyl.material = pt[4]
+		var mi := MeshInstance3D.new()
+		mi.mesh = cyl
+		mi.position = Vector3(0.0, float(pt[5]), 0.0)
+		grp.add_child(mi)
+	# dome
+	var dome := SphereMesh.new()
+	dome.radius = 3.3
+	dome.height = 4.75
+	dome.radial_segments = 18
+	dome.rings = 10
+	dome.material = sand_dark
+	var dmi := MeshInstance3D.new()
+	dmi.mesh = dome
+	dmi.position = Vector3(0.0, 49.2, 0.0)
+	grp.add_child(dmi)
+	# finial cone
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.05
+	cone.bottom_radius = 0.6
+	cone.height = 3.4
+	cone.radial_segments = 10
+	cone.material = gold
+	var cmi := MeshInstance3D.new()
+	cmi.mesh = cone
+	cmi.position = Vector3(0.0, 52.6, 0.0)
+	grp.add_child(cmi)
+	# golden crescent (torus arc] + aura
+	var torus := TorusMesh.new()
+	torus.inner_radius = 1.03
+	torus.outer_radius = 1.47
+	torus.rings = 22
+	torus.ring_segments = 8
+	torus.material = gold
+	var tmi := MeshInstance3D.new()
+	tmi.mesh = torus
+	tmi.position = Vector3(0.0, 54.6, 0.0)
+	tmi.rotation.z = -0.62
+	grp.add_child(tmi)
+	var aura_mat := StandardMaterial3D.new()
+	aura_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	aura_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	aura_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	aura_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	aura_mat.albedo_texture = JRUtil.make_radial_tex(64, 2.2)
+	aura_mat.albedo_color = Color(0.55, 0.36, 0.13)
+	aura_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var aura := MeshInstance3D.new()
+	var aq := QuadMesh.new()
+	aq.size = Vector2(6.5, 6.5)
+	aq.material = aura_mat
+	aura.mesh = aq
+	aura.position = Vector3(0.0, 54.9, -0.3)
+	aura.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	grp.add_child(aura)
+	# warm floodlight glow around the base
+	var ol := OmniLight3D.new()
+	ol.light_color = Color(1.0, 0.68, 0.36)
+	ol.light_energy = 3.0
+	ol.omni_range = 85.0
+	ol.omni_attenuation = 1.2
+	ol.shadow_enabled = false
+	ol.position = Vector3(fr.x, 28.0, fr.z)
+	add_child(ol)
+	_extra_pools.append([Vector3(fr.x, 0.04, fr.z), Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(74.0, 1.0, 74.0)), Color(0.5, 0.34, 0.16, 0.55)])
+
+
+func _build_trees() -> void:
+	# street trees along the pavements (instanced trunk + low-poly canopy), clear of arms / crossings / halts
+	var trunk_xf: Array[Transform3D] = []
+	var canopy_xf: Array[Transform3D] = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261
+	var rh := route.road_half
+	var rt := route.right
+	for side in [1.0, -1.0]:
+		var s := 22.0 + rng.randf_range(0.0, 10.0)
+		while s < route.L - 16.0:
+			if rng.randf() < 0.2:
+				s += rng.randf_range(8.0, 16.0)
+				continue
+			var ok := absf(route.height_at(s)) < 0.06
+			if ok:
+				for arm in _arm_spots:
+					if int(arm.side) == int(side) and absf(float(arm.s) - s) < float(arm.w) * 0.5 + 6.0:
+						ok = false
+						break
+			if ok and side > 0.0:
+				for h in route.halts:
+					if absf(float(h) - s) < 6.0:
+						ok = false
+						break
+			if ok:
+				for z in route.zebra:
+					if absf(float(z) - s) < 4.0:
+						ok = false
+						break
+			if ok:
+				var d: float = (rh + 2.4) * side if side > 0.0 else -(rt + 2.4)
+				var fr := route.frame_at(s, d)
+				var y0 := route.height_at(s) + 0.2
+				var sc := rng.randf_range(0.8, 1.25)
+				var yaw := rng.randf_range(0.0, TAU)
+				trunk_xf.append(Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(sc, sc, sc)), Vector3(fr.x, y0 + 1.6 * sc, fr.z)))
+				canopy_xf.append(Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(1.35 * sc, 1.15 * sc, 1.35 * sc)), Vector3(fr.x, y0 + (3.2 + 1.3) * sc, fr.z)))
+			s += rng.randf_range(16.0, 34.0)
+	if trunk_xf.is_empty():
+		return
+	var tm := CylinderMesh.new()
+	tm.top_radius = 0.12
+	tm.bottom_radius = 0.17
+	tm.height = 3.2
+	tm.radial_segments = 6
+	tm.rings = 1
+	var trunk_mat := StandardMaterial3D.new()
+	trunk_mat.albedo_color = Color(0.09, 0.065, 0.045)
+	trunk_mat.roughness = 0.95
+	tm.material = trunk_mat
+	var tmm := _multimesh(tm, trunk_xf.size())
+	tmm.name = "TreeTrunks"
+	for i in trunk_xf.size():
+		tmm.multimesh.set_instance_transform(i, trunk_xf[i])
+	var sm := SphereMesh.new()
+	sm.radius = 1.55
+	sm.height = 2.6
+	sm.radial_segments = 7
+	sm.rings = 4
+	var leaf_mat := StandardMaterial3D.new()
+	leaf_mat.albedo_color = Color(0.045, 0.11, 0.065)
+	leaf_mat.roughness = 0.95
+	sm.material = leaf_mat
+	var cmm := _multimesh(sm, canopy_xf.size())
+	cmm.name = "TreeCanopies"
+	for i in canopy_xf.size():
+		cmm.multimesh.set_instance_transform(i, canopy_xf[i])
+
+
 # ============================================================ lamps, lights, pools, gantries
 
 func _lamp_positions() -> void:
@@ -852,6 +1589,8 @@ func _build_glow_pools() -> void:
 		while at < float(arm.len) - 12.0:
 			spills.append([Vector3(float(arm.x) + atx * at, float(arm.y) + 0.34, float(arm.z) + atz * at), Basis(Vector3.UP, aa) * Basis.from_scale(Vector3(maxf(4.0, aw * 0.72), 1.0, 8.5)), Color(1.0, 0.7, 0.4, 0.30)])
 			at += 19.0
+	for ep in _extra_pools:
+		spills.append(ep)
 	var spill_mmi := _multimesh(quad, spills.size(), true)
 	spill_mmi.name = "NeonSpills"
 	for i in spills.size():

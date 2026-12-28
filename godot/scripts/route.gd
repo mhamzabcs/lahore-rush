@@ -35,6 +35,13 @@ var signs: Array = []
 var lights: Array = []
 var zebra: Array = []
 var arms: Array = []
+var bulbs: Array = []
+var halts: Array = []
+var flyovers: Array = []
+var gate: Variant = null
+var minar := 0.0
+var ads: Dictionary = {}
+var suburb := 0.0
 var slopes: Array = []
 var checkpoints: Array = []
 var finish_s := 0.0
@@ -87,6 +94,13 @@ func _init(m: Dictionary) -> void:
 	lights = m.get("lights", [])
 	zebra = m.get("zebra", [])
 	arms = m.get("arms", [])
+	bulbs = m.get("bulbs", [])
+	halts = m.get("halts", [])
+	flyovers = m.get("flyovers", [])
+	gate = m.get("gate", null)
+	minar = float(m.get("minar", 0.0))
+	ads = m.get("ads", {})
+	suburb = float(m.get("suburb", 0.0))
 	slopes = []
 	for b in bridges:
 		slopes.append(b)

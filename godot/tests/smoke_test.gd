@@ -51,6 +51,10 @@ func _run() -> void:
 		_check(main.wind_fx != null and main.skids != null and main.speed_fx != null, "slipstream wind ribbons + skid marks + screen speed FX built")
 		_check(main.world._arm_spots.size() > 20 and main.world.get_node_or_null("SideStreetAsphalt") != null, "side-street arms built (%d)" % main.world._arm_spots.size())
 		_check(main.world.get_node_or_null("UnderpassLamps") != null and main.world.get_node_or_null("UnderpassGlow") != null, "underpass wall lamps + glow built")
+		_check(main.world.get_node_or_null("ZebraCrossings") != null and main.world.get_node_or_null("FinishCheckerLight") != null, "zebra crossings + checkered finish line built")
+		_check(main.world.get_node_or_null("BazaarBulbs") != null and main.world.get_node_or_null("BazaarBulbs").multimesh.instance_count > 100, "bazaar bulb strings built")
+		_check(main.world.get_node_or_null("BusShelter_440") != null and main.world.get_node_or_null("TrafficLight0") != null, "bus shelter + traffic lights built")
+		_check(main.world.get_node_or_null("TreeTrunks") != null and main.world.get_node_or_null("TreeCanopies") != null, "street trees built")
 		_check(main.audio != null, "audio manager built")
 		main.queue_free()
 		await process_frame

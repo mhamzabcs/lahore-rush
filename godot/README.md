@@ -131,8 +131,19 @@ Captures go to `godot/captures/` (git-ignored).
     `builds/web/index.html` (git-ignored). `JRUtil.glyph()` falls back to ASCII for symbol glyphs
     missing from the Web export's system fonts. Verified the macOS app boots headless and the Web
     build boots the title screen in Chromium.
-- **Phase 6 — next**: keep polishing (e.g. volumetric lamp shafts / wet-road planar reflections
-  parity, more traffic/rival chatter, online reconnect).
+- **Phase 6 — done (city landmarks & street furniture parity)**: ported the remaining visible web
+  landmarks/detail into `city_world.gd` (route fields loaded from `maps.json`):
+  checkered finish line under the FINISH gantry, zebra crossings, mast-arm traffic lights
+  (alternating red / green at `MAP.lights`), "BUS STOP · LAHORE / LAHORE METRO · CITY LINE" shelters
+  on the left pavement (posts, roof, glass back, bench, strip light + pool, sign), the DHA Rahbar
+  entrance gate (heavy stone pillars + full-width banner with `MAP.gate` text), Old City overhead
+  flyover decks, roadside billboards (web BILLBOARDS + `MAP.ads` overrides, 3 poles, lit face,
+  accent stripes, titles, road spill), bazaar zig-zag bulb strings with wires (`MAP.bulbs`),
+  Minar-e-Pakistan landmark in Iqbal Park on Old City (tapering tower, balcony, dome, gold finial +
+  crescent, aura, floodlight; buildings cleared around the park) and instanced street trees
+  (clear of arms / crossings / halts / underpass).
+- **Phase 7 — next**: keep polishing (e.g. volumetric lamp shafts / wet-road planar reflections
+  parity, foam/carts/turn signs, online reconnect).
 
 ## Exports
 
