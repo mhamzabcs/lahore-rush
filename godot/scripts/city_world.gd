@@ -7,6 +7,8 @@ extends Node3D
 ## World frame = web road coords: x/z metres, heading A with tangent (sin A, cos A); +d = left.
 
 const BUILDING_OFF := 0.8 # gap between pavement edge and facade
+const CHUNK_LEN := 200.0 # route length of each culling chunk
+const PROP_VIS_RANGE := 350.0 # 250 m show distance + half a 200 m chunk, measured from chunk centre
 const LAMP_SPACING := 26.0
 const LAMP_FIRST_S := 20.0
 const LAMP_MEDIAN_D := -1.5
@@ -186,42 +188,97 @@ func _multimesh(mesh: Mesh, count: int, use_colors := false) -> MultiMeshInstanc
 	return mmi
 
 
+## Shared grouping helper for every chunked object: each entry carries its route s at index 0
+## and is bucketed into a 200 m route chunk.
+func _group_route_chunks(entries: Array) -> Dictionary:
+	var groups := {}
+	for e in entries:
+		var key := int(floor(clampf(float(e[0]), 0.0, maxf(0.0, route.L - 0.001)) / CHUNK_LEN))
+		if not groups.has(key):
+			groups[key] = []
+		groups[key].append(e)
+	return groups
+
+
+func _sorted_chunk_keys(groups: Dictionary) -> Array:
+	var keys := groups.keys()
+	keys.sort()
+	return keys
+
+
+func _chunk_center(key: int) -> Vector3:
+	var mid_s := clampf((float(key) + 0.5) * CHUNK_LEN, 0.0, route.L)
+	var fr := route.frame_at(mid_s, 0.0)
+	return Vector3(fr.x, fr.y, fr.z)
+
+
+## Builds one MultiMeshInstance3D per route chunk, each centred on its chunk so frustum culling,
+## shadow splits and visibility_range_end measure from the chunk instead of the whole 8 km route.
+## items: Array of [route_s, Transform3D, optional Color].
+func _chunked_multimesh(mesh: Mesh, items: Array, base_name: String, use_colors := false,
+		vis_range_end := 0.0, cast_shadow := true) -> Array:
+	var out: Array = []
+	var groups := _group_route_chunks(items)
+	for key in _sorted_chunk_keys(groups):
+		var group: Array = groups[key]
+		var c := _chunk_center(int(key))
+		var mmi := _multimesh(mesh, group.size(), use_colors)
+		mmi.name = "%s_%d" % [base_name, int(key)]
+		mmi.position = c
+		for i in group.size():
+			var e: Array = group[i]
+			var xf: Transform3D = e[1]
+			mmi.multimesh.set_instance_transform(i, Transform3D(xf.basis, xf.origin - c))
+			if use_colors:
+				mmi.multimesh.set_instance_color(i, e[2])
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if vis_range_end > 0.0:
+			mmi.visibility_range_end = vis_range_end
+		out.append(mmi)
+	return out
+
+
 # ============================================================ road ribbons
 
-## Builds a ribbon along the route between lateral offsets d0..d1. `sample_fn(s) -> bool` can skip
-## stretches (e.g. the median through an underpass). Returns a MeshInstance3D (cull disabled).
-func _ribbon_mesh(d0: float, d1: float, y_off: float, step: float, uv_v_scale: float, skip_under := false) -> ArrayMesh:
+## Builds a ribbon chunk along the route between lateral offsets d0..d1, from s_begin to s_end.
+## `skip_under` skips stretches through an underpass. Vertices are relative to `origin`.
+func _ribbon_mesh(d0: float, d1: float, y_off: float, step: float, uv_v_scale: float,
+		skip_under: bool, s_begin: float, s_end: float, origin: Vector3) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var prev_valid := false
 	var p_va := Vector3.ZERO
 	var p_vb := Vector3.ZERO
 	var p_v := 0.0
-	var n := int(ceil(route.L / step))
-	for k in n + 1:
-		var s := minf(route.L, float(k) * step)
-		if skip_under and route.height_at(s) < -0.05:
+	var has_verts := false
+	var s := s_begin
+	while true:
+		if not (skip_under and route.height_at(s) < -0.05):
+			var fa := route.frame_at(s, d0)
+			var fb := route.frame_at(s, d1)
+			var va := Vector3(fa.x, fa.y + y_off, fa.z) - origin
+			var vb := Vector3(fb.x, fb.y + y_off, fb.z) - origin
+			var nrm := _frame_normal(fa)
+			var v := s * uv_v_scale
+			if prev_valid:
+				for item in [
+					[p_va, Vector2(0.0, p_v)], [p_vb, Vector2(1.0, p_v)], [vb, Vector2(1.0, v)],
+					[p_va, Vector2(0.0, p_v)], [vb, Vector2(1.0, v)], [va, Vector2(0.0, v)],
+				]:
+					st.set_normal(nrm)
+					st.set_uv(item[1])
+					st.add_vertex(item[0])
+				has_verts = true
+			prev_valid = true
+			p_va = va
+			p_vb = vb
+			p_v = v
+		else:
 			prev_valid = false
-			continue
-		var fa := route.frame_at(s, d0)
-		var fb := route.frame_at(s, d1)
-		var va := Vector3(fa.x, fa.y + y_off, fa.z)
-		var vb := Vector3(fb.x, fb.y + y_off, fb.z)
-		var nrm := _frame_normal(fa)
-		var v := s * uv_v_scale
-		if prev_valid:
-			for item in [
-				[p_va, Vector2(0.0, p_v)], [p_vb, Vector2(1.0, p_v)], [vb, Vector2(1.0, v)],
-				[p_va, Vector2(0.0, p_v)], [vb, Vector2(1.0, v)], [va, Vector2(0.0, v)],
-			]:
-				st.set_normal(nrm)
-				st.set_uv(item[1])
-				st.add_vertex(item[0])
-		prev_valid = true
-		p_va = va
-		p_vb = vb
-		p_v = v
-	return st.commit()
+		if s >= s_end - 0.0001:
+			break
+		s = minf(s_end, s + step)
+	return st.commit() if has_verts else null
 
 
 func _frame_normal(fr: Dictionary) -> Vector3:
@@ -230,14 +287,33 @@ func _frame_normal(fr: Dictionary) -> Vector3:
 	return Vector3(-g * sin(fr.a), 1.0, -g * cos(fr.a)).normalized()
 
 
-func _add_ribbon(d0: float, d1: float, y_off: float, step: float, mat: Material, name: String, skip_under := false) -> MeshInstance3D:
-	var mesh := _ribbon_mesh(d0, d1, y_off, step, 0.02, skip_under)
-	var mi := MeshInstance3D.new()
-	mi.name = name
-	mi.mesh = mesh
-	mi.material_override = mat
-	add_child(mi)
-	return mi
+func _add_ribbon(d0: float, d1: float, y_off: float, step: float, mat: Material, name: String, skip_under := false) -> Array:
+	var spans: Array = []
+	var s0 := 0.0
+	while s0 < route.L - 0.001:
+		var s1 := minf(route.L, s0 + CHUNK_LEN)
+		spans.append([(s0 + s1) * 0.5, s0, s1])
+		s0 = s1
+	var out: Array = []
+	var groups := _group_route_chunks(spans)
+	for key in _sorted_chunk_keys(groups):
+		for span in groups[key]:
+			var sb := float(span[1])
+			var se := float(span[2])
+			var spanning_center := route.frame_at((sb + se) * 0.5, (d0 + d1) * 0.5)
+			var origin := Vector3(spanning_center.x, spanning_center.y, spanning_center.z)
+			var mesh := _ribbon_mesh(d0, d1, y_off, step, 0.02, skip_under, sb, se, origin)
+			if mesh == null:
+				continue
+			var mi := MeshInstance3D.new()
+			mi.name = "%s_%d" % [name, int(key)]
+			mi.mesh = mesh
+			mi.material_override = mat
+			mi.position = origin
+			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(mi)
+			out.append(mi)
+	return out
 
 
 # ============================================================ road, kerbs, pavements, walls
@@ -248,18 +324,18 @@ func _build_road() -> void:
 	var nd := -route.med
 	if route.divided:
 		# asphalt: race carriageway + median strip + oncoming (ring-aware frames on the oncoming side)
-		var mi := _add_ribbon(-rt, nd, 0.0, 2.0, _asphalt_mat, "AsphaltOncoming")
-		mi.mesh.surface_set_material(0, _asphalt_mat)
-		mi = _add_ribbon(nd, 0.0, 0.0, 2.0, _asphalt_mat, "AsphaltMedian")
-		mi = _add_ribbon(0.0, rh, 0.0, 2.0, _asphalt_mat, "AsphaltRace")
+		for mi in _add_ribbon(-rt, nd, 0.0, 2.0, _asphalt_mat, "AsphaltOncoming"):
+			mi.mesh.surface_set_material(0, _asphalt_mat)
+		_add_ribbon(nd, 0.0, 0.0, 2.0, _asphalt_mat, "AsphaltMedian")
+		_add_ribbon(0.0, rh, 0.0, 2.0, _asphalt_mat, "AsphaltRace")
 		# median (skipped through the underpass trench) + kerbs
 		_add_ribbon(-route.med, 0.0, 0.2, 2.0, _concrete_mat, "Median", true)
 		_add_ribbon(-0.28, 0.0, 0.24, 2.0, _kerb_mat, "MedianKerbL", true)
 		_add_ribbon(-route.med, -route.med + 0.28, 0.24, 2.0, _kerb_mat, "MedianKerbR", true)
 	else:
 		# Old City: single carriageway with oncoming lanes on the same road
-		var mi := _add_ribbon(-rt, rh, 0.0, 2.0, _asphalt_mat, "AsphaltRoad")
-		mi.mesh.surface_set_material(0, _asphalt_mat)
+		for mi in _add_ribbon(-rt, rh, 0.0, 2.0, _asphalt_mat, "AsphaltRoad"):
+			mi.mesh.surface_set_material(0, _asphalt_mat)
 	# pavements + kerbs (beside an underpass frame_at keeps them at ground level)
 	_add_ribbon(rh, rh + route.sidewalk, 0.2, 2.0, _concrete_mat, "PavementLeft")
 	_add_ribbon(rh, rh + 0.3, 0.24, 2.0, _kerb_mat, "KerbLeft")
@@ -312,35 +388,44 @@ func _build_markings() -> void:
 	if not route.divided:
 		line_specs = [[rh - 0.41, rh - 0.27, "LineKerbEdge"], [-rh + 0.27, -rh + 0.41, "LineOncomingKerbEdge"]]
 	for spec in line_specs:
-		_add_ribbon(spec[0], spec[1], 0.015, 2.0, _paint_mat, spec[2]).mesh.surface_set_material(0, _paint_mat)
+		for mi in _add_ribbon(spec[0], spec[1], 0.015, 2.0, _paint_mat, spec[2]):
+			mi.mesh.surface_set_material(0, _paint_mat)
 
-	# dashed lane dividers: one merged mesh of short quads hugging the road
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# dashed lane dividers: chunked merged meshes of short quads hugging the road
 	var lines: Array = [3.8, 7.4, -6.8, -10.4] if route.divided else [3.8, 7.4, -4.1, -7.7]
 	var dash_len := 2.8
 	var period := 9.0
+	var dashes: Array = []
 	for ld in lines:
 		var s := 6.0
 		while s + dash_len < route.L - 4.0:
-			_emit_road_quad(st, s, s + dash_len, ld - 0.07, ld + 0.07, 0.016)
+			dashes.append([s + dash_len * 0.5, s, ld])
 			s += period
-	var mi := MeshInstance3D.new()
-	mi.name = "LaneDashes"
-	mi.mesh = st.commit()
-	mi.material_override = _paint_mat
-	add_child(mi)
+	var dash_groups := _group_route_chunks(dashes)
+	for key in _sorted_chunk_keys(dash_groups):
+		var origin := _chunk_center(int(key))
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for e in dash_groups[key]:
+			_emit_road_quad(st, float(e[1]), float(e[1]) + dash_len, float(e[2]) - 0.07, float(e[2]) + 0.07, 0.016, origin)
+		var mi := MeshInstance3D.new()
+		mi.name = "LaneDashes_%d" % int(key)
+		mi.mesh = st.commit()
+		mi.material_override = _paint_mat
+		mi.position = origin
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
 
 
-func _emit_road_quad(st: SurfaceTool, s0: float, s1: float, d0: float, d1: float, y_off: float) -> void:
+func _emit_road_quad(st: SurfaceTool, s0: float, s1: float, d0: float, d1: float, y_off: float, origin := Vector3.ZERO) -> void:
 	var f00 := route.frame_at(s0, d0)
 	var f01 := route.frame_at(s0, d1)
 	var f10 := route.frame_at(s1, d0)
 	var f11 := route.frame_at(s1, d1)
-	var v00 := Vector3(f00.x, f00.y + y_off, f00.z)
-	var v01 := Vector3(f01.x, f01.y + y_off, f01.z)
-	var v10 := Vector3(f10.x, f10.y + y_off, f10.z)
-	var v11 := Vector3(f11.x, f11.y + y_off, f11.z)
+	var v00 := Vector3(f00.x, f00.y + y_off, f00.z) - origin
+	var v01 := Vector3(f01.x, f01.y + y_off, f01.z) - origin
+	var v10 := Vector3(f10.x, f10.y + y_off, f10.z) - origin
+	var v11 := Vector3(f11.x, f11.y + y_off, f11.z) - origin
 	var nrm := _frame_normal(f00)
 	for v in [v00, v01, v11, v00, v11, v10]:
 		st.set_normal(nrm)
@@ -443,10 +528,8 @@ func _build_buildings_and_signs() -> void:
 	var bd_left := rh + route.sidewalk + BUILDING_OFF
 	var bd_right := -(rt + route.sidewalk + BUILDING_OFF)
 
-	var xforms: Array[Transform3D] = []
-	var bcols: Array[Color] = []
-	var sign_xf: Array[Transform3D] = []
-	var sign_cols: Array[Color] = []
+	var building_items: Array = [] # [route_s, Transform3D, Color]
+	var sign_items: Array = [] # [route_s, Transform3D, Color]
 
 	# side streets open through the facade line: leave a gap on the side each arm leaves to
 	var gaps: Array = [[], []]
@@ -487,10 +570,10 @@ func _build_buildings_and_signs() -> void:
 				var fr := route.frame_at(s_mid, d_mid)
 				var a: float = fr.a
 				var basis := Basis(Vector3.UP, a) * Basis.from_scale(Vector3(depth, h, w))
-				xforms.append(Transform3D(basis, Vector3(fr.x, 0.2 + h * 0.5, fr.z)))
 				var b := _rng.randf_range(0.45, 1.05)
 				var tp := _rng.randf()
-				bcols.append(Color(b * (0.86 if tp > 0.5 else 1.0), b * (0.96 if tp < 0.3 else 1.0), b * (1.12 if tp > 0.4 else 1.0), 1.0))
+				building_items.append([s_mid, Transform3D(basis, Vector3(fr.x, 0.2 + h * 0.5, fr.z)),
+					Color(b * (0.86 if tp > 0.5 else 1.0), b * (0.96 if tp < 0.3 else 1.0), b * (1.12 if tp > 0.4 else 1.0), 1.0)])
 
 				# neon signs on the facade facing the road
 				var n_signs := 1 if _rng.randf() < 0.65 else 2
@@ -517,8 +600,7 @@ func _build_buildings_and_signs() -> void:
 					var T := Vector3(sin(A), 0.0, cos(A))
 					var x_axis := T if side == 0 else -T
 					var z_axis := x_axis.cross(Vector3.UP)
-					sign_xf.append(Transform3D(Basis(x_axis * sw, Vector3.UP * sh, z_axis), origin))
-					sign_cols.append(col)
+					sign_items.append([ss, Transform3D(Basis(x_axis * sw, Vector3.UP * sh, z_axis), origin), col])
 					_sign_spots.append({"s": ss, "pos": Vector3(sfr.x, clampf(0.2 + sy, 3.4, 5.6), sfr.z) + z_axis * 0.8, "color": col})
 				s += w
 
@@ -534,6 +616,7 @@ func _build_buildings_and_signs() -> void:
 		var alt: float = arm.len
 		var abase: float = arm.y + 0.27
 		var ab := Basis(Vector3.UP, aa)
+		var arm_s: float = float(arm.s)
 		var bt: float = ali + 9.0
 		while bt < alt - 10.0:
 			var blen := minf(_rng.randf_range(9.0, 15.0), alt - 10.0 - bt)
@@ -546,25 +629,21 @@ func _build_buildings_and_signs() -> void:
 			for sd in [-1.0, 1.0]:
 				var lat: float = sd * (aw * 0.5 + 2.2 + bdep * 0.5)
 				var mt := bt + blen * 0.5
-				xforms.append(Transform3D(ab * Basis.from_scale(Vector3(bdep, bh, blen)), Vector3(arm.x + atx * mt + anx * lat, abase + bh * 0.5, arm.z + atz * mt + anz * lat)))
 				var br := _rng.randf_range(0.5, 1.0)
-				bcols.append(Color(br * 0.92, br * 0.98, br * 1.06, 1.0))
+				building_items.append([arm_s, Transform3D(ab * Basis.from_scale(Vector3(bdep, bh, blen)), Vector3(arm.x + atx * mt + anx * lat, abase + bh * 0.5, arm.z + atz * mt + anz * lat)),
+					Color(br * 0.92, br * 0.98, br * 1.06, 1.0)])
 			bt += blen + _rng.randf_range(1.0, 2.5)
 		# closing building across the far end of the side street
 		var ch := _rng.randf_range(11.0, 22.0)
 		var cdep := _rng.randf_range(8.0, 12.0)
 		var endt: float = alt + cdep * 0.5 - 1.0
-		xforms.append(Transform3D(ab * Basis.from_scale(Vector3(aw + 14.0, ch, cdep)), Vector3(arm.x + atx * endt, abase + ch * 0.5, arm.z + atz * endt)))
-		bcols.append(Color(0.85, 0.9, 1.0, 1.0))
+		building_items.append([arm_s, Transform3D(ab * Basis.from_scale(Vector3(aw + 14.0, ch, cdep)), Vector3(arm.x + atx * endt, abase + ch * 0.5, arm.z + atz * endt)),
+			Color(0.85, 0.9, 1.0, 1.0)])
 
 	var bmesh := BoxMesh.new()
 	bmesh.size = Vector3(1.0, 1.0, 1.0)
 	bmesh.material = facade_mat
-	var buildings := _multimesh(bmesh, xforms.size(), true)
-	buildings.name = "Buildings"
-	for i in xforms.size():
-		buildings.multimesh.set_instance_transform(i, xforms[i])
-		buildings.multimesh.set_instance_color(i, bcols[i])
+	_chunked_multimesh(bmesh, building_items, "Buildings", true)
 
 	var sign_shader := ShaderMaterial.new()
 	sign_shader.shader = load("res://shaders/sign.gdshader")
@@ -572,11 +651,7 @@ func _build_buildings_and_signs() -> void:
 	var smesh := QuadMesh.new()
 	smesh.size = Vector2(1.0, 1.0)
 	smesh.material = sign_shader
-	var signs := _multimesh(smesh, sign_xf.size(), true)
-	signs.name = "NeonSigns"
-	for i in sign_xf.size():
-		signs.multimesh.set_instance_transform(i, sign_xf[i])
-		signs.multimesh.set_instance_color(i, sign_cols[i])
+	_chunked_multimesh(smesh, sign_items, "NeonSigns", true, 0.0, false)
 
 	_sign_spots.sort_custom(func(a, b): return a.s < b.s)
 
@@ -624,6 +699,7 @@ func _build_arms() -> void:
 		mi.name = "SideStreetArms"
 		mi.mesh = st.commit()
 		mi.material_override = _concrete_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 	# asphalt slip laid separately so it keeps the asphalt material (and wet look)
 	var sa := SurfaceTool.new()
@@ -649,6 +725,7 @@ func _build_arms() -> void:
 		am.name = "SideStreetAsphalt"
 		am.mesh = sa.commit()
 		am.material_override = _asphalt_mat
+		am.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(am)
 	# barricades closing the side streets + a few lane dashes
 	var bar_mesh := BoxMesh.new()
@@ -720,6 +797,7 @@ func _build_underpass_lamps() -> void:
 	quad.material = wash
 	var w_mmi := _multimesh(quad, spots.size(), true)
 	w_mmi.name = "UnderpassGlow"
+	w_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for i in spots.size():
 		var sp2: Dictionary = spots[i]
 		var T := Vector3(sin(float(sp2.a)), 0.0, cos(float(sp2.a)))
@@ -1406,8 +1484,8 @@ func _build_minar() -> void:
 
 func _build_trees() -> void:
 	# street trees along the pavements (instanced trunk + low-poly canopy), clear of arms / crossings / halts
-	var trunk_xf: Array[Transform3D] = []
-	var canopy_xf: Array[Transform3D] = []
+	var trunk_items: Array = [] # [route_s, Transform3D]
+	var canopy_items: Array = [] # [route_s, Transform3D]
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261
 	var rh := route.road_half
@@ -1450,10 +1528,10 @@ func _build_trees() -> void:
 				var y0 := route.height_at(s) + 0.2
 				var sc := rng.randf_range(0.8, 1.25)
 				var yaw := rng.randf_range(0.0, TAU)
-				trunk_xf.append(Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(sc, sc, sc)), Vector3(fr.x, y0 + 1.6 * sc, fr.z)))
-				canopy_xf.append(Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(1.35 * sc, 1.15 * sc, 1.35 * sc)), Vector3(fr.x, y0 + (3.2 + 1.3) * sc, fr.z)))
+				trunk_items.append([s, Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(sc, sc, sc)), Vector3(fr.x, y0 + 1.6 * sc, fr.z))])
+				canopy_items.append([s, Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(1.35 * sc, 1.15 * sc, 1.35 * sc)), Vector3(fr.x, y0 + (3.2 + 1.3) * sc, fr.z))])
 			s += rng.randf_range(16.0, 34.0)
-	if trunk_xf.is_empty():
+	if trunk_items.is_empty():
 		return
 	var tm := CylinderMesh.new()
 	tm.top_radius = 0.12
@@ -1465,10 +1543,7 @@ func _build_trees() -> void:
 	trunk_mat.albedo_color = Color(0.09, 0.065, 0.045)
 	trunk_mat.roughness = 0.95
 	tm.material = trunk_mat
-	var tmm := _multimesh(tm, trunk_xf.size())
-	tmm.name = "TreeTrunks"
-	for i in trunk_xf.size():
-		tmm.multimesh.set_instance_transform(i, trunk_xf[i])
+	_chunked_multimesh(tm, trunk_items, "TreeTrunks", false, PROP_VIS_RANGE)
 	var sm := SphereMesh.new()
 	sm.radius = 1.55
 	sm.height = 2.6
@@ -1478,10 +1553,7 @@ func _build_trees() -> void:
 	leaf_mat.albedo_color = Color(0.045, 0.11, 0.065)
 	leaf_mat.roughness = 0.95
 	sm.material = leaf_mat
-	var cmm := _multimesh(sm, canopy_xf.size())
-	cmm.name = "TreeCanopies"
-	for i in canopy_xf.size():
-		cmm.multimesh.set_instance_transform(i, canopy_xf[i])
+	_chunked_multimesh(sm, canopy_items, "TreeCanopies", false, PROP_VIS_RANGE)
 
 
 
@@ -1695,12 +1767,11 @@ func _build_fruit_carts() -> void:
 	var rt := route.right
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 90125
-	var bodies: Array[Transform3D] = []
-	var wheels: Array[Transform3D] = []
-	var poles: Array[Transform3D] = []
-	var canopies: Array[Transform3D] = []
-	var canopy_cols: Array[Color] = []
-	var bulbs: Array[Transform3D] = []
+	var body_items: Array = []
+	var wheel_items: Array = []
+	var pole_items: Array = []
+	var canopy_items: Array = []
+	var bulb_items: Array = []
 	var canopy_palette: Array[Color] = [Color(0.72, 0.16, 0.12), Color(0.86, 0.72, 0.36), Color(0.14, 0.5, 0.34), Color(0.85, 0.42, 0.14), Color(0.24, 0.4, 0.72)]
 	for side in [1.0, -1.0]:
 		var s := 36.0 + rng.randf_range(0.0, 22.0)
@@ -1734,18 +1805,17 @@ func _build_fruit_carts() -> void:
 				var y0 := route.height_at(s) + 0.2
 				var yaw: float = fr.a - side * PI * 0.5 + rng.randf_range(-0.12, 0.12)
 				var root := Transform3D(Basis(Vector3.UP, yaw), Vector3(fr.x, y0, fr.z))
-				bodies.append(root * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.68, 0.0)))
+				body_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.68, 0.0))])
 				for wx in [-0.62, 0.62]:
-					wheels.append(root * Transform3D(Basis(Vector3(1, 0, 0), PI * 0.5), Vector3(wx, 0.34, 0.0)))
+					wheel_items.append([s, root * Transform3D(Basis(Vector3(1, 0, 0), PI * 0.5), Vector3(wx, 0.34, 0.0))])
 				for px in [-0.7, 0.7]:
 					for pz in [-0.4, 0.4]:
-						poles.append(root * Transform3D(Basis.IDENTITY, Vector3(px, 1.92, pz)))
-				canopies.append(root * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.84, 0.0)))
-				canopy_cols.append(canopy_palette[rng.randi() % canopy_palette.size()])
-				bulbs.append(root * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.56, 0.0)))
+						pole_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(px, 1.92, pz))])
+				canopy_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.84, 0.0)), canopy_palette[rng.randi() % canopy_palette.size()]])
+				bulb_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.56, 0.0))])
 				_extra_pools.append([Vector3(fr.x, y0 + 0.04, fr.z), Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(3.8, 1.0, 4.8)), Color(0.42, 0.27, 0.12, 0.5)])
 			s += rng.randf_range(46.0, 86.0)
-	if bodies.is_empty():
+	if body_items.is_empty():
 		return
 	var wood := StandardMaterial3D.new()
 	wood.albedo_color = Color(0.26, 0.17, 0.09)
@@ -1753,10 +1823,7 @@ func _build_fruit_carts() -> void:
 	var body_mesh := BoxMesh.new()
 	body_mesh.size = Vector3(1.5, 0.72, 0.9)
 	body_mesh.material = wood
-	var bmm := _multimesh(body_mesh, bodies.size())
-	bmm.name = "CartBodies"
-	for i in bodies.size():
-		bmm.multimesh.set_instance_transform(i, bodies[i])
+	_chunked_multimesh(body_mesh, body_items, "CartBodies", false, PROP_VIS_RANGE)
 	var tyre := StandardMaterial3D.new()
 	tyre.albedo_color = Color(0.05, 0.05, 0.055)
 	tyre.roughness = 0.95
@@ -1766,28 +1833,18 @@ func _build_fruit_carts() -> void:
 	wheel_mesh.height = 0.08
 	wheel_mesh.radial_segments = 14
 	wheel_mesh.material = tyre
-	var wmm := _multimesh(wheel_mesh, wheels.size())
-	wmm.name = "CartWheels"
-	for i in wheels.size():
-		wmm.multimesh.set_instance_transform(i, wheels[i])
+	_chunked_multimesh(wheel_mesh, wheel_items, "CartWheels", false, PROP_VIS_RANGE)
 	var pole_mesh := BoxMesh.new()
 	pole_mesh.size = Vector3(0.05, 1.75, 0.05)
 	pole_mesh.material = _dark_metal
-	var pmm := _multimesh(pole_mesh, poles.size())
-	pmm.name = "CartPoles"
-	for i in poles.size():
-		pmm.multimesh.set_instance_transform(i, poles[i])
+	_chunked_multimesh(pole_mesh, pole_items, "CartPoles", false, PROP_VIS_RANGE)
 	var cloth := StandardMaterial3D.new()
 	cloth.vertex_color_use_as_albedo = true
 	cloth.roughness = 0.85
 	var canopy_mesh := BoxMesh.new()
 	canopy_mesh.size = Vector3(1.78, 0.09, 1.08)
 	canopy_mesh.material = cloth
-	var cmm := _multimesh(canopy_mesh, canopies.size(), true)
-	cmm.name = "CartCanopies"
-	for i in canopies.size():
-		cmm.multimesh.set_instance_transform(i, canopies[i])
-		cmm.multimesh.set_instance_color(i, canopy_cols[i])
+	_chunked_multimesh(canopy_mesh, canopy_items, "CartCanopies", true, PROP_VIS_RANGE)
 	var bulb_mat := StandardMaterial3D.new()
 	bulb_mat.albedo_color = Color(0.2, 0.15, 0.08)
 	bulb_mat.emission_enabled = true
@@ -1799,11 +1856,7 @@ func _build_fruit_carts() -> void:
 	bulb_mesh.radial_segments = 8
 	bulb_mesh.rings = 4
 	bulb_mesh.material = bulb_mat
-	var lmm := _multimesh(bulb_mesh, bulbs.size())
-	lmm.name = "CartBulbs"
-	lmm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	for i in bulbs.size():
-		lmm.multimesh.set_instance_transform(i, bulbs[i])
+	_chunked_multimesh(bulb_mesh, bulb_items, "CartBulbs", false, PROP_VIS_RANGE, false)
 
 
 # ============================================================ lamps, lights, pools, gantries
@@ -1839,12 +1892,9 @@ func _build_lamps() -> void:
 	head_mesh.size = Vector3(0.8, 0.1, 0.36)
 	head_mesh.material = lamp_mat
 
-	var pole_mmi := _multimesh(pole_mesh, _lamps.size())
-	var arm_mmi := _multimesh(arm_mesh, _lamps.size())
-	var head_mmi := _multimesh(head_mesh, _lamps.size() * 2)
-	pole_mmi.name = "LampPoles"
-	arm_mmi.name = "LampArms"
-	head_mmi.name = "LampHeads"
+	var pole_items: Array = []
+	var arm_items: Array = []
+	var head_items: Array = []
 	var heads: Array = []
 	for i in _lamps.size():
 		var s: float = _lamps[i]
@@ -1853,15 +1903,15 @@ func _build_lamps() -> void:
 			var fc := route.frame_at(s, LAMP_MEDIAN_D)
 			var A: float = fc.a
 			var up_basis := Basis(Vector3.UP, A)
-			pole_mmi.multimesh.set_instance_transform(i, Transform3D(up_basis, Vector3(fc.x, base_y + 4.4, fc.z)))
-			arm_mmi.multimesh.set_instance_transform(i, Transform3D(up_basis, Vector3(fc.x, base_y + 8.73, fc.z)))
+			pole_items.append([s, Transform3D(up_basis, Vector3(fc.x, base_y + 4.4, fc.z))])
+			arm_items.append([s, Transform3D(up_basis, Vector3(fc.x, base_y + 8.73, fc.z))])
 			var hp: Array = []
 			for side in 2:
 				var hd: float = LAMP_MEDIAN_D + (LAMP_HEAD_OFFSET if side == 0 else -LAMP_HEAD_OFFSET)
 				var fh := route.frame_at(s, hd)
 				var hpv := Vector3(fh.x, base_y + 8.65, fh.z)
 				hp.append(hpv)
-				head_mmi.multimesh.set_instance_transform(i * 2 + side, Transform3D(up_basis, hpv))
+				head_items.append([s, Transform3D(up_basis, hpv)])
 			heads.append(hp)
 		else:
 			# Old City (single carriageway): one kerb-side lamp per post, alternating sides
@@ -1869,13 +1919,16 @@ func _build_lamps() -> void:
 			var d_pole: float = side_sign * (route.road_half + 1.3)
 			var fc2 := route.frame_at(s, d_pole)
 			var up_basis2 := Basis(Vector3.UP, fc2.a)
-			pole_mmi.multimesh.set_instance_transform(i, Transform3D(up_basis2, Vector3(fc2.x, base_y + 4.4, fc2.z)))
-			arm_mmi.multimesh.set_instance_transform(i, Transform3D(up_basis2, Vector3(fc2.x, base_y + 8.73, fc2.z)))
+			pole_items.append([s, Transform3D(up_basis2, Vector3(fc2.x, base_y + 4.4, fc2.z))])
+			arm_items.append([s, Transform3D(up_basis2, Vector3(fc2.x, base_y + 8.73, fc2.z))])
 			var fh2 := route.frame_at(s, d_pole - side_sign * LAMP_HEAD_OFFSET)
 			var hpv2 := Vector3(fh2.x, base_y + 8.65, fh2.z)
-			head_mmi.multimesh.set_instance_transform(i * 2, Transform3D(up_basis2, hpv2))
-			head_mmi.multimesh.set_instance_transform(i * 2 + 1, Transform3D(up_basis2, hpv2))
+			head_items.append([s, Transform3D(up_basis2, hpv2)])
+			head_items.append([s, Transform3D(up_basis2, hpv2)])
 			heads.append([hpv2, hpv2])
+	_chunked_multimesh(pole_mesh, pole_items, "LampPoles", false, PROP_VIS_RANGE)
+	_chunked_multimesh(arm_mesh, arm_items, "LampArms", false, PROP_VIS_RANGE)
+	_chunked_multimesh(head_mesh, head_items, "LampHeads", false, PROP_VIS_RANGE)
 	for i in 10:
 		var l := OmniLight3D.new()
 		l.light_color = Color(1.0, 0.72, 0.42)
@@ -1905,6 +1958,7 @@ func _build_glow_pools() -> void:
 	# sodium/LED pools under each lamp head, oriented along the road (flat on ground/road height)
 	var pool_mmi := _multimesh(quad, _lamps.size() * 2, true)
 	pool_mmi.name = "LampPools"
+	pool_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for i in _lamps.size():
 		var s: float = _lamps[i]
 		for side in 2:
@@ -1945,6 +1999,7 @@ func _build_glow_pools() -> void:
 		spills.append(ep)
 	var spill_mmi := _multimesh(quad, spills.size(), true)
 	spill_mmi.name = "NeonSpills"
+	spill_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for i in spills.size():
 		spill_mmi.multimesh.set_instance_transform(i, Transform3D(spills[i][1], spills[i][0]))
 		spill_mmi.multimesh.set_instance_color(i, spills[i][2])
@@ -2041,10 +2096,16 @@ func _setup_wet_reflection() -> void:
 	_refl_vp.add_child(_refl_cam)
 	_wet_shader.set_shader_parameter("refl_tex", _refl_vp.get_texture())
 	_wet_shader.set_shader_parameter("refl_linear", linear_mirror)
-	for nm in MIRROR_EXCLUDED:
-		var n := get_node_or_null(nm)
-		if n != null:
-			exclude_from_mirror(n)
+	for child in get_children():
+		if child is GeometryInstance3D and _is_mirror_excluded_name(String(child.name)):
+			exclude_from_mirror(child)
+
+
+func _is_mirror_excluded_name(node_name: String) -> bool:
+	if node_name in MIRROR_EXCLUDED:
+		return true
+	var us := node_name.rfind("_")
+	return us > 0 and node_name.substr(0, us) in MIRROR_EXCLUDED
 
 
 ## Mirror camera gets its own copy of the main environment without post effects, linear

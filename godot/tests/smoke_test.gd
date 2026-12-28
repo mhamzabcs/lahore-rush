@@ -54,14 +54,17 @@ func _run() -> void:
 		_check(main.world.get_node_or_null("ZebraCrossings") != null and main.world.get_node_or_null("FinishCheckerLight") != null, "zebra crossings + checkered finish line built")
 		_check(main.world.get_node_or_null("BazaarBulbs") != null and main.world.get_node_or_null("BazaarBulbs").multimesh.instance_count > 100, "bazaar bulb strings built")
 		_check(main.world.get_node_or_null("BusShelter_440") != null and main.world.get_node_or_null("TrafficLight0") != null, "bus shelter + traffic lights built")
-		_check(main.world.get_node_or_null("TreeTrunks") != null and main.world.get_node_or_null("TreeCanopies") != null, "street trees built")
+		_check(not main.world.find_children("TreeTrunks_*", "MultiMeshInstance3D", true, false).is_empty() and not main.world.find_children("TreeCanopies_*", "MultiMeshInstance3D", true, false).is_empty(), "street trees built")
 		_check(main.world.get_node_or_null("RoadSign0") != null and main.world.get_node_or_null("RoadSign0").get_child_count() >= 6, "green direction signs built")
-		_check(main.world.get_node_or_null("CartBodies") != null and main.world.get_node_or_null("CartBodies").multimesh.instance_count > 40, "fruit carts built (%d)" % (main.world.get_node("CartBodies").multimesh.instance_count if main.world.get_node_or_null("CartBodies") != null else 0))
+		var cart_count := 0
+		for cart_chunk in main.world.find_children("CartBodies_*", "MultiMeshInstance3D", true, false):
+			cart_count += cart_chunk.multimesh.instance_count
+		_check(cart_count > 40, "fruit carts built (%d)" % cart_count)
 		_check(main.world.get_node_or_null("LampShaft0") != null, "volumetric lamp shafts built")
 		var wet_vp = main.world.get_node_or_null("WetReflectionViewport")
 		var mirror = main.world.get_node_or_null("WetReflectionViewport/MirrorCamera")
-		var road_mi = main.world.get_node_or_null("AsphaltRace")
-		_check(wet_vp is SubViewport and mirror is Camera3D and road_mi != null and road_mi.material_override is ShaderMaterial and (int(mirror.cull_mask) & 2) == 0, "wet-road planar reflection rig + shader built")
+		var road_mi: MeshInstance3D = main.world.get_node_or_null("AsphaltRace_0")
+		_check(wet_vp is SubViewport and mirror is Camera3D and road_mi != null and road_mi.layers == 2 and road_mi.material_override is ShaderMaterial and (int(mirror.cull_mask) & 2) == 0, "wet-road planar reflection rig + shader built")
 		_check(main.car.get_node_or_null("Visual/HeadlightBeam") != null and main.car.get_node("Visual/HeadlightBeam").layers == 2, "road decals excluded from the mirror pass")
 		_check(main.audio != null, "audio manager built")
 		main.queue_free()
