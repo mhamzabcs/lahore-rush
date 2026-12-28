@@ -116,14 +116,15 @@ The player's car is a real Rapier rigid body; traffic, AI rivals and pedestrians
 - **HUD** (`40_hud.js`): bottom-left, a heading-up minimap (route, side streets, rivals, checkpoint stars) with the combo and its timer around it; bottom-right, nitro fuel bar, gear, seven-segment speed and a rev counter. No panels, only a soft lens vignette.
 - **Chase camera** (`updateCamera` in `30_game.js`): low and nearly level, horizon just above mid-screen.
 
-## Sound (WebAudio synthesis + a recorded V8)
+## Sound (WebAudio synthesis + recorded V8 and countdown voice)
 
 - **The racers' engine** (`ENGINE_LOOPS`, `V8` and `updateV8` in `00_core.js`): five loops of real Ford V8s, at idle, 1550, 2740, 5360 and 6480 rpm, crossfaded by revs and muffled off the throttle. `V8` holds the idle and redline (6400 rpm), the level of yours (`gain`) and of rivals (`rival`) and `grit`, the overtones that let small speakers carry it. If the clips can't be decoded, the old synth motor plays instead.
 - To change the clips, edit `tools/build_engine.py`, which lists the CC0 sources, run it on a folder with the raw recordings (not in the repo), copy the numbers it prints into `ENGINE_LOOPS`, then run `node build.mjs`.
+- **Race-start voice: 3-2-1 and GO!** (`VOICE_CLIPS`, `loadVoice`, `countdown` and `go` in `00_core.js`): four clips (`assets/voice/three.mp3`, `two.mp3`, `one.mp3`, `go.mp3`) cut from one excited take of "Three! Two! One! Go!" rendered with Chatterbox TTS (exaggeration 0.9, female reference prompt from `en-US-EmmaNeural`), levelled so the count builds into the GO! (`go()` plays the word instead of the old synth chord/whoosh). They are decoded once with the engine clips and played centre-stage with a little street reverb. To change them, edit `tools/build_voice.py` (needs `chatterbox-tts`, `edge-tts`, `torch`, `torchaudio`, `ffmpeg`, `numpy`) and run it, then `node build.mjs`. If the clips fail to decode, `countdown()` and `go()` fall back to the old synth sounds.
 - **Master chain**: gain → dynamics compressor → speakers, plus a generated 1.9 s "street canyon" stereo convolution reverb used as a send bus.
 - **Player layers (physics-driven, continuous)**: low road rumble, speed-tracking tyre hiss, wind that takes over at high speed, two-formant tyre squeal tied to drift slip, and a nitro jet. Everything cross-fades smoothly.
 - **Surround voices**: the 4 nearest traffic/AI vehicles are mixed live (your V8 for rivals, on their own revs and throttle, two-stroke putter for rickshaws, diesel growl for cars/trucks/buses) with distance falloff and stereo panning; distant two-tone truck horns colour the night air.
-- **SFX (layered, not blips)**: stereo noise whooshes for hopping over a vehicle (panned to its side; the close-call whoosh and checkpoint chime are commented out), multi-layer crashes (sub thump + falling-noise crunch + metallic clang partials + glass debris), thud/noise landings, gear-shift clutch tick + drivetrain thunk/clack/surge, whoosh-note overtakes, a synth-brass chord swell with arpeggio + bell for the finish, and tuned countdown notes.
+- **SFX (layered, not blips)**: stereo noise whooshes for hopping over a vehicle (panned to its side; the close-call whoosh and checkpoint chime are commented out), multi-layer crashes (sub thump + falling-noise crunch + metallic clang partials + glass debris), thud/noise landings, gear-shift clutch tick + drivetrain thunk/clack/surge, whoosh-note overtakes, a synth-brass chord swell with arpeggio + bell for the finish, and the recorded female voice for the 3-2-1 countdown and GO!.
 
 ## Roadster hero model (v3, `tools/build_car.py` + `src/25_roadster.js`)
 
@@ -187,7 +188,9 @@ jakarta-rush/  (repo folder name kept)
 ├── assets/hatch.glb, rickshaw.glb, truck.glb, bus.glb ← traffic models
 ├── assets/street.glb   ← shopfront, balcony and rooftop pieces
 ├── assets/engine/*.mp3 ← the racers' V8, inlined as ENGINE_MP3
+├── assets/voice/*.mp3  ← excited female race-start voice (three/two/one/go), inlined as VOICE_MP3
 ├── tools/build_engine.py ← cuts assets/engine out of the CC0 recordings
+├── tools/build_voice.py  ← renders + slices assets/voice with Chatterbox TTS / edge-tts + ffmpeg
 ├── tools/build_car.py  ← Blender script that generates assets/car.glb
 ├── tools/build_cart.py ← Blender script that generates assets/cart.glb
 ├── tools/build_traffic.py ← Blender script that generates the four traffic models
@@ -195,12 +198,12 @@ jakarta-rush/  (repo folder name kept)
 ├── tools/check_ai.js      ← paste into the browser console, then `await checkAI()`: a bot races the rivals and checks their driving
 ├── tools/check_recovery.js ← paste into the browser console: rams a car and checks that it recovers
 ├── tools/rapier-entry.js ← entry that bundles @dimforge/rapier3d-compat as window.RAPIER
-├── build.mjs           ← bundles src/* + assets/*.glb + assets/engine/*.mp3 + three.min.js + rapier.min.js into index.html
+├── build.mjs           ← bundles src/* + assets/*.glb + assets/engine/*.mp3 + assets/voice/*.mp3 + three.min.js + rapier.min.js into index.html
 ├── README.md
 └── src/
     ├── index.template.html   HUD / overlay markup
     ├── style.css             HUD styling, vignette + dev grading panel
-    ├── 00_core.js            helpers, input, WebAudio sound engine v2 (layered synth, reverb, sfx)
+    ├── 00_core.js            helpers, input, WebAudio sound engine v2 (layered synth, recorded V8 + countdown voice, reverb, sfx)
     ├── 05_maps.js            the two maps: track shapes, place names, street furniture positions
     ├── 10_world.js           route, road, Lahore night city, textures, light pools
     ├── 12_instancing.js      chunked instancer, prefab mesh builder, street-prop models

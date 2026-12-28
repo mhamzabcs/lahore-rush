@@ -110,7 +110,7 @@ const net = {
       this.status(m.msg || 'Something went wrong.');
     } else if (m.t === 'start') {
       if (!this.players.some((p) => p.id === this.you)) return;
-      this.startOnlineRace();
+      this.startOnlineRace(m.seed != null ? m.seed >>> 0 : 786);
     } else if (m.t === 'pong') {
       // one way to the relay, seconds; the best of the last few, as a busy frame only ever adds to it
       this.pings = [...this.pings.slice(-4), (performance.now() - this.pingAt) / 2000];
@@ -166,11 +166,11 @@ const net = {
     scene.add(r.group);
   },
 
-  startOnlineRace() {
+  startOnlineRace(seed) {
     if (this.racing && (race.state === 'COUNTDOWN' || race.state === 'RACE')) return; // ignore duplicate starts mid-race
     this.inLobby = false; this.uiOpen = false;
     this.el('online-panel').classList.add('hidden');
-    startRace();                                  // audio, reset, 3-2-1 countdown, hides title, shows HUD
+    startRace(seed);                              // audio, reset (same traffic seed for everyone), 3-2-1 countdown, hides title, shows HUD
     this.racing = true; this.sendT = 0; this.trafficT = 0; this.resultT = 0;
     // park + hide the 7 AI rivals: in online races the humans ARE the grid
     aiRacers.forEach((a, i) => {

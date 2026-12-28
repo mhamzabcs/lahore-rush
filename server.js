@@ -161,7 +161,8 @@ function handleMessage(client, m) {
     if (!room || room.hostId !== client.id) return;
     room.started = true;
     const players = [...room.players.values()].map((c) => ({ id: c.id, name: c.name }));
-    for (const c of room.players.values()) sendJSON(c, { t: 'start', players });
+    const seed = crypto.randomBytes(4).readUInt32BE(0); // same fresh traffic layout for the host and every guest
+    for (const c of room.players.values()) sendJSON(c, { t: 'start', players, seed });
     console.log(`[room ${room.code}] race started with ${players.length} player(s)`);
   } else if (m.t === 's') {
     const room = client.room;

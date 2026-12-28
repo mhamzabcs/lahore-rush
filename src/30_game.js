@@ -500,14 +500,20 @@ function totalRacers() { return (typeof net !== 'undefined' && net.racing && net
    TRAFFIC
    --------------------------------------------------------- */
 let traffic = [];
+function trafficSeed() { return (Math.random() * 0x100000000) >>> 0; }
 function pickKind(r) {
   // Lahore rush hour: cars, rickshaws, jingle trucks and Metro buses
   return r < 0.6 ? 'car' : r < 0.8 ? 'rickshaw' : r < 0.91 ? 'truck' : 'bus';
 }
-function spawnTraffic() {
-  traffic = [];
-  // seeded: online, car i has to be the same vehicle on every client
-  const rng = mulberry32(786), rand = (a, b) => a + rng() * (b - a);
+function spawnTraffic(seed = trafficSeed()) {
+  for (const e of traffic) {
+    scene.remove(e.group);
+    const wi = wheeled.indexOf(e.group);
+    if (wi >= 0) wheeled.splice(wi, 1);
+  }
+  traffic.length = 0;
+  // seeded: online, the host and every guest get the same seed, so car i is the same vehicle on every client
+  const rng = mulberry32(seed >>> 0), rand = (a, b) => a + rng() * (b - a);
   // laneSpeedMul: inner lanes flow a little faster than the kerb lane (and every car can change lanes)
   const thin = MAP.divided ? 1.35 : 1; // the long map gets a little more air between cars
   const addLanes = (lanes, dir, stepMin, stepMax, mul) => {
@@ -524,6 +530,7 @@ function spawnTraffic() {
           speed: spd, baseSpeed: spd, // baseSpeed = free-flow speed; speed changes with traffic jams & bumps
           lcTimer: 0, lcCool: rand(1.5, 5),
           vs: 0, vd: 0, yawOff: 0, yawRate: 0, knockT: 0, // collision dynamics (slide / spin / knock-back)
+          wallT: 0, wallBoostT: 0, wallBoostV: 0, wallBoostA: null, wallBoostB: null, // three-lane wall breaker
           len: def.l, wid: def.w, halfLen: def.l / 2, halfWid: def.w / 2,
           group: makeTrafficMesh(kind, vi), nmCool: -9, relPrev: 0,
         };
@@ -538,7 +545,6 @@ function spawnTraffic() {
   addLanes(RACE_LANES, 1, 68, 128, [1.08, 0.97, 0.86]);
   addLanes(ONC_LANES, -1, 85, 175, [1.06, 0.96, 0.86]);
 }
-spawnTraffic();
 
 /* ---------------------------------------------------------
    PARTICLES
@@ -721,7 +727,9 @@ function setFlames(car, on, dt) {
   }
 }
 
-function resetRace() {
+function resetRace(seed) {
+  spawnTraffic(seed === undefined ? trafficSeed() : seed >>> 0); // fresh random traffic every run (same seed online)
+  setupTrafficLights();
   race.time = 0; race.cp = 0; race.place = 0; race.cpTimes = []; race.overtakenCallT = -9; race.finishT = 0; race.goT = 0;
   race.newBest = false; race.hintT = 11; race.lastCountNum = 4;
   aiRacers.forEach((a, i) => {
@@ -758,6 +766,7 @@ function resetRace() {
     e.laneIdx = e.laneIdx0; e.laneD = e.lanes[e.laneIdx];
     e.s = e.s0; e.d = e.laneD; e.speed = e.baseSpeed; e.lcTimer = 0; e.lcCool = 2 + rand(0, 3);
     e.vs = 0; e.vd = 0; e.yawOff = 0; e.yawRate = 0; e.knockT = 0; e.hazT = 0; e.pull = 0; repairCar(e.group);
+    e.wallT = 0; e.wallBoostT = 0; e.wallBoostA = null; e.wallBoostB = null;
     e.relPrev = e.s - P.s; e.nmCool = -9;
   });
   smokePool.clear(); sparkPool.clear(); enginePool.clear(); debris.clear();
@@ -996,31 +1005,42 @@ const TRAF_LIGHT = {
   bus: { beamW: 5.8, beamL: 15.5, front: [[-0.95, 0.88, 1.0, 0.55], [0.95, 0.88, 1.0, 0.55]], rear: [[-1.0, 0.9, 0.44, 0.6], [1.0, 0.9, 0.44, 0.6]] },
 };
 let trafficBeams = null, trafficLamps = null;
+let _trafficBeamGeo = null, _trafficBeamMat = null, _trafficLampGeo = null, _trafficLampMat = null;
 const _tlRed = new THREE.Color();
 const _tlE = new THREE.Euler(0, 0, 0, 'YXZ'), _tlQ = new THREE.Quaternion(), _tlV = new THREE.Vector3(), _tlS = new THREE.Vector3(), _tlM = new THREE.Matrix4(), _tlP = {};
 function setupTrafficLights() {
-  const N = traffic.length;
-  if (!N) return;
-  const bGeo = new THREE.PlaneGeometry(1, 1); bGeo.rotateX(Math.PI / 2); // v=1 (far) → +Z
-  const bMat = pooled(new THREE.MeshBasicMaterial({ map: makeBeamTex(), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, color: new THREE.Color(0.1, 0.084, 0.05) }), 16);
-  trafficBeams = new THREE.InstancedMesh(bGeo, bMat, N);
-  trafficBeams.frustumCulled = false; trafficBeams.renderOrder = 3;
-  trafficBeams.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  world.wet.skip.push(trafficBeams);
-  const lGeo = new THREE.PlaneGeometry(1, 1);
-  const lMat = new THREE.MeshBasicMaterial({ map: makeGlowTex(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
-  trafficLamps = new THREE.InstancedMesh(lGeo, lMat, N * 4);
-  trafficLamps.frustumCulled = false; trafficLamps.renderOrder = 4;
-  trafficLamps.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  const cc = new THREE.Color();
-  for (let i = 0; i < N; i++) {
-    trafficLamps.setColorAt(i * 4 + 0, cc.setRGB(3.0, 2.8, 2.2));   // headlights
-    trafficLamps.setColorAt(i * 4 + 1, cc.setRGB(3.0, 2.8, 2.2));
-    trafficLamps.setColorAt(i * 4 + 2, cc.setRGB(3.2, 0.26, 0.16)); // tail lights
-    trafficLamps.setColorAt(i * 4 + 3, cc.setRGB(3.2, 0.26, 0.16));
+  if (trafficBeams) {
+    scene.remove(trafficBeams, trafficLamps);
+    const si = world.wet.skip.indexOf(trafficBeams);
+    if (si >= 0) world.wet.skip.splice(si, 1);
+    trafficBeams.dispose(); trafficLamps.dispose();
+    trafficBeams = trafficLamps = null;
   }
-  if (trafficLamps.instanceColor) trafficLamps.instanceColor.needsUpdate = true;
-  scene.add(trafficBeams, trafficLamps);
+  if (!_trafficBeamGeo) {
+    _trafficBeamGeo = new THREE.PlaneGeometry(1, 1); _trafficBeamGeo.rotateX(Math.PI / 2); // v=1 (far) → +Z
+    _trafficBeamMat = pooled(new THREE.MeshBasicMaterial({ map: makeBeamTex(), transparent: true, depthWrite: false, toneMapped: false, side: THREE.DoubleSide, color: new THREE.Color(0.1, 0.084, 0.05) }), 16);
+    _trafficLampGeo = new THREE.PlaneGeometry(1, 1);
+    _trafficLampMat = new THREE.MeshBasicMaterial({ map: makeGlowTex(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+  }
+  const N = traffic.length;
+  if (N) {
+    trafficBeams = new THREE.InstancedMesh(_trafficBeamGeo, _trafficBeamMat, N);
+    trafficBeams.frustumCulled = false; trafficBeams.renderOrder = 3;
+    trafficBeams.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    world.wet.skip.push(trafficBeams);
+    trafficLamps = new THREE.InstancedMesh(_trafficLampGeo, _trafficLampMat, N * 4);
+    trafficLamps.frustumCulled = false; trafficLamps.renderOrder = 4;
+    trafficLamps.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    const cc = new THREE.Color();
+    for (let i = 0; i < N; i++) {
+      trafficLamps.setColorAt(i * 4 + 0, cc.setRGB(3.0, 2.8, 2.2));   // headlights
+      trafficLamps.setColorAt(i * 4 + 1, cc.setRGB(3.0, 2.8, 2.2));
+      trafficLamps.setColorAt(i * 4 + 2, cc.setRGB(3.2, 0.26, 0.16)); // tail lights
+      trafficLamps.setColorAt(i * 4 + 3, cc.setRGB(3.2, 0.26, 0.16));
+    }
+    if (trafficLamps.instanceColor) trafficLamps.instanceColor.needsUpdate = true;
+    scene.add(trafficBeams, trafficLamps);
+  }
   setupTrafficWheels();
 }
 const hazardOn = (e) => (e.hazT > 0 || e.pull > 0) && performance.now() % 670 < 335; // hazard lights: 1.5 blinks a second
@@ -1311,6 +1331,39 @@ function trafficObstacleAhead(e, maxLook) {
   }
   return best ? { o: best, gap: Math.max(0.25, bestGap) } : null;
 }
+/* three abreast across the race lanes closes the whole carriageway and leaves an AI behind no gap to thread.
+   When a middle-lane car has a vehicle alongside on each side for a moment, pick whichever of the three has the
+   clearest road ahead and let it pull out in front: that staggers the wall into a passable formation. */
+const WALL_HOLD = 0.45, WALL_CLEAR_AHEAD = 32, WALL_BOOST_MAX = 28;
+function trafficBreakWall(e, dt) {
+  if (e.dir !== 1 || e.laneIdx !== 1 || e.knockT > 0 || e.pull > 0) { e.wallT = 0; return; }
+  const arr = _trafficSorted, n = arr.length, span = (e.len + _trafficMaxLen) * 0.5 + 5;
+  let inner = null, outer = null;
+  for (let i = _lowerBoundS(arr, e.s - span); i < n && arr[i].s <= e.s + span; i++) {
+    const o = arr[i];
+    if (o === e || o.dir !== 1 || o.knockT > 0 || o.pull > 0 || o.wallBoostT > 0) continue;
+    if (Math.abs(o.s - e.s) > (e.len + o.len) * 0.5 + 3.5) continue;
+    if (o.d < e.d - 2.0) inner = o; else if (o.d > e.d + 2.0) outer = o;
+  }
+  // a boosted car is already pulling ahead; let it finish before starting another
+  if (!inner || !outer) { e.wallT = Math.max(0, e.wallT - dt * 2); return; }
+  e.wallT += dt;
+  if (e.wallT < WALL_HOLD) return;
+  e.wallT = 0;
+  let pick = null, best = -1e9, maxV = Math.max(e.speed, inner.speed, outer.speed);
+  for (const c of [e, inner, outer]) {
+    if (c.wallBoostT > 0) return;
+    const ob = trafficObstacleAhead(c, 140);
+    const gap = ob ? ob.gap : 140;
+    const score = gap + c.baseSpeed * 1.5 + (c.speed - maxV) * 2; // open road first, then the quicker car
+    if (score > best) { best = score; pick = c; }
+  }
+  if (!pick) return;
+  pick.wallBoostT = 8; // capped by the distance check in updateTraffic
+  pick.wallBoostV = Math.min(WALL_BOOST_MAX, Math.max(pick.baseSpeed + 8, maxV + 6, 20));
+  const others = [e, inner, outer].filter((c) => c !== pick);
+  pick.wallBoostA = others[0]; pick.wallBoostB = others[1];
+}
 function obsSpeedForTraffic(o) {
   if (o.isPlayer) return Math.max(0, P.vF);
   if (o.isPed) return 0.4;
@@ -1440,6 +1493,13 @@ function updateTraffic(dt) {
   for (const e of traffic) {
     if (e.hazT > 0) e.hazT -= dt;
     if (e.hold > 0) e.hold -= dt;
+    if (e.wallBoostT > 0) {
+      e.wallBoostT -= dt;
+      const a = e.wallBoostA, b = e.wallBoostB;
+      if (e.wallBoostT <= 0 || !a || !b || (e.s > a.s + WALL_CLEAR_AHEAD && e.s > b.s + WALL_CLEAR_AHEAD)) {
+        e.wallBoostT = 0; e.wallBoostA = e.wallBoostB = null;
+      }
+    }
     if (guest && !(e.knockT > 0)) { followHost(e, dt); continue; }
     // knocked by a collision: slide sideways / spin / brake out of shape, then merge into the nearest lane
     if (e.knockT > 0) {
@@ -1468,6 +1528,7 @@ function updateTraffic(dt) {
       continue;
     }
     e.yawOff = damp(e.yawOff, 0, 3, dt);
+    trafficBreakWall(e, dt);
     let v0 = Math.min(e.baseSpeed, bendV(e.s) * 0.8);
     if (Math.abs(e.yawOff) > 0.2) v0 = Math.min(v0, 5); // straighten up first
     if (e.pull > 0) { // badly hit: roll to the kerb, stand there with the hazards on, then carry on (also when someone is in the way of the kerb)
@@ -1475,6 +1536,7 @@ function updateTraffic(dt) {
       v0 = parked ? 0.01 : 5;
       if ((parked || e.speed < 1.5) && (e.pull -= dt) <= 0) e.laneD = e.lanes[e.laneIdx];
     }
+    if (e.wallBoostT > 0) v0 = Math.max(v0, e.wallBoostV); // pulling ahead to break a three-lane wall
     const obs = trafficObstacleAhead(e, 30 + e.speed * 2.4);
     let acc;
     if (obs) {
@@ -1487,6 +1549,7 @@ function updateTraffic(dt) {
       acc = 1.5 * (1 - Math.pow(e.speed / v0, 4));
     }
     acc = clamp(acc, !obs && (e.pull > 0 || e.yawOff > 0.2 || e.yawOff < -0.2) ? -4 : -10, 1.8);
+    if (e.wallBoostT > 0 && !obs) acc = Math.min(4.5, acc + 2.6); // clear road: get past the other two promptly
     e.brk = acc < -1.3 || e.speed < 0.3;
     e.speed = clamp(e.speed + acc * dt, 0, Math.max(v0 + 3.5, e.speed));
     e.s += e.dir * e.speed * dt;
@@ -1886,10 +1949,10 @@ function setRacerBeams(on) {
   playerCar.group.userData.beams.forEach((b) => { b.visible = on; });
   aiRacers.forEach((a) => a.car.group.userData.beams.forEach((b) => { b.visible = on; }));
 }
-function startRace() {
+function startRace(seed) {
   audio.init(); audio.resume();
   setRacerBeams(true);
-  resetRace();
+  resetRace(seed);
   race.state = 'COUNTDOWN'; race.countT = 3.0; race.lastCountNum = 4;
   $('overlay-title').classList.add('hidden');
   $('overlay-result').classList.add('hidden');

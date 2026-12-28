@@ -111,18 +111,22 @@ const input = {
 };
 
 /* =========================================================
-   AUDIO v2 — layered WebAudio synthesis, plus one recording: the racers' V8 (assets/engine):
-   master bus (compressor → gain) + generated street reverb, physics-driven
-   engine / road / wind / skid / nitro layers, 3D-ish surround traffic voices,
+   AUDIO v2 — layered WebAudio synthesis plus recordings: the racers' V8 (assets/engine) and the
+   female countdown voice (assets/voice): master bus (compressor → gain) + generated street reverb,
+   physics-driven engine / road / wind / skid / nitro layers, 3D-ish surround traffic voices,
    distant truck horns, and noise/bell-based SFX instead of single-oscillator blips.
    ========================================================= */
 // the racers' engine: Mustang V8 loops cut by tools/build_engine.py. [clip, revs it was recorded at, loop seconds]
 const ENGINE_LOOPS = [['idle', 715, 4.70488], ['low', 1546, 2.51866], ['mid', 2735, 4.99563], ['high', 5355, 1.34516], ['top', 6475, 1.41494]];
 const V8 = { idle: 740, redline: 6400, grit: 0.45, gain: 0.48, rival: 1.3 }; // grit = overtones for small speakers; rival = a rival's level right beside you
+// countdown 3-2-1 and the GO! that starts the race: a recorded female voice cut by tools/build_voice.py
+const VOICE_CLIPS = { 3: 'three', 2: 'two', 1: 'one', go: 'go' };
 
 const audio = {
   ctx: null, master: null, comp: null, dry: null, revIn: null, noiseBuf: null,
   muted: false, started: false,
+  voice: null, voiceReady: null, voiceFailed: false, voiceSeq: 0,
+  sfx: null, sfxReady: null, sfxFailed: false, pedCryT: -9,
   eng: null, v8: null, road: null, tyre: null, wind: null, skid: null, boost: null, amb: null,
   voices: [], hornT: 5,
 
@@ -163,6 +167,8 @@ const audio = {
       for (let vi = 0; vi < 4; vi++) this.voices.push(this.makeVoice());
       this.started = true;
       this.loadV8().catch((err) => console.warn('engine clips failed to load, keeping the synth motor', err));
+      this.voiceReady = this.loadVoice().catch((err) => { this.voiceFailed = true; console.warn('countdown voice clips failed to load, keeping the synth countdown', err); });
+      this.sfxReady = this.loadSfx().catch((err) => { this.sfxFailed = true; console.warn('sfx clips failed to load, keeping the synth pedestrian thud', err); });
     } catch (err) { console.warn('audio init failed', err); this.started = false; }
   },
 
@@ -172,6 +178,20 @@ const audio = {
     const bufs = await Promise.all(ENGINE_LOOPS.map(([n]) => ctx.decodeAudioData(Uint8Array.from(atob(ENGINE_MP3[n]), (c) => c.charCodeAt(0)).buffer)));
     this.v8 = this.makeV8(bufs, this.dry);
     for (const vc of this.voices) vc.v8 = this.makeV8(bufs, vc.vg);
+  },
+  /* ---------- the recorded race voice: 3, 2, 1 and GO!, decoded once ---------- */
+  async loadVoice() {
+    const ctx = this.ctx, keys = Object.keys(VOICE_CLIPS).filter((n) => VOICE_MP3[VOICE_CLIPS[n]]); // skip clips not in assets/voice yet, e.g. go
+    const bufs = await Promise.all(keys.map((n) => ctx.decodeAudioData(Uint8Array.from(atob(VOICE_MP3[VOICE_CLIPS[n]]), (c) => c.charCodeAt(0)).buffer)));
+    this.voice = {};
+    keys.forEach((n, i) => { this.voice[n] = bufs[i]; });
+  },
+  /* ---------- recorded sound effects (assets/sfx): the infantry scream for run-over pedestrians, decoded once ---------- */
+  async loadSfx() {
+    const ctx = this.ctx, keys = Object.keys(SFX_MP3);
+    const bufs = await Promise.all(keys.map((n) => ctx.decodeAudioData(Uint8Array.from(atob(SFX_MP3[n]), (c) => c.charCodeAt(0)).buffer)));
+    this.sfx = {};
+    keys.forEach((n, i) => { this.sfx[n] = bufs[i]; });
   },
   makeV8(bufs, to) {
     const ctx = this.ctx, sum = ctx.createGain(); sum.gain.value = 0;
@@ -463,6 +483,16 @@ const audio = {
   toggleMute() { this.muted = !this.muted; if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : 0.85, this.ctx.currentTime, 0.03); },
   countdown(n) {
     if (!this.started) return;
+    const buf = this.voice && this.voice[n];
+    if (buf) { this._voice(buf, 0.95); return; }
+    if (!this.voiceFailed && this.voiceReady) { // still decoding: say the word as soon as the clip is ready
+      const seq = this.voiceSeq = (this.voiceSeq + 1) | 0, asked = performance.now();
+      this.voiceReady.then(() => {
+        if (seq === this.voiceSeq && this.voice && this.voice[n] && performance.now() - asked < 500) this._voice(this.voice[n], 0.95);
+      });
+      return;
+    }
+    // synth fallback, only if the recordings can't load
     const note = n === 3 ? 392 : n === 2 ? 523.25 : 659.25;
     this._tone({ type: 'sine', f0: 140, f1: 60, dur: 0.2, gain: 0.4, attack: 0.004, wet: 0.05 });
     this._pluck(note, 0.005, 0.28, 0.18, 0.32);
@@ -470,11 +500,21 @@ const audio = {
   },
   go() {
     if (!this.started) return;
+    if (this.voice && this.voice.go) { this._voice(this.voice.go, 1.0); return; }
+    // synth fallback, only if the recordings can't load
     this._tone({ type: 'triangle', f0: 784, t: 0, dur: 0.5, gain: 0.16, lp: 3000, wet: 0.35 });
     this._tone({ type: 'triangle', f0: 1175, t: 0.02, dur: 0.55, gain: 0.12, lp: 3600, wet: 0.35 });
     this._tone({ type: 'sine', f0: 1568, t: 0.04, dur: 0.6, gain: 0.08, wet: 0.4 });
     this._noise({ type: 'bandpass', f0: 500, f1: 3200, dur: 0.45, gain: 0.15, q: 0.8, wet: 0.3 });
     this._tone({ type: 'sine', f0: 150, f1: 62, dur: 0.24, gain: 0.4, attack: 0.004 });
+  },
+  _voice(buf, gain = 0.95, wet = 0.16) {
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const g = this.ctx.createGain(); g.gain.value = gain;
+    src.connect(g);
+    this._route(g, wet, 0);   // a touch of the street reverb, centred
+    src.start();
   },
   chime() {
     if (!this.started) return;
@@ -544,6 +584,25 @@ const audio = {
       // downshift rev-match blip
       this._tone({ type: 'sawtooth', f0: 260, f1: 170, dur: 0.15, gain: 0.045, attack: 0.015, lp: 1500, lp1: 800, q: 1.1, wet: 0.12 });
     }
+  },
+  /* pedestrian run over: the recorded scream (assets/sfx/infantry_dying), pitched a little differently per victim so a
+     spree doesn't sound like one loop; pan -1..1, vol 0..1, speed in m/s. Falls back to the synth thud without the clip. */
+  pedHit(pan = 0, vol = 1, speed = 20) {
+    if (!this.started) return;
+    const ctx = this.ctx, buf = this.sfx && this.sfx.infantry_dying;
+    if (buf) {
+      const t = ctx.currentTime;
+      if (vol < 1 && t - this.pedCryT < 0.1) return; // rivals: at most one scream at a time
+      this.pedCryT = t;
+      const src = ctx.createBufferSource(); src.buffer = buf;
+      src.playbackRate.value = 0.94 + Math.random() * 0.12;
+      const g = ctx.createGain(); g.gain.value = (0.62 + 0.22 * clamp(speed / 28, 0, 1)) * clamp(vol, 0, 1);
+      src.connect(g);
+      this._route(g, 0.12, pan);
+      src.start();
+      return;
+    }
+    this.bonk();
   },
   bonk() {
     if (!this.started) return;

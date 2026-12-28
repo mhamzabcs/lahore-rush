@@ -349,16 +349,23 @@ const TRAFFIC_WHEELS = {
   bus: { r: 0.48, w: 0.28, axles: [[1.08, 3.45], [1.08, -3.25]] },
 };
 const wheeled = []; // every traffic vehicle group, parked ones in side streets too
-let trafficWheels = null;
+let trafficWheels = null, _trafficWheelGeo = null, _trafficWheelMat = null;
 function setupTrafficWheels() {
-  const parts = glbGeos(HATCH_GLB, 'wheel'), b = new Batch();
-  stamp(b.tint(0x121318), parts.tyre, TRAFFIC_MR.tyre); stamp(b.tint(0x0c0d11), parts.dark, TRAFFIC_MR.dark); stamp(b.tint(0x343a42), parts.rim, TRAFFIC_MR.rim); stamp(b.tint(0x5a616b), parts.chrome, TRAFFIC_MR.chrome);
-  trafficWheels = new THREE.InstancedMesh(b.build().geometry, trafficMat(), wheeled.reduce((n, g) => n + TRAFFIC_WHEELS[g.userData.kind].axles.length * 2, 0)); // a material of its own: r147 rebuilds one shared with plain meshes over and over
+  if (trafficWheels) { scene.remove(trafficWheels); trafficWheels.dispose(); trafficWheels = null; }
+  if (!_trafficWheelGeo) {
+    const parts = glbGeos(HATCH_GLB, 'wheel'), b = new Batch();
+    stamp(b.tint(0x121318), parts.tyre, TRAFFIC_MR.tyre); stamp(b.tint(0x0c0d11), parts.dark, TRAFFIC_MR.dark); stamp(b.tint(0x343a42), parts.rim, TRAFFIC_MR.rim); stamp(b.tint(0x5a616b), parts.chrome, TRAFFIC_MR.chrome);
+    _trafficWheelGeo = b.build().geometry; _trafficWheelMat = trafficMat(); // one material of its own: r147 rebuilds one shared with plain meshes over and over
+  }
+  const total = wheeled.reduce((n, g) => n + TRAFFIC_WHEELS[g.userData.kind].axles.length * 2, 0);
+  if (!total) return;
+  trafficWheels = new THREE.InstancedMesh(_trafficWheelGeo, _trafficWheelMat, total);
   trafficWheels.name = 'trafficWheels'; trafficWheels.frustumCulled = false; trafficWheels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   scene.add(trafficWheels);
 }
 const _whM = new THREE.Matrix4(), _whL = new THREE.Matrix4(), _whE = new THREE.Euler(), _whS = new THREE.Vector3();
 function updateTrafficWheels() {
+  if (!trafficWheels) return;
   let n = 0;
   for (const g of wheeled) {
     if (!g.visible || Math.abs(g.position.x - P.x) > 260 || Math.abs(g.position.z - P.z) > 260) continue; // a few pixels beyond that
@@ -371,6 +378,7 @@ function updateTrafficWheels() {
   }
   trafficWheels.count = n; trafficWheels.instanceMatrix.needsUpdate = true;
 }
+const _trafficShadowGeo = {}, _trafficShadowMat = new THREE.MeshBasicMaterial({ map: _blobTex || (_blobTex = makeBlobTex()), transparent: true, opacity: 0.5, depthWrite: false, color: 0x000000 });
 function makeTrafficMesh(kind, variantIdx) {
   const def = TRAFFIC_DEFS[kind];
   const a = getTrafficAsset(kind, variantIdx);
@@ -378,11 +386,8 @@ function makeTrafficMesh(kind, variantIdx) {
   const body = a.body.clone(), glow = a.glow.clone();
   body.castShadow = true;
   group.add(body, glow);
-  if (!_blobTex) _blobTex = makeBlobTex();
-  const sh = new THREE.Mesh(
-    new THREE.PlaneGeometry(def.w + 0.7, def.l + 0.7),
-    new THREE.MeshBasicMaterial({ map: _blobTex, transparent: true, opacity: 0.5, depthWrite: false, color: 0x000000 })
-  );
+  const sk = def.w + 'x' + def.l;
+  const sh = new THREE.Mesh(_trafficShadowGeo[sk] || (_trafficShadowGeo[sk] = new THREE.PlaneGeometry(def.w + 0.7, def.l + 0.7)), _trafficShadowMat);
   sh.rotation.x = -Math.PI / 2; sh.position.y = 0.04; sh.renderOrder = 1;
   group.add(sh);
   group.userData = { kind, skin: [body, glow], halfLen: def.l / 2, halfWid: def.w / 2, lamps: 0, roll: 0 }; // roll = metres rolled

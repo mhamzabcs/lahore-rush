@@ -312,10 +312,10 @@ function checkPedHitsPlayer(allowScore) {
     const ds = pd.s - P.s, dd = pd.d - P.d;
     if (Math.abs(ds) < P.halfLen + 0.3 && Math.abs(dd) < P.halfWid + 0.28 && P.y < 1.05) {
       knockPed(pd, P.vx, P.vz);
+      audio.pedHit(0, 1, Math.abs(P.vF));
       if (allowScore) {
         P.peds++; P.score += 50;
         P.camShake = Math.max(P.camShake, 0.15);
-        audio.bonk();
         callout('OOPS!', 'PEDESTRIAN · +50', '');
       }
     }
@@ -330,6 +330,13 @@ function checkPedHitsAI() {
       if (Math.abs(ds) < a.halfLen + 0.3 && Math.abs(dd) < a.halfWid + 0.28) {
         const ang = roadAngle(a.s);
         knockPed(pd, Math.sin(ang) * a.speed, Math.cos(ang) * a.speed);
+        // a rival's victim screams too when the knock is close enough to hear, panned to where they were hit
+        const hx = Math.sin(P.heading), hz = Math.cos(P.heading);
+        const dx = pd.px - P.x, dz = pd.pz - P.z, dist = Math.hypot(dx, dz);
+        if (dist < 44) {
+          const lat = dx * hz - dz * hx; // + = on our left
+          audio.pedHit(clamp(-lat / (dist + 2.5), -1, 1), Math.pow(1 - dist / 44, 1.4), a.speed);
+        }
         a.speed *= 0.97;
       }
     }

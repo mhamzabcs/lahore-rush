@@ -17,6 +17,12 @@ const models = readdirSync(join(root, 'assets')).filter(f => f.endsWith('.glb'))
 // assets/engine/*.mp3 become ENGINE_MP3 = { name: base64 }
 const engine = `const ENGINE_MP3 = {${readdirSync(join(root, 'assets/engine')).filter(f => f.endsWith('.mp3')).sort()
   .map(f => `${f.slice(0, -4)}:'${readFileSync(join(root, 'assets/engine', f)).toString('base64')}'`).join(',\n')}};`;
+// assets/voice/*.mp3 become VOICE_MP3 = { name: base64 }
+const voice = `const VOICE_MP3 = {${readdirSync(join(root, 'assets/voice')).filter(f => f.endsWith('.mp3')).sort()
+  .map(f => `${f.slice(0, -4)}:'${readFileSync(join(root, 'assets/voice', f)).toString('base64')}'`).join(',\n')}};`;
+// assets/sfx/*.mp3 become SFX_MP3 = { name: base64 }
+const sfx = `const SFX_MP3 = {${readdirSync(join(root, 'assets/sfx')).filter(f => f.endsWith('.mp3')).sort()
+  .map(f => `${f.slice(0, -4)}:'${readFileSync(join(root, 'assets/sfx', f)).toString('base64')}'`).join(',\n')}};`;
 const gameFiles = readdirSync(src).filter(f => /^\d+_.*\.js$/.test(f)).sort();
 const game = gameFiles.map(f => `\n/* ===== ${f} ===== */\n` + readFileSync(join(src, f), 'utf8')).join('\n');
 
@@ -24,7 +30,7 @@ const html = template
   .replace('/*__CSS__*/', () => css)
   .replace('/*__THREE__*/', () => three)
   .replace('/*__RAPIER__*/', () => rapier)
-  .replace('/*__GAME__*/', () => `(function(){\n'use strict';\n${models}\n${engine}\n${game}\n})();`);
+  .replace('/*__GAME__*/', () => `(function(){\n'use strict';\n${models}\n${engine}\n${voice}\n${sfx}\n${game}\n})();`);
 
 writeFileSync(join(root, 'index.html'), html);
 console.log('built index.html', (html.length / 1024).toFixed(0) + ' KB from', gameFiles.join(', '));

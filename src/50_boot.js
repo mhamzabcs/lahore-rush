@@ -64,7 +64,6 @@ async function boot() {
     if (bestEl) bestEl.textContent = 'PHYSICS ENGINE FAILED TO LOAD — SEE CONSOLE';
     return;
   }
-  setupTrafficLights();
   resetRace();
   race.state = 'TITLE';
   $('hud').classList.add('hidden');
