@@ -61,6 +61,26 @@ func _run() -> void:
 	_check(main.race_state == "race", "race starts after countdown (state=%s)" % main.race_state)
 	_check(main.cp == 0 and main.race_time > 0.0, "timer running, no checkpoints yet (t=%.2f)" % main.race_time)
 
+	# slipstream: tucked in behind a rival at speed fills the draft and pushes the car forward
+	var rr = main.rivals.ai_racers[0]
+	main.rivals.active = false
+	for a in main.rivals.ai_racers:
+		a.s = -900.0
+	rr.node.visible = true
+	rr.s = car.road_s + 14.0
+	rr.d = car.road_d
+	var ri: int = clampi(car.road_i, 0, main.route.N - 2)
+	car.linear_velocity = Vector3(main.route.TX[ri] * 26.0, car.linear_velocity.y, main.route.TZ[ri] * 26.0)
+	await _frames(50)
+	_check(main.draft > 0.4 and car.push > 1.0, "slipstream draft builds behind a rival and pushes the car (draft=%.2f push=%.2f)" % [main.draft, car.push])
+	rr.s = car.road_s + 220.0
+	await _frames(12)
+	_check(not main.in_tow and main.slip_burst > 0.5, "pulling out of the tow fires the slipstream burst (slip=%.2f)" % main.slip_burst)
+	_check(main.line_burst > 0.4, "slipstream pull-out triggers the radial speed burst (line=%.2f)" % main.line_burst)
+	main.rivals.reset_grid()
+	main.rivals.active = true
+	car.linear_velocity = Vector3.ZERO
+
 	# teleport just past each checkpoint in turn; race logic advances cp, awards +100 and emits callouts
 	main.callouts.clear()
 	main.place_next = main.route.places.size() # skip place callouts so the CP strip can't be pushed out of the 3-strip stack

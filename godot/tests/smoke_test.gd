@@ -48,6 +48,9 @@ func _run() -> void:
 		_check(main.rivals != null and main.rivals.rivals.size() == 7, "7 AI rivals on the grid")
 		_check(main.peds != null and main.peds.peds.size() > 100, "pedestrians spawned (%d)" % (main.peds.peds.size() if main.peds != null else 0))
 		_check(main.minimap != null, "minimap built")
+		_check(main.wind_fx != null and main.skids != null and main.speed_fx != null, "slipstream wind ribbons + skid marks + screen speed FX built")
+		_check(main.world._arm_spots.size() > 20 and main.world.get_node_or_null("SideStreetAsphalt") != null, "side-street arms built (%d)" % main.world._arm_spots.size())
+		_check(main.world.get_node_or_null("UnderpassLamps") != null and main.world.get_node_or_null("UnderpassGlow") != null, "underpass wall lamps + glow built")
 		_check(main.audio != null, "audio manager built")
 		main.queue_free()
 		await process_frame

@@ -27,6 +27,9 @@ var effects # Node3D with scripts/effects.gd
 var peds # Node3D with scripts/peds.gd
 var audio # Node with scripts/audio.gd
 var net # Node with scripts/net.gd (online rooms over ../server.js)
+var wind_fx # MeshInstance3D with scripts/wind_fx.gd (slipstream ribbons on the car)
+var skids # Node3D with scripts/skids.gd (tyre marks)
+var speed_fx # Control with scripts/hud_fx.gd (screen-space speed streaks / nitro burst)
 var fuel := 100.0
 var start_s_override := -1.0 # capture/debug: spawn further down the route (underpass 1063, flyover 5460)
 var seed_override := -1
@@ -88,6 +91,13 @@ var _steer := 0.0
 var _jump_cool := 0.0
 var _was_boosting := false
 var _last_count := -1
+# slipstream / speed FX state (web P.draft / slipBurst / lineBurst / rush)
+var draft := 0.0
+var draft_cool := 0.0
+var in_tow := false
+var slip_burst := 0.0
+var line_burst := 0.0
+var rush := 0.0
 
 
 func _ready() -> void:
@@ -248,6 +258,16 @@ func _build_car() -> void:
 	car.shift_engaged.connect(func(up: bool, gear: int) -> void: audio.shift_engage(up, gear))
 	car.landed.connect(func(impact: float) -> void: audio.land(impact))
 	car.scraped.connect(func(speed: float) -> void: audio.scrape(speed))
+	# slipstream wind ribbons ride on the car body (car-local space, forward = -Z)
+	var wf := MeshInstance3D.new()
+	wf.set_script(load("res://scripts/wind_fx.gd"))
+	car.get_node("Visual").add_child(wf)
+	wind_fx = wf
+	# tyre-mark ring buffer (world space, behind the rear wheels)
+	var sk = Node3D.new()
+	sk.set_script(load("res://scripts/skids.gd"))
+	add_child(sk)
+	skids = sk
 
 
 func _build_camera() -> void:
@@ -311,6 +331,12 @@ func _build_hud() -> void:
 	var vig := Control.new()
 	vig.set_script(load("res://scripts/hud_vignette.gd"))
 	layer.add_child(vig)
+
+	var sfx := Control.new()
+	sfx.set_script(load("res://scripts/hud_fx.gd"))
+	layer.add_child(sfx)
+	speed_fx = sfx
+	speed_fx.main = self
 
 	var pan := Control.new()
 	pan.set_script(load("res://scripts/hud_panels.gd"))
@@ -513,6 +539,17 @@ func reset_world(s: float, start_d: float = START_D, online_seed: int = -1, onli
 	hit_cool = 0.0
 	hit_pow = 0.0
 	new_best = false
+	draft = 0.0
+	draft_cool = 0.0
+	in_tow = false
+	slip_burst = 0.0
+	line_burst = 0.0
+	rush = 0.0
+	car.push = 0.0
+	if wind_fx != null:
+		wind_fx.reset()
+	if skids != null:
+		skids.clear()
 	callouts.clear()
 	_callout_last.clear()
 	_clear_msg()
@@ -594,6 +631,11 @@ func net_apply_bump(id: String, x: float, z: float) -> void:
 func _on_traffic_hit(e) -> void:
 	if net != null:
 		net.traffic_hit(e)
+
+
+## Raw-speed wind strength: starts curling off the car at ~137 km/h, fully developed at ~216 km/h.
+static func speed_wind(v: float) -> float:
+	return smoothstep(38.0, 60.0, absf(v))
 
 
 ## Used by tests / the capture tool: jump straight into racing (skips countdown).
@@ -953,9 +995,44 @@ func _physics_process(delta: float) -> void:
 		_jump_cool = JUMP_COOL
 		if audio != null:
 			audio.jump()
-	if boosting and not _was_boosting and audio != null:
-		audio.nitro_on()
+	if boosting and not _was_boosting:
+		line_burst = 1.0 # nitro engage: crisp radial speed-line burst (web P.lineBurst = 1)
+		if audio != null:
+			audio.nitro_on()
 	_was_boosting = boosting
+
+	# slipstream: tucked in close behind another vehicle at speed, the air pulls you along (web 30_game.js)
+	var tow := 0.0
+	if live and car.v_f > 20.0:
+		for e in traffic.vehicles:
+			if e.dir < 0 or not e.visible:
+				continue
+			var ds: float = e.s - car.road_s - e.half_len - 2.14
+			if ds > 0.0 and ds < 22.0 and absf(e.d - car.road_d) < e.half_wid + 0.5:
+				tow = 1.0
+		for a in rivals.rivals:
+			if not a.node.visible:
+				continue
+			var ds2: float = a.s - car.road_s - a.half_len - 2.14
+			if ds2 > 0.0 and ds2 < 22.0 and absf(a.d - car.road_d) < a.half_wid + 0.5:
+				tow = 1.0
+	draft = JRUtil.damp(draft, tow, 1.6 if tow > 0.0 else 2.5, delta)
+	draft_cool = maxf(0.0, draft_cool - delta)
+	line_burst = maxf(0.0, line_burst - delta * 2.3)
+	slip_burst = maxf(0.0, slip_burst - delta * 2.8)
+	if tow > 0.0:
+		in_tow = true
+	elif in_tow:
+		# pulling out of the tow: one wind burst + radial speed-line flash
+		in_tow = false
+		if draft > 0.36:
+			slip_burst = 1.0
+			line_burst = maxf(line_burst, 0.72)
+	if draft > 0.75 and draft_cool <= 0.0:
+		draft_cool = 8.0
+		line_burst = maxf(line_burst, 0.5)
+		add_callout("SLIPSTREAM!", "PULL OUT AND PASS", "good", false)
+	car.push = draft * 3.2
 
 	# fuel: drains slowly while driving, very fast while boosting (web: * LONG so a tank lasts the race)
 	if thr > 0.0:
@@ -1006,6 +1083,16 @@ func _process(delta: float) -> void:
 	if audio != null and car != null and race_state != "title":
 		var thr_audio := 1.0 if (race_state == "race" and Input.is_action_pressed("accelerate")) else 0.0
 		audio.update(delta, car, thr_audio, car.in_boost, rivals, race_state)
+
+	# slipstream wind ribbons + screen speed streaks / nitro burst + tyre marks
+	if car != null:
+		rush = JRUtil.damp(rush, clampf((car.v_f - 26.0) / 30.0, 0.0, 0.75) + (0.45 if car.in_boost else 0.0) + draft * 0.15, 4.0, delta)
+		if wind_fx != null and camera != null:
+			var cam_local: Vector3 = car.get_node("Visual").to_local(camera.global_position)
+			wind_fx.update(delta, draft, speed_wind(car.v_f), slip_burst, cam_local, race_state == "race")
+		if skids != null:
+			var skid_on: bool = race_state == "race" and car.grounded and ((car.in_handbrake and absf(car.v_f) > 5.0) or absf(car.v_lat_left) > 3.0 or (car.in_brake > 0.0 and car.v_f > 11.0))
+			skids.lay(skid_on, car.get_global_transform_interpolated(), car.road_y)
 
 	# rear-tyre drift smoke
 	if effects != null and car != null:

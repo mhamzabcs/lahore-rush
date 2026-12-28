@@ -36,6 +36,10 @@ godot --headless --path godot --fixed-fps 120 --script res://tests/physics_probe
 # feel-parity reference from the web build's Rapier controller (Node, no browser)
 node godot/tools/web_physics_reference.mjs
 
+# exports (needs Godot 4.8 export templates installed; see "Exports" below)
+godot --headless --path godot --export-release "macOS" ../builds/macos/LahoreRush.zip
+godot --headless --path godot --export-release "Web" ../builds/web/index.html
+
 # online races: start the repo-root relay, then play via the title's "ONLINE RACE WITH FRIENDS [O]"
 node server.js                      # ws://localhost:8080 (override with LR_SERVER=ws://host:port godot --path godot)
 
@@ -104,8 +108,49 @@ Captures go to `godot/captures/` (git-ignored).
   `ws://localhost:8080` (`LR_SERVER` env overrides). `tests/net_test.gd` covers the game-level
   online race plus a real relay integration (spawns `node server.js`, two clients, typing/join via
   the title UI).
-- **Phase 5 — next**: exports (macOS/Web), remaining web-build extras (slipstream wind ribbons/skids,
-  underpass wall lamps, cross-street arms, score/combo tuning).
+- **Phase 5 — done**: web-build extras + exports.
+  - **Slipstream**: tucked in behind a traffic car / rival at speed (`car.v_f > 20`, within 22 m
+    ahead, same lane) fills the draft and adds `draft * 3.2` push along the nose; `SLIPSTREAM! ·
+    PULL OUT AND PASS` callout (once per 8 s), pull-out wind burst + radial speed-line flash, nitro
+    engage burst. `scripts/wind_fx.gd` ports the web's 24 additive wind ribbons (flank/roof
+    slipstream streamers, wing-tip vortices, raw-speed wake ribbons off the bumper/wheel arches
+    above ~137 km/h) onto the car in local space; `scripts/hud_fx.gd` draws the screen-space radial
+    dash bursts (`lineBurst`) and edge speed streaks (`rush`).
+  - **Tyre marks**: `scripts/skids.gd` — 900-segment ring buffer laid behind the rear wheels while
+    drifting / handbraking / hard braking, cleared on reset.
+  - **Underpass wall lamps**: warm emissive fixtures + additive wall-wash quads along both trench
+    retaining walls every ~11 m plus static warm omni lights in the trench.
+  - **Cross-street arms**: the 85 street-level arms from `MAP.arms` now open through the facade
+    line (building rows split around each arm), with asphalt slabs, raised footpaths, warm light
+    pools, flanking shop-front buildings, a closing block and a barrier at the far end.
+  - **Score/combo tuning**: verified the Godot scoring constants already match the web
+    (`updateRaceLogic`/`checkNearMiss`: hop 150+25×(combo−1), close call/oncoming dodge 80+20×
+    (combo−1) ×1.5, drift bank +fuel, combo cap 20 / 6 s decay, checkpoint +100, OOPS +50).
+  - **Exports**: `export_presets.cfg` with **macOS** (universal .app zip, ad-hoc/unsigned) and
+    **Web** (nothreads WASM) presets; builds go to `builds/macos/LahoreRush.zip` and
+    `builds/web/index.html` (git-ignored). `JRUtil.glyph()` falls back to ASCII for symbol glyphs
+    missing from the Web export's system fonts. Verified the macOS app boots headless and the Web
+    build boots the title screen in Chromium.
+- **Phase 6 — next**: keep polishing (e.g. volumetric lamp shafts / wet-road planar reflections
+  parity, more traffic/rival chatter, online reconnect).
+
+## Exports
+
+Install the Godot 4.8 export templates once (they are not bundled with the editor):
+download `Godot_v4.8-stable_export_templates.tpz` from the Godot 4.8 release and copy
+`macos.zip`, `web_release.zip`, `web_debug.zip`, `web_nothreads_release.zip`,
+`web_nothreads_debug.zip` and `version.txt` into
+`~/Library/Application Support/Godot/export_templates/4.8.stable/`. Then:
+
+```sh
+godot --headless --path godot --export-release "macOS" ../builds/macos/LahoreRush.zip   # ~60 MB universal app
+godot --headless --path godot --export-release "Web" ../builds/web/index.html           # ~35 MB WASM build
+```
+
+The macOS zip unpacks to `Lahore Rush.app` (unsigned: right-click → Open the first time).
+The Web build is static files: serve `builds/web/` from any web server (or the repo-root
+`node server.js`, copying `builds/web/*` over `index.html` if you want the relay's static
+server to host it). Online play needs `ws://localhost:8080` (or `LR_SERVER=wss://…` at build time).
 
 ## Feel parity (Phase 1)
 

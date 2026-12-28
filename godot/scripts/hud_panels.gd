@@ -76,10 +76,11 @@ func _process(delta: float) -> void:
 # ============================================================ text helpers
 
 func _tw(font: Font, text: String, size: int) -> float:
-	return font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	return font.get_string_size(JRUtil.glyph(font, text), HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 
 
 func _text(font: Font, x: float, baseline: float, text: String, size: int, color: Color, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0, shadow := true) -> void:
+	text = JRUtil.glyph(font, text)
 	if shadow:
 		var off := maxf(1.0, 0.15 * _vmin)
 		draw_string(font, Vector2(x, baseline + off), text, align, width, size, PANEL_TEXT_SHADOW)
@@ -88,6 +89,7 @@ func _text(font: Font, x: float, baseline: float, text: String, size: int, color
 
 ## letter-spaced text (CSS letter-spacing); returns total width. align: 0 left, 1 center, 2 right
 func _spaced(font: Font, x: float, baseline: float, text: String, size: int, color: Color, spacing_em: float, align := 0, shadow := true) -> float:
+	text = JRUtil.glyph(font, text)
 	var sp := spacing_em * float(size)
 	var total := 0.0
 	for i in text.length():
@@ -116,6 +118,7 @@ func _baseline_center(cy: float, size: int) -> float:
 
 
 func _italic(pos: Vector2, text: String, size: int, color: Color, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0, glow := false) -> void:
+	text = JRUtil.glyph(_font_i, text)
 	# italic bold text drawn with a synthetic slant around the baseline (CSS font-style: italic on DIN Condensed)
 	draw_set_transform_matrix(Transform2D(Vector2(1, 0), Vector2(0.20, 1), Vector2(-0.20 * pos.y, 0.0)))
 	if glow:
@@ -242,7 +245,8 @@ func _draw_cp_box() -> void:
 			var deg := clampf(bend * 180.0 / PI * 1.5, -80.0, 80.0)
 			var deg_r := roundf(deg / 4.0) * 4.0
 			draw_set_transform(Vector2(ax, cy), deg_to_rad(deg_r), Vector2.ONE)
-			draw_string(_font, Vector2(-_tw(_font, "↑", arrow_size) * 0.5, (_font.get_ascent(arrow_size) - _font.get_descent(arrow_size)) * 0.5), "↑", HORIZONTAL_ALIGNMENT_LEFT, -1, arrow_size, CYAN)
+			var arr_txt := JRUtil.glyph(_font, "↑")
+			draw_string(_font, Vector2(-_tw(_font, arr_txt, arrow_size) * 0.5, (_font.get_ascent(arrow_size) - _font.get_descent(arrow_size)) * 0.5), arr_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, arrow_size, CYAN)
 			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	# distance + label
 	var tx := x0 + arrow_w + 1.0 * _vmin
@@ -393,6 +397,7 @@ func _draw_callouts() -> void:
 
 func _draw_italic_raw(pos: Vector2, text: String, size: float, color: Color) -> void:
 	var isz := int(round(size))
+	text = JRUtil.glyph(_font_i, text)
 	draw_set_transform_matrix(Transform2D(Vector2(1, 0), Vector2(0.20, 1), Vector2(-0.20 * pos.y, 0.0)))
 	draw_string(_font_i, Vector2(pos.x, pos.y + isz * 0.02), text, HORIZONTAL_ALIGNMENT_LEFT, -1, isz, color)
 	draw_set_transform_matrix(Transform2D.IDENTITY)
@@ -523,9 +528,9 @@ func _draw_hint() -> void:
 			var ky := cy - kh * 0.5
 			draw_style_box(kb, Rect2(x, ky, kw, kh))
 			var base := cy + (_font_kbd.get_ascent(kbd_fs) - _font_kbd.get_descent(kbd_fs)) * 0.5
-			draw_string(_font_kbd, Vector2(x + float(p.px), base), p.text, HORIZONTAL_ALIGNMENT_LEFT, -1, kbd_fs, Color(1, 1, 1, alpha))
+			draw_string(_font_kbd, Vector2(x + float(p.px), base), JRUtil.glyph(_font_kbd, p.text), HORIZONTAL_ALIGNMENT_LEFT, -1, kbd_fs, Color(1, 1, 1, alpha))
 			x += kw
 		else:
 			var base2 := cy + (_font.get_ascent(fs) - _font.get_descent(fs)) * 0.5
-			draw_string(_font, Vector2(x, base2), p.text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.914, 0.929, 0.949, alpha))
+			draw_string(_font, Vector2(x, base2), JRUtil.glyph(_font, p.text), HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.914, 0.929, 0.949, alpha))
 			x += float(p.w)

@@ -29,6 +29,7 @@ var _sign_lights: Array[OmniLight3D] = []
 var _lamps: Array = [] # [{s, z, heads: [[posL, posR]]}]
 var _sign_spots: Array = [] # sorted by s: [{s, pos, color}]
 var _lamp_center := -99999
+var _arm_spots: Array = [] # side-street arms that open at street level
 
 # materials shared across builders
 var _asphalt_mat: StandardMaterial3D
@@ -45,16 +46,46 @@ func _ready() -> void:
 	if route == null:
 		route = Route.load_map("rahbar")
 	_make_materials()
+	_arm_spots = _collect_arms()
 	_build_road()
 	_build_collider()
 	_build_markings()
 	_build_edges_and_walls()
 	_build_buildings_and_signs()
+	_build_arms()
+	_build_underpass_lamps()
 	_build_lamps()
 	_build_glow_pools()
 	_build_gantry_frames()
 	_build_sign_lights()
-	print("city built: %s  L=%.0f m  lamps=%d  signs=%d" % [route.name, route.L, _lamps.size(), _sign_spots.size()])
+	print("city built: %s  L=%.0f m  lamps=%d  signs=%d  arms=%d" % [route.name, route.L, _lamps.size(), _sign_spots.size(), _arm_spots.size()])
+
+
+## Side-street arms (web MAP.arms): positions where a side street leaves the road at street level.
+func _collect_arms() -> Array:
+	var rh := route.road_half
+	var rt := route.right
+	var out: Array = []
+	for arm in route.arms:
+		if not (arm is Array) or (arm as Array).size() < 4:
+			continue
+		var s_arm := float(arm[0])
+		var side := int(arm[1])
+		var rel := float(arm[2])
+		var w := float(arm[3])
+		if s_arm < 8.0 or s_arm > route.L - 8.0:
+			continue
+		if absf(route.height_at(s_arm)) > 0.06:
+			continue # inside an underpass trench / on a bridge or flyover ramp
+		var d_kerb: float = rh if side > 0 else -rt
+		var fr := route.frame_at(s_arm, d_kerb)
+		out.append({
+			"s": s_arm, "side": side, "rel": rel, "w": w, "a": fr.a + deg_to_rad(rel),
+			"x": fr.x, "z": fr.z, "y": fr.y,
+			"len_in": route.sidewalk + BUILDING_OFF + 0.4, "len": 118.0 if w > 20.0 else 82.0,
+			"name": String(arm[4]) if (arm as Array).size() > 4 else "",
+		})
+	return out
 
 
 # ============================================================ materials / textures
@@ -397,59 +428,111 @@ func _build_buildings_and_signs() -> void:
 	var sign_xf: Array[Transform3D] = []
 	var sign_cols: Array[Color] = []
 
+	# side streets open through the facade line: leave a gap on the side each arm leaves to
+	var gaps: Array = [[], []]
+	for arm in _arm_spots:
+		var span: float = maxf(2.2, float(arm.w) * maxf(0.3, absf(sin(deg_to_rad(float(arm.rel))))))
+		var gsd := 0 if int(arm.side) > 0 else 1
+		gaps[gsd].append([float(arm.s) - span * 0.5 - 3.0, float(arm.s) + span * 0.5 + 3.0])
 	for side in 2:
 		var dirx := 1.0 if side == 0 else -1.0 # +d away from the road
 		var d_face: float = bd_left if side == 0 else bd_right
-		var s := 0.0
-		while s < route.L - 4.0:
-			var w := _rng.randf_range(10.0, 22.0)
-			if s + w > route.L:
-				w = route.L - s
+		# split [0, L-4] into the intervals left free by the arms, then fill each with random-width buildings
+		var gs: Array = gaps[side]
+		gs.sort_custom(func(a, b): return float(a[0]) < float(b[0]))
+		var allowed: Array = []
+		var cur := 0.0
+		for g in gs:
+			if float(g[0]) > cur:
+				allowed.append([cur, minf(float(g[0]), route.L - 4.0)])
+			cur = maxf(cur, float(g[1]))
+		if cur < route.L - 4.0:
+			allowed.append([cur, route.L - 4.0])
+		for span_ok in allowed:
+			var s := float(span_ok[0])
+			var s_end := float(span_ok[1])
+			while s < s_end - 4.0:
+				var w := minf(_rng.randf_range(10.0, 22.0), s_end - s)
 				if w < 4.0:
 					break
-			var h := _rng.randf_range(7.0, 23.0)
-			if _rng.randf() < 0.12:
-				h = _rng.randf_range(26.0, 42.0)
-			var depth := _rng.randf_range(9.0, 17.0)
-			var s_mid := s + w * 0.5
-			var d_mid := d_face + dirx * depth * 0.5
-			var fr := route.frame_at(s_mid, d_mid)
-			var a: float = fr.a
-			var basis := Basis(Vector3.UP, a) * Basis.from_scale(Vector3(depth, h, w))
-			xforms.append(Transform3D(basis, Vector3(fr.x, 0.2 + h * 0.5, fr.z)))
-			var b := _rng.randf_range(0.45, 1.05)
-			var tp := _rng.randf()
-			bcols.append(Color(b * (0.86 if tp > 0.5 else 1.0), b * (0.96 if tp < 0.3 else 1.0), b * (1.12 if tp > 0.4 else 1.0), 1.0))
+				var h := _rng.randf_range(7.0, 23.0)
+				if _rng.randf() < 0.12:
+					h = _rng.randf_range(26.0, 42.0)
+				var depth := _rng.randf_range(9.0, 17.0)
+				var s_mid := s + w * 0.5
+				var d_mid := d_face + dirx * depth * 0.5
+				var fr := route.frame_at(s_mid, d_mid)
+				var a: float = fr.a
+				var basis := Basis(Vector3.UP, a) * Basis.from_scale(Vector3(depth, h, w))
+				xforms.append(Transform3D(basis, Vector3(fr.x, 0.2 + h * 0.5, fr.z)))
+				var b := _rng.randf_range(0.45, 1.05)
+				var tp := _rng.randf()
+				bcols.append(Color(b * (0.86 if tp > 0.5 else 1.0), b * (0.96 if tp < 0.3 else 1.0), b * (1.12 if tp > 0.4 else 1.0), 1.0))
 
-			# neon signs on the facade facing the road
-			var n_signs := 1 if _rng.randf() < 0.65 else 2
-			for k in n_signs:
-				var col: Color = NEON_COLORS[_rng.randi() % NEON_COLORS.size()]
-				var vertical := _rng.randf() < 0.3 and h > 10.0
-				var sw: float
-				var sh: float
-				var sy: float
-				var ss: float
-				if vertical:
-					sw = _rng.randf_range(0.6, 0.9)
-					sh = _rng.randf_range(2.6, 4.2)
-					sy = _rng.randf_range(6.0, maxf(6.5, h - 2.0))
-					ss = s + _rng.randf_range(1.2, maxf(1.5, w - 1.2))
-				else:
-					sw = _rng.randf_range(2.4, minf(6.5, w * 0.55))
-					sh = _rng.randf_range(0.7, 1.35)
-					sy = _rng.randf_range(3.55, 5.1)
-					ss = s_mid + _rng.randf_range(-0.22, 0.22) * maxf(0.0, w - sw)
-				var sfr := route.frame_at(ss, d_face - dirx * 0.09)
-				var origin := Vector3(sfr.x, 0.2 + sy, sfr.z)
-				var A: float = sfr.a
-				var T := Vector3(sin(A), 0.0, cos(A))
-				var x_axis := T if side == 0 else -T
-				var z_axis := x_axis.cross(Vector3.UP)
-				sign_xf.append(Transform3D(Basis(x_axis * sw, Vector3.UP * sh, z_axis), origin))
-				sign_cols.append(col)
-				_sign_spots.append({"s": ss, "pos": Vector3(sfr.x, clampf(0.2 + sy, 3.4, 5.6), sfr.z) + z_axis * 0.8, "color": col})
-			s += w
+				# neon signs on the facade facing the road
+				var n_signs := 1 if _rng.randf() < 0.65 else 2
+				for k in n_signs:
+					var col: Color = NEON_COLORS[_rng.randi() % NEON_COLORS.size()]
+					var vertical := _rng.randf() < 0.3 and h > 10.0
+					var sw: float
+					var sh: float
+					var sy: float
+					var ss: float
+					if vertical:
+						sw = _rng.randf_range(0.6, 0.9)
+						sh = _rng.randf_range(2.6, 4.2)
+						sy = _rng.randf_range(6.0, maxf(6.5, h - 2.0))
+						ss = s + _rng.randf_range(1.2, maxf(1.5, w - 1.2))
+					else:
+						sw = _rng.randf_range(2.4, minf(6.5, w * 0.55))
+						sh = _rng.randf_range(0.7, 1.35)
+						sy = _rng.randf_range(3.55, 5.1)
+						ss = s_mid + _rng.randf_range(-0.22, 0.22) * maxf(0.0, w - sw)
+					var sfr := route.frame_at(ss, d_face - dirx * 0.09)
+					var origin := Vector3(sfr.x, 0.2 + sy, sfr.z)
+					var A: float = sfr.a
+					var T := Vector3(sin(A), 0.0, cos(A))
+					var x_axis := T if side == 0 else -T
+					var z_axis := x_axis.cross(Vector3.UP)
+					sign_xf.append(Transform3D(Basis(x_axis * sw, Vector3.UP * sh, z_axis), origin))
+					sign_cols.append(col)
+					_sign_spots.append({"s": ss, "pos": Vector3(sfr.x, clampf(0.2 + sy, 3.4, 5.6), sfr.z) + z_axis * 0.8, "color": col})
+				s += w
+
+	# side-street arm buildings: shop-front rows flanking the arm + a closing block at the end
+	for arm in _arm_spots:
+		var aa: float = arm.a
+		var atx := sin(aa)
+		var atz := cos(aa)
+		var anx := cos(aa)
+		var anz := -sin(aa)
+		var aw: float = arm.w
+		var ali: float = arm.len_in
+		var alt: float = arm.len
+		var abase: float = arm.y + 0.27
+		var ab := Basis(Vector3.UP, aa)
+		var bt: float = ali + 9.0
+		while bt < alt - 10.0:
+			var blen := minf(_rng.randf_range(9.0, 15.0), alt - 10.0 - bt)
+			if blen < 4.0:
+				break
+			var bh := _rng.randf_range(6.5, 15.0)
+			if _rng.randf() < 0.18:
+				bh = _rng.randf_range(16.0, 24.0)
+			var bdep := _rng.randf_range(7.0, 10.0)
+			for sd in [-1.0, 1.0]:
+				var lat: float = sd * (aw * 0.5 + 2.2 + bdep * 0.5)
+				var mt := bt + blen * 0.5
+				xforms.append(Transform3D(ab * Basis.from_scale(Vector3(bdep, bh, blen)), Vector3(arm.x + atx * mt + anx * lat, abase + bh * 0.5, arm.z + atz * mt + anz * lat)))
+				var br := _rng.randf_range(0.5, 1.0)
+				bcols.append(Color(br * 0.92, br * 0.98, br * 1.06, 1.0))
+			bt += blen + _rng.randf_range(1.0, 2.5)
+		# closing building across the far end of the side street
+		var ch := _rng.randf_range(11.0, 22.0)
+		var cdep := _rng.randf_range(8.0, 12.0)
+		var endt: float = alt + cdep * 0.5 - 1.0
+		xforms.append(Transform3D(ab * Basis.from_scale(Vector3(aw + 14.0, ch, cdep)), Vector3(arm.x + atx * endt, abase + ch * 0.5, arm.z + atz * endt)))
+		bcols.append(Color(0.85, 0.9, 1.0, 1.0))
 
 	var bmesh := BoxMesh.new()
 	bmesh.size = Vector3(1.0, 1.0, 1.0)
@@ -473,6 +556,165 @@ func _build_buildings_and_signs() -> void:
 		signs.multimesh.set_instance_color(i, sign_cols[i])
 
 	_sign_spots.sort_custom(func(a, b): return a.s < b.s)
+
+
+# ============================================================ side streets & underpass wall lamps
+
+## Side-street arms: asphalt slabs cut through the pavement line (a touch above the kerb so the
+## junction reads), raised footpaths, a striped barrier and lane dashes — the flanking shops and the
+## closing building are appended to the Buildings MultiMesh in _build_buildings_and_signs.
+func _build_arms() -> void:
+	if _arm_spots.is_empty():
+		return
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var count := 0
+	for arm in _arm_spots:
+		var a: float = arm.a
+		var tx := sin(a)
+		var tz := cos(a)
+		var nx := cos(a)
+		var nz := -sin(a)
+		var w: float = arm.w
+		var li: float = arm.len_in
+		var lt: float = arm.len
+		var base: float = arm.y + 0.262
+		var hw := w * 0.5
+		var p0 := Vector3(arm.x, arm.y, arm.z)
+		var end_c := p0 + Vector3(tx, 0.0, tz) * lt
+		# footpaths both sides (beyond the building line)
+		var fw := 2.2
+		var yf := base + 0.09
+		var fs0 := p0 + Vector3(tx, 0.0, tz) * li
+		var fs1 := end_c
+		for sgn in [1.0, -1.0]:
+			var inner0: Vector3 = fs0 + Vector3(nx, 0.0, nz) * (sgn * hw)
+			var inner1: Vector3 = fs1 + Vector3(nx, 0.0, nz) * (sgn * hw)
+			var outer0: Vector3 = fs0 + Vector3(nx, 0.0, nz) * (sgn * (hw + fw))
+			var outer1: Vector3 = fs1 + Vector3(nx, 0.0, nz) * (sgn * (hw + fw))
+			for v in ([inner0, inner1, outer1, inner0, outer1, outer0] if sgn > 0.0 else [inner0, outer1, inner1, inner0, outer0, outer1]):
+				st.set_normal(Vector3.UP)
+				st.add_vertex(Vector3(v.x, yf, v.z))
+		count += 1
+	if count > 0:
+		var mi := MeshInstance3D.new()
+		mi.name = "SideStreetArms"
+		mi.mesh = st.commit()
+		mi.material_override = _concrete_mat
+		add_child(mi)
+	# asphalt slip laid separately so it keeps the asphalt material (and wet look)
+	var sa := SurfaceTool.new()
+	sa.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for arm in _arm_spots:
+		var a2: float = arm.a
+		var tx2 := sin(a2)
+		var tz2 := cos(a2)
+		var nx2 := cos(a2)
+		var nz2 := -sin(a2)
+		var hw2: float = arm.w * 0.5
+		var li2: float = arm.len_in - 0.15
+		var lt2: float = arm.len
+		var y2: float = arm.y + 0.285
+		var b0 := Vector3(arm.x, 0.0, arm.z) + Vector3(tx2, 0.0, tz2) * li2
+		var b1 := Vector3(arm.x, 0.0, arm.z) + Vector3(tx2, 0.0, tz2) * lt2
+		for v in [b0 + Vector3(nx2, 0.0, nz2) * hw2, b1 + Vector3(nx2, 0.0, nz2) * hw2, b1 - Vector3(nx2, 0.0, nz2) * hw2,
+				b0 + Vector3(nx2, 0.0, nz2) * hw2, b1 - Vector3(nx2, 0.0, nz2) * hw2, b0 - Vector3(nx2, 0.0, nz2) * hw2]:
+			sa.set_normal(Vector3.UP)
+			sa.add_vertex(Vector3(v.x, y2, v.z))
+	if _arm_spots.size() > 0:
+		var am := MeshInstance3D.new()
+		am.name = "SideStreetAsphalt"
+		am.mesh = sa.commit()
+		am.material_override = _asphalt_mat
+		add_child(am)
+	# barricades closing the side streets + a few lane dashes
+	var bar_mesh := BoxMesh.new()
+	bar_mesh.size = Vector3(1.0, 1.0, 1.0)
+	bar_mesh.material = _kerb_mat
+	var bar_mmi := _multimesh(bar_mesh, _arm_spots.size())
+	bar_mmi.name = "SideStreetBarricades"
+	for i in _arm_spots.size():
+		var arm2: Dictionary = _arm_spots[i]
+		var aa: float = arm2.a
+		var w2: float = arm2.w
+		var lt3: float = arm2.len - 9.0
+		var cx: float = arm2.x + sin(aa) * lt3
+		var cz: float = arm2.z + cos(aa) * lt3
+		var basis := Basis(Vector3.UP, aa) * Basis.from_scale(Vector3(0.42, 1.0, w2 * 0.94))
+		bar_mmi.multimesh.set_instance_transform(i, Transform3D(basis, Vector3(cx, arm2.y + 0.29 + 0.5, cz)))
+
+
+## Warm wall lamps along the underpass retaining walls (web underpass glow): emissive fixtures on the
+## inner faces every ~11 m, additive wall-wash quads behind them, plus static warm omni lights.
+func _build_underpass_lamps() -> void:
+	var rh := route.road_half
+	var rt := route.right
+	var spots: Array = [] # {pos, y, a, side, nx, nz}
+	var lights: Array = []
+	var s := 8.0
+	var next_light := 20.0
+	while s < route.L - 8.0:
+		var h := route.height_at(s)
+		if h < -0.45:
+			for wall in [[rh, 1.0], [-rt, -1.0]]:
+				var d_in: float = wall[0]
+				var side: float = wall[1]
+				var fr := route.frame_at(s, d_in - side * 0.08)
+				spots.append({"x": fr.x, "z": fr.z, "y": h + 3.4, "a": fr.a, "side": side, "nx": fr.nx, "nz": fr.nz, "d": d_in})
+			if s >= next_light:
+				next_light = s + 44.0
+				var fc := route.frame_at(s + 5.5, (rh - rt) * 0.5)
+				lights.append({"x": fc.x, "y": h + 3.2, "z": fc.z})
+			s += 11.0
+		else:
+			s += 3.0
+	if spots.is_empty():
+		return
+	# emissive fixtures
+	var lamp_mat := StandardMaterial3D.new()
+	lamp_mat.albedo_color = Color(0.06, 0.05, 0.04)
+	lamp_mat.emission_enabled = true
+	lamp_mat.emission = Color(1.0, 0.82, 0.6)
+	lamp_mat.emission_energy_multiplier = 6.5
+	var box := BoxMesh.new()
+	box.size = Vector3(0.16, 0.34, 1.15)
+	box.material = lamp_mat
+	var f_mmi := _multimesh(box, spots.size())
+	f_mmi.name = "UnderpassLamps"
+	for i in spots.size():
+		var sp: Dictionary = spots[i]
+		f_mmi.multimesh.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(sp.a)), Vector3(float(sp.x) - float(sp.nx) * float(sp.side) * 0.08, float(sp.y), float(sp.z) - float(sp.nz) * float(sp.side) * 0.08)))
+	# additive warm wall wash quads (facing the road)
+	var wash := StandardMaterial3D.new()
+	wash.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	wash.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	wash.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	wash.albedo_texture = JRUtil.make_radial_tex(64, 2.2)
+	wash.albedo_color = Color(0.5, 0.36, 0.22)
+	wash.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var quad := QuadMesh.new()
+	quad.size = Vector2(1.0, 1.0)
+	quad.material = wash
+	var w_mmi := _multimesh(quad, spots.size(), true)
+	w_mmi.name = "UnderpassGlow"
+	for i in spots.size():
+		var sp2: Dictionary = spots[i]
+		var T := Vector3(sin(float(sp2.a)), 0.0, cos(float(sp2.a)))
+		var side2: float = sp2.side
+		var z_axis := Vector3(-float(sp2.nx) * side2, 0.0, -float(sp2.nz) * side2)
+		var basis := Basis(T * side2 * 3.6, Vector3.UP * 2.5, z_axis)
+		w_mmi.multimesh.set_instance_transform(i, Transform3D(basis, Vector3(float(sp2.x), float(sp2.y), float(sp2.z))))
+		w_mmi.multimesh.set_instance_color(i, Color(1.0, 0.82, 0.6, 0.5))
+	# static warm lights inside the trench
+	for lp in lights:
+		var l := OmniLight3D.new()
+		l.light_color = Color(1.0, 0.8, 0.58)
+		l.light_energy = 2.6
+		l.omni_range = 16.0
+		l.omni_attenuation = 1.25
+		l.shadow_enabled = false
+		l.position = Vector3(float(lp.x), float(lp.y), float(lp.z))
+		add_child(l)
 
 
 # ============================================================ lamps, lights, pools, gantries
@@ -600,6 +842,16 @@ func _build_glow_pools() -> void:
 				var p2 := route.frame_at(s - 9.0, -route.right + 0.4)
 				spills.append([Vector3(p2.x, y, p2.z), Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(_rng.randf_range(4.6, 6.6), 1.0, _rng.randf_range(4.6, 6.8))), Color(c2.r, c2.g, c2.b, 0.2)])
 		s += 22.0
+	# warm pools down the side-street arms so the openings read at night
+	for arm in _arm_spots:
+		var aa: float = arm.a
+		var atx := sin(aa)
+		var atz := cos(aa)
+		var aw: float = arm.w
+		var at := float(arm.len_in) + 15.0
+		while at < float(arm.len) - 12.0:
+			spills.append([Vector3(float(arm.x) + atx * at, float(arm.y) + 0.34, float(arm.z) + atz * at), Basis(Vector3.UP, aa) * Basis.from_scale(Vector3(maxf(4.0, aw * 0.72), 1.0, 8.5)), Color(1.0, 0.7, 0.4, 0.30)])
+			at += 19.0
 	var spill_mmi := _multimesh(quad, spills.size(), true)
 	spill_mmi.name = "NeonSpills"
 	for i in spills.size():

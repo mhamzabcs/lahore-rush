@@ -305,7 +305,7 @@ func _gui_input(event: InputEvent) -> void:
 # ============================================================ text helpers
 
 func _tw(font: Font, text: String, size: int) -> float:
-	return font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	return font.get_string_size(JRUtil.glyph(font, text), HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 
 
 func _spaced_w(font: Font, text: String, size: int, sp_em: float) -> float:
@@ -324,6 +324,7 @@ func _fit_size(font: Font, text: String, size: int, max_w: float, sp_em: float) 
 
 ## letter-spaced text; align 0 left, 1 center, 2 right; returns width
 func _spaced(font: Font, x: float, baseline: float, text: String, size: int, color: Color, sp_em: float, align := 0) -> float:
+	text = JRUtil.glyph(font, text)
 	var sp := sp_em * float(size)
 	var total := _spaced_w(font, text, size, sp_em)
 	var start := x
@@ -343,6 +344,7 @@ func _skew(baseline: float) -> Transform2D:
 
 
 func _italic(x: float, baseline: float, text: String, size: int, color: Color, align := 0) -> float:
+	text = JRUtil.glyph(_font_i, text)
 	var w := _tw(_font_i, text, size) * 1.1
 	var start := x
 	if align == 1:
@@ -356,6 +358,7 @@ func _italic(x: float, baseline: float, text: String, size: int, color: Color, a
 
 
 func _italic_glow(x: float, baseline: float, text: String, size: int, color: Color, align := 0) -> float:
+	text = JRUtil.glyph(_font_i, text)
 	var w := _tw(_font_i, text, size) * 1.1
 	var start := x - (w * 0.5 if align == 1 else w if align == 2 else 0.0)
 	draw_set_transform_matrix(_skew(float(baseline)))
@@ -367,6 +370,7 @@ func _italic_glow(x: float, baseline: float, text: String, size: int, color: Col
 
 
 func _wrap(font: Font, text: String, size: int, max_w: float) -> Array:
+	text = JRUtil.glyph(font, text)
 	var lines: Array = []
 	var cur := ""
 	for word in text.split(" "):
@@ -385,8 +389,9 @@ func _wrap_center(font: Font, cx: float, y: float, text: String, size: int, colo
 	var lines := _wrap(font, text, size, max_w)
 	var lh := float(size) * 1.3
 	for i in lines.size():
-		var w := _tw(font, lines[i], size)
-		draw_string(font, Vector2(cx - w * 0.5, y + float(i) * lh + float(size) * 0.85), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
+		var ln: String = JRUtil.glyph(font, lines[i])
+		var w := _tw(font, ln, size)
+		draw_string(font, Vector2(cx - w * 0.5, y + float(i) * lh + float(size) * 0.85), ln, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
 	return float(lines.size()) * lh
 
 
@@ -408,6 +413,7 @@ func _card(rect: Rect2, corner: float, bg := Color(14.0 / 255.0, 16.0 / 255.0, 2
 
 
 func _kbd(x: float, cy: float, text: String, size: int, gold := false) -> float:
+	text = JRUtil.glyph(_font_kbd, text)
 	var kw := _tw(_font_kbd, text, size) * 1.04 + 1.0 * float(size)
 	var pad_top := 0.28 * float(size)
 	var pad_bot := 0.24 * float(size)
@@ -750,6 +756,7 @@ func _draw_online_input(rect: Rect2, text: String, placeholder: String, fs: int,
 
 ## Wrap text with **gold** spans into centered lines of {ch, gold} (web net-status / lobby hint markup).
 func _rich_lines(text: String, font: Font, size: int, max_w: float) -> Array:
+	text = JRUtil.glyph(font, text)
 	var lines: Array = []
 	var cur: Array = []
 	var cur_w := 0.0
@@ -1009,7 +1016,7 @@ func _draw_online_panel(x: float, y: float, panel_w: float) -> void:
 				var rcy := py + pill_h * 0.5
 				draw_circle(Vector2(px + 1.1 * _vmin + dot * 0.5, rcy), dot * 0.5, net.net_color(i))
 				var tbase := rcy + (_font.get_ascent(fs_p) - _font.get_descent(fs_p)) * 0.5
-				draw_string(_font, Vector2(px + 1.1 * _vmin + dot + 0.5 * _vmin, tbase), String(it["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, fs_p, Color(1, 1, 1))
+				draw_string(_font, Vector2(px + 1.1 * _vmin + dot + 0.5 * _vmin, tbase), JRUtil.glyph(_font, String(it["label"])), HORIZONTAL_ALIGNMENT_LEFT, -1, fs_p, Color(1, 1, 1))
 				px += pw + gap_p
 			py += pill_h + gap_p
 		# hint
@@ -1231,7 +1238,7 @@ func _draw_result() -> void:
 		var vw := _tw(_font, tt[1], val_s) * 1.04
 		var base_s := base_b - float(val_s) - 0.35 * vmin
 		_spaced(_font, tx, base_s, tt[0], small_s, GRAY, 0.24, 0)
-		draw_string(_font, Vector2(tx, base_s + 0.4 * vmin + float(val_s) * 0.95), tt[1], HORIZONTAL_ALIGNMENT_LEFT, -1, val_s, Color(1, 1, 1))
+		draw_string(_font, Vector2(tx, base_s + 0.4 * vmin + float(val_s) * 0.95), JRUtil.glyph(_font, tt[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, val_s, Color(1, 1, 1))
 		tx += maxf(lw, vw) + col_gap
 	y += top_h + 2.0 * vmin
 	for line in stat_lines:
@@ -1266,7 +1273,7 @@ func _draw_result() -> void:
 		_spaced(_font, nm_x, base, r.name, row_s, Color(1, 1, 1), 0.06, 0)
 		var tm_txt: String = main.fmt_time(float(r.time)) if float(r.time) >= 0.0 else "ON TRACK…"
 		var tm_w := _tw(_font, tm_txt, row_s)
-		draw_string(_font, Vector2(t_x0 + table_w - 0.9 * vmin - tm_w, base), tm_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, row_s, Color("cfd6de"))
+		draw_string(_font, Vector2(t_x0 + table_w - 0.9 * vmin - tm_w, base), JRUtil.glyph(_font, tm_txt), HORIZONTAL_ALIGNMENT_LEFT, -1, row_s, Color("cfd6de"))
 		draw_line(Vector2(t_x0 + 0.9 * vmin, ry + trow_h), Vector2(t_x0 + table_w - 0.9 * vmin, ry + trow_h), Color(1, 1, 1, 0.07), 1.0)
 	y += table_h + 2.4 * vmin
 	if online:

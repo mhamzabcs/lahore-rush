@@ -2,6 +2,45 @@ class_name JRUtil
 ## Small shared math helpers (web build's damp/dampAngle).
 
 
+## Fallback for fonts without symbol glyphs (e.g. the Web export's system fonts): replaces missing
+## arrows / stars / dashes with ASCII stand-ins; leaves everything untouched when the glyph exists.
+static var _glyph_cache: Dictionary = {}
+
+static func glyph(font: Font, text: String) -> String:
+	if font == null or text == "":
+		return text
+	var out := ""
+	var changed := false
+	for i in text.length():
+		var ch := text[i]
+		var code := ch.unicode_at(0)
+		if code < 128 or code == 0x00B7 and font.has_char(code) and false:
+			out += ch
+			continue
+		var key := int(font.get_instance_id()) * 131071 + code
+		if _glyph_cache.has(key):
+			var rep: String = _glyph_cache[key]
+			if rep != "":
+				changed = true
+				out += rep
+			else:
+				out += ch
+			continue
+		if font.has_char(code):
+			_glyph_cache[key] = ""
+			out += ch
+		else:
+			changed = true
+			var repl: String = {
+				0x2192: "›", 0x2190: "<", 0x2191: "^", 0x2193: "v", 0x25B2: "^", 0x25BC: "v",
+				0x2605: "*", 0x25C6: "*", 0x21B0: "<", 0x21B7: ">", 0x21BB: "R", 0x2014: "-",
+				0x2013: "-", 0x2026: "...", 0x00B7: ".", 0x25C9: "o",
+			}.get(code, ch)
+			_glyph_cache[key] = repl
+			out += repl
+	return out if changed else text
+
+
 static func damp(from: float, to: float, rate: float, delta: float) -> float:
 	return lerpf(from, to, 1.0 - exp(-rate * delta))
 
@@ -46,6 +85,21 @@ static func make_beam_tex() -> ImageTexture:
 			var a := clampf(axial * (body * 0.82 + core), 0.0, 1.0)
 			var streak := 0.9 + 0.1 * sin(u * 23.0 + 1.3) * sin(u * 7.0 + d * 9.0) # wet streaks
 			img.set_pixel(x, y, Color(1, 1, 1, clampf(a * streak, 0.0, 1.0)))
+	return ImageTexture.create_from_image(img)
+
+
+static func make_wind_tex() -> ImageTexture:
+	# Slipstream wind streamer: bright core fading to zero at the ribbon edges (web makeWindTex)
+	var w := 64
+	var h := 256
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	for x in w:
+		var u := (float(x) + 0.5) / float(w) * 2.0 - 1.0
+		var core := pow(maxf(0.0, 1.0 - u * u), 1.85)
+		for y in h:
+			var v := float(y) / float(h - 1)
+			var wisp := 0.84 + 0.16 * sin(u * 8.0 + v * 9.0) * sin(v * 15.0 + 1.7)
+			img.set_pixel(x, y, Color(1, 1, 1, clampf(core * wisp, 0.0, 1.0)))
 	return ImageTexture.create_from_image(img)
 
 
