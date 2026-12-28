@@ -471,7 +471,7 @@ func _draw_hint() -> void:
 		["S", ""], ["", "/"], ["↓", ""], ["", " brake  ·  "],
 		["A", ""], ["D", ""], ["", "/"], ["←", ""], ["→", ""], ["", " steer  ·  "],
 		["SPACE", ""], ["", " jump  ·  "], ["C", ""], ["", " handbrake  ·  "],
-		["SHIFT", ""], ["", " nitro  ·  "], ["P", ""], ["", " pause  ·  "],
+		["SHIFT", ""], ["", " nitro  ·  "], ["ESC", ""], ["", " pause  ·  "],
 		["R", ""], ["", " restart  ·  "], ["M", ""], ["", " mute"],
 	]
 	var space_w := _tw(_font, " ", fs)

@@ -62,6 +62,8 @@ func _run() -> void:
 	_check(main.cp == 0 and main.race_time > 0.0, "timer running, no checkpoints yet (t=%.2f)" % main.race_time)
 
 	# teleport just past each checkpoint in turn; race logic advances cp, awards +100 and emits callouts
+	main.callouts.clear()
+	main.place_next = main.route.places.size() # skip place callouts so the CP strip can't be pushed out of the 3-strip stack
 	var cps: Array = main.route.checkpoints
 	for i in cps.size():
 		car.reset_on_route(float(cps[i]) + 2.0, 5.6)
@@ -92,11 +94,26 @@ func _run() -> void:
 	_check(car.road_s < 22.0, "car back at the start line (s=%.1f)" % car.road_s)
 	_check(main.traffic.vehicles.size() > 100, "traffic respawned (%d vehicles)" % main.traffic.vehicles.size())
 
-	# P pauses and pauses the tree; P again resumes
-	await _key(KEY_P)
-	_check(main.paused and paused, "P pauses the race")
-	await _key(KEY_P)
-	_check(not main.paused and not paused, "P resumes the race")
+	# Esc pauses the game (and the tree); Esc again resumes
+	await _key(KEY_ESCAPE)
+	await process_frame
+	_check(main.paused and paused, "Esc pauses the race")
+	_check(main.overlays.visible, "pause menu overlay shown")
+	await _key(KEY_ESCAPE)
+	await process_frame
+	_check(not main.paused and not paused, "Esc resumes the race")
+	# Esc -> pause menu -> BACK TO MAP SELECTION (second option: Right then Enter) -> title
+	await _key(KEY_ESCAPE)
+	await _key(KEY_RIGHT)
+	_check(main.overlays._pause_sel == 1, "pause menu selection moves to BACK TO MAP SELECTION")
+	await _key(KEY_ENTER)
+	await process_frame
+	_check(main.race_state == "title" and not main.paused and not paused, "pause menu returns to the title / map selection")
+	_check(main.camera.title_mode and not main.hud.visible and main.overlays.visible, "title screen active again (HUD hidden, map picker shown)")
+	# Enter on the title starts a fresh countdown again
+	await _key(KEY_ENTER)
+	await _frames(2)
+	_check(main.race_state == "countdown", "Enter on title restarts the countdown")
 
 	main.queue_free()
 	await process_frame

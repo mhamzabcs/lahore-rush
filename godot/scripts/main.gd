@@ -385,6 +385,24 @@ func toggle_pause() -> void:
 		audio.set_paused(paused)
 
 
+## Pause menu "BACK TO MAP SELECTION": back to the title screen (same loaded map, picker shown).
+func back_to_title() -> void:
+	paused = false
+	get_tree().paused = false
+	if audio != null:
+		audio.set_paused(false)
+	reset_world(START_S)
+	race_state = "title"
+	camera.title_mode = true
+	_clear_msg()
+	callouts.clear()
+	_callout_last.clear()
+	if hud != null:
+		hud.visible = false
+		minimap.visible = false
+		panels.visible = false
+
+
 func select_map(delta: int) -> void:
 	var opts := ["rahbar", "city"]
 	var i := opts.find(selected_map)

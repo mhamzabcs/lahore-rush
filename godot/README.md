@@ -70,14 +70,15 @@ Captures go to `godot/captures/` (git-ignored).
   car, heading-up minimap and POS readout.
 - **Phase 3 extras — HUD/flow parity pass**: the entire HUD and overlay flow is now rebuilt 1:1
   from the web build's HTML/CSS (`hud_panels.gd`, `hud_overlays.gd`, `hud_vignette.gd`): title
-  screen (ONE NIGHT IN LAHORE card, kbd control grid, route-outline map picker for Rahbar / Old
-  City, blinking PRESS ENTER TO START, best time), POSITION panel (italic rank + gap/name ahead &
+  screen (ONE NIGHT IN LAHORE card, route-outline map picker for Rahbar / Old City with an enlarged
+  full-track map preview — selection only, nothing loads until start — blinking PRESS ENTER TO
+  START, best time), POSITION panel (italic rank + gap/name ahead &
   behind), next-checkpoint box (turn arrow, distance, sat-nav turn/finish labels), TIME panel
   (time + CHECKPOINT n/8), skewed callout strips (place names, CHECKPOINT n/8 · time · +100,
   OVERTAKE!/OVERTAKEN!, CLOSE CALL!/ONCOMING DODGE!, HOPPED IT!, DRIFT!, CRASH!, OOPS!), big italic
   centre overlay messages with pop animation (3-2-1, GO!, NTH PLACE, WRONG WAY!), bottom key-hint
   pill, minimap combo ring + flame, result card (finish position, time/best/score, stats, standings
-  table) and pause card. Scoring/combo/near-miss/hop/drift/overtake/wrong-way logic ported from
+  table) and a pause menu (Esc / P: Resume or Back to map selection). Scoring/combo/near-miss/hop/drift/overtake/wrong-way logic ported from
   web updateRaceLogic/checkNearMiss/finishRace; best time saved in `user://best.cfg`. Old City is
   selectable from the title picker (city_world handles single-carriageway roads, kerb-side lamps,
   full-width gantries). Rivals now face the right way (their car model forward is -Z like the
