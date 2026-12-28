@@ -185,6 +185,7 @@ func _ready() -> void:
 
 func reset_at(ground_pos: Vector3, yaw: float) -> void:
 	global_transform = Transform3D(Basis(Vector3.UP, yaw), ground_pos + Vector3(0.0, REST_H, 0.0))
+	reset_physics_interpolation()
 	linear_velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	_steer_angle = 0.0
@@ -565,7 +566,6 @@ func _substep(dt: float) -> void:
 		on_ground[i] = wheel_grounded[i]
 		susp[i] = _wheel_susp[i]
 		steer[i] = _steer_angle if WHEELS[i].front else 0.0
-		wheel_rot[i] += vF / WHEEL_R * dt
 	_has_stepped = true
 
 
@@ -579,6 +579,7 @@ func _build_visuals() -> void:
 	_visual = Node3D.new()
 	_visual.name = "Visual"
 	_visual.position = Vector3(0.0, -REST_H, 0.0)
+	_visual.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	add_child(_visual)
 
 	_body_pivot = Node3D.new()
@@ -764,14 +765,14 @@ func _build_lights() -> void:
 	_head_beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_head_beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_head_beam_mat.albedo_texture = beam_tex
-	_head_beam_mat.albedo_color = Color(0.52, 0.42, 0.24)
+	_head_beam_mat.albedo_color = Color(0.46, 0.37, 0.21)
 	_head_beam_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var beam := MeshInstance3D.new()
 	var beam_mesh := PlaneMesh.new()
-	beam_mesh.size = Vector2(6.4, 14.5)
+	beam_mesh.size = Vector2(7.2, 20.0)
 	beam_mesh.material = _head_beam_mat
 	beam.mesh = beam_mesh
-	beam.position = Vector3(0.0, 0.06, -11.2)
+	beam.position = Vector3(0.0, 0.06, -12.35)
 	_visual.add_child(beam)
 
 	# real spotlight for the headlights
@@ -883,6 +884,7 @@ func _sync_visual_pose(delta: float) -> void:
 	_body_pivot.rotation.x = _lean_pitch + _shift_pitch
 
 	for i in WHEEL_COUNT:
+		wheel_rot[i] += v_f / WHEEL_R * delta
 		var pivot := _wheel_pivots[i]
 		pivot.position.y = REST_H + CONN_Y - (REST_SUSP + (susp[i] - REST_SUSP) * 0.65)
 		if WHEELS[i].front:

@@ -29,6 +29,7 @@ var _rng := RandomNumberGenerator.new()
 
 
 func _ready() -> void:
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_rng.seed = 786
 	_build_ground_and_bounds()
 	_build_road_surfaces()

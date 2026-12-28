@@ -75,6 +75,32 @@ scripted manoeuvres at 120 Hz; measured values:
 Caveat: `steer` tests in the probe run on an open plane; the drivable scene adds the web-style
 kerb clamp (`road_min_x` / `road_max_x` in `car.gd`, checked by `tests/bounds_test.gd`).
 
+### Smoothness: 120 Hz physics vs display refresh
+
+Physics runs at 120 Hz but the window renders at the display refresh (60 Hz in the CLI loop here),
+so raw physics-tick transforms beat against the frame clock ("phasing") — at 245 km/h one 120 Hz
+tick is 0.57 m, so a frame with 1 vs 3 physics steps made the car jump 13 px on screen relative to
+the camera. Fixed with **3D physics interpolation** (`physics/common/physics_interpolation=true`):
+
+- `car.gd` calls `reset_physics_interpolation()` on teleport, sets the `Visual` subtree to
+  `PHYSICS_INTERPOLATION_MODE_OFF` (wheel spin/suspension/lean are animated per render frame in
+  `_process`), so the RigidBody3D itself is interpolated by the engine.
+- `chase_camera.gd` is `PHYSICS_INTERPOLATION_MODE_OFF` and reads
+  `target.get_global_transform_interpolated()` in `_process`.
+- `night_road.gd` is OFF as well (lamp lights repositioned in `_process`).
+
+Measured at ~217 km/h in a windowed run: per-frame car step on screen std **2.46 px → ~0.00 px**
+(max 13.35 px → 0.02 px); per-frame world step std 0.224 m → 0.014 m (camera step matches the car).
+
+### Headlight throw
+
+`JRUtil.make_beam_tex()` builds the additive road decal for a `PlaneMesh` whose **v = 1 edge is at
+the car's nose** and v = 0 is 20 m ahead: soft ramp-in over the first 9% of the plane, a widening
+cone (`half_w` 0.34 → 1.0 across the 7.2 m width) and a smooth power fade to zero at the far edge —
+no hard cut-off line. Tint in `car.gd` `_build_lights` (`Color(0.46, 0.37, 0.21)`), sized 7.2 × 20 m,
+starting just ahead of the bumper (centre z = −12.35 in the visual frame); the `SpotLight3D`
+("Headlight") supplements it with real lighting on the road and other objects.
+
 ### Tuning notes (differences from the web CFG)
 
 - Suspension/tyre model is our own (Rapier's internal raycast vehicle formulas are not public

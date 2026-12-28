@@ -10,6 +10,7 @@ var _inited := false
 
 func _ready() -> void:
 	name = "Camera3D"
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	fov = 60.0
 	near = 0.08
 	far = 900.0
@@ -43,10 +44,12 @@ func _process(delta: float) -> void:
 	var v_lat_left: float = target.v_lat_left
 	var heading: float = target.heading
 	var speed := absf(v_f)
-	var y_above := maxf(0.0, target.global_position.y - 0.5115) # P.y: visual height above the road (jump)
+	# render-time (physics-interpolated) car pose: smooth at any fps vs the 120 Hz physics clock
+	var car_xf: Transform3D = target.get_global_transform_interpolated()
+	var y_above := maxf(0.0, car_xf.origin.y - 0.5115) # P.y: visual height above the road (jump)
 	var shift_kick: float = target.shift_kick
 	var boosting: bool = target.in_boost
-	var car_pos: Vector3 = target.global_position - Vector3(0.0, 0.5115, 0.0)
+	var car_pos: Vector3 = car_xf.origin - Vector3(0.0, 0.5115, 0.0)
 
 	# damped chase yaw
 	_cam_yaw = JRUtil.damp_angle(_cam_yaw, heading, 5.5 + clampf(speed * 0.07, 0.0, 2.5), delta)

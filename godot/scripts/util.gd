@@ -23,17 +23,21 @@ static func make_radial_tex(size: int, falloff: float) -> ImageTexture:
 
 
 static func make_beam_tex() -> ImageTexture:
-	# bright near the car (v=0 -> bottom? PlaneMesh UV: v=0 at +Z side), fading ahead
-	var w := 64
-	var h := 128
+	# PlaneMesh UV: v = 1 at the near edge (under the car's nose), v = 0 at the far edge.
+	# d = 0 at the nose -> 1 at the far end: soft ramp in, long smooth fade out, widening softly.
+	var w := 96
+	var h := 192
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	for y in h:
-		var v := float(y) / float(h - 1)
+		var v := 1.0 - float(y) / float(h - 1) # y = 0 is the far end
+		var d := 1.0 - v # 0 near car -> 1 far
+		var axial := smoothstep(0.0, 0.09, d) * pow(maxf(0.0, 1.0 - d), 1.75)
+		var half_w := lerpf(0.34, 1.0, clampf(d * 1.2, 0.0, 1.0))
 		for x in w:
 			var u := float(x) / float(w - 1) * 2.0 - 1.0
-			var body := pow(clampf(1.0 - u * u, 0.0, 1.0), 1.6)
-			var taper := pow(1.0 - v, 1.4) * smoothstep(0.0, 0.12, v)
-			img.set_pixel(x, y, Color(1, 1, 1, clampf(body * taper, 0.0, 1.0)))
+			var q := u / half_w
+			var body := pow(maxf(0.0, 1.0 - q * q), 1.7) if absf(q) < 1.0 else 0.0
+			img.set_pixel(x, y, Color(1, 1, 1, clampf(axial * body, 0.0, 1.0)))
 	return ImageTexture.create_from_image(img)
 
 
