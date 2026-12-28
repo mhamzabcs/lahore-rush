@@ -148,34 +148,38 @@ func MAP_NAME() -> String:
 
 func _build_environment() -> void:
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.012, 0.022, 0.05)
+	# Sky shader gradient on Forward+; Compatibility (Web) keeps the flat dusky fallback colour.
+	if RenderingServer.get_current_rendering_method() == "forward_plus":
+		env.background_mode = Environment.BG_SKY
+	else:
+		env.background_mode = Environment.BG_COLOR
+		env.background_color = Color(0.16, 0.11, 0.22)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.28, 0.36, 0.52)
-	env.ambient_light_energy = 0.78
+	env.ambient_light_color = Color(0.26, 0.24, 0.34)
+	env.ambient_light_energy = 0.62
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 1.1
 	env.glow_enabled = true
-	env.glow_intensity = 1.45
+	env.glow_intensity = 1.05
 	env.glow_bloom = 0.0
 	env.glow_hdr_threshold = 1.0
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.065, 0.085, 0.14)
-	env.fog_light_energy = 0.65
+	env.fog_light_color = Color(0.19, 0.17, 0.25) # violet-grey distance haze (never brown)
+	env.fog_light_energy = 0.6
 	env.fog_density = 0.0022
-	env.fog_sky_affect = 1.0
+	env.fog_sky_affect = 0.0 # keep the fog from tinting the sky
 	env.volumetric_fog_enabled = false
 	# SSR duplicates the planar wet-road mirror and costs ~0.7 ms; the sky panorama still lights paint/glass
 	env.ssr_enabled = false
-	# painted night-street panorama: reflections on glossy paint/glass/chrome (web makeEnvTex equivalent)
+	# sky shader: dusky violet gradient background; cubemap pass samples the painted night-street
+	# panorama for reflections on glossy paint/glass/chrome (web makeEnvTex equivalent)
 	var sky := Sky.new()
-	var sky_mat := PanoramaSkyMaterial.new()
-	sky_mat.panorama = JRUtil.make_night_env_tex()
-	sky_mat.filter = true
-	if "energy_multiplier" in sky_mat:
-		sky_mat.set("energy_multiplier", 2.4)
+	var sky_mat := ShaderMaterial.new()
+	sky_mat.shader = load("res://shaders/night_sky.gdshader")
+	sky_mat.set_shader_parameter("panorama", JRUtil.make_night_env_tex())
 	sky.sky_material = sky_mat
+	sky.process_mode = Sky.PROCESS_MODE_AUTOMATIC # radiance rendered once, only rebuilt if sky changes
 	env.sky = sky
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	var world_env := WorldEnvironment.new()
@@ -187,8 +191,8 @@ func _build_environment() -> void:
 func _build_moon() -> void:
 	var moon := DirectionalLight3D.new()
 	moon.name = "Moon"
-	moon.light_color = Color(0.5, 0.66, 1.0)
-	moon.light_energy = 0.55
+	moon.light_color = Color(0.55, 0.52, 0.74)
+	moon.light_energy = 0.45
 	moon.rotation_degrees = Vector3(-46.0, 35.0, 0.0)
 	moon.shadow_enabled = true
 	moon.directional_shadow_max_distance = 70.0

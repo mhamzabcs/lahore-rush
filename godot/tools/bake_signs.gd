@@ -5,8 +5,9 @@ extends SceneTree
 ## Output: res://assets/textures/signs/signs_atlas.png (2048x1280)
 ## Layout (must match scripts/city_world.gd + shaders/sign.gdshader):
 ##   24 horizontal cells, 512x128 at 4 cols x 6 rows, y 0..768
-##    8 vertical cells,   128x512 at 8 cols x 1 row,  y 768..1280
-## Vertical signs use the vertical cells (text rotated -90, reads bottom-to-top).
+##   10 vertical cells,   128x512 at 10 cols x 1 row, y 768..1280
+## Vertical cells hold stacked upright Latin letters (one letter per slot, top to bottom)
+## for double-sided blade signs. Urdu shop names stay horizontal in the horizontal cells.
 ## Each entry is measured at a trial size and then fitted tight to its cell, so the
 ## Nastaliq line box does not shrink the Urdu words.
 
@@ -59,10 +60,12 @@ const V_ENTRIES: Array = [
 	["HOTEL", false],
 	["CINEMA", false],
 	["BOOKS", false],
-	["بازار", true],
-	["ہوٹل", true],
-	["مٹھائی", true],
-	["کتابیں", true],
+	["GRILL", false],
+	["SHOES", false],
+	["RADIO", false],
+	["KARAHI", false],
+	["ANAR", false],
+	["CHAI", false],
 ]
 
 
@@ -136,6 +139,42 @@ func _fit_entry(vp: SubViewport, painter: TextPainter, font: Font, text: String,
 	return {"font": font, "text": text, "size": size, "pos": pos, "rotated": rotated, "cell": cell}
 
 
+## Vertical blade cells: each letter is drawn upright and centred in its own slot, top to bottom,
+## all letters of one word at the same fitted font size. Returns one layout dict per letter.
+func _fit_stacked(vp: SubViewport, painter: TextPainter, font: Font, word: String, cell: Rect2) -> Array:
+	var chars: Array = []
+	for ci in word.length():
+		chars.append(word.substr(ci, 1))
+	var bbs: Array = []
+	var max_w := float(V_CELL.x) - 26.0
+	var slot_h := float(V_CELL.y) / float(chars.size())
+	var max_h := slot_h * 0.82
+	var k := 1e9
+	for ch in chars:
+		await _measure(vp, painter, font, String(ch))
+		await RenderingServer.frame_post_draw
+		var img := vp.get_texture().get_image()
+		var bb := img.get_used_rect()
+		if bb.size.x <= 0 or bb.size.y <= 0:
+			printerr("bake_signs: empty render for stacked '%s' in '%s'" % [ch, word])
+			return []
+		bbs.append(bb)
+		k = minf(k, minf(max_w / float(bb.size.x), max_h / float(bb.size.y)))
+	var size := maxi(10, int(floor(float(TRIAL_SIZE) * k)))
+	var fs := float(size) / float(TRIAL_SIZE)
+	var out: Array = []
+	for i in chars.size():
+		var bb: Rect2 = bbs[i]
+		var ink_w := float(bb.size.x) * fs
+		var ink_h := float(bb.size.y) * fs
+		var pos := Vector2(
+			(float(V_CELL.x) - ink_w) * 0.5 - (float(bb.position.x) - MEASURE_ORIGIN.x) * fs,
+			float(i) * slot_h + (slot_h - ink_h) * 0.5 - (float(bb.position.y) - MEASURE_ORIGIN.y) * fs)
+		out.append({"font": font, "text": String(chars[i]), "size": size, "pos": pos, "rotated": false,
+			"cell": cell})
+	return out
+
+
 func _run() -> void:
 	var latin := _load_font(FONT_LATIN)
 	var urdu_base := _load_font(FONT_URDU)
@@ -176,18 +215,20 @@ func _run() -> void:
 			quit(1)
 			return
 		layouts.append(l)
+	var fitted_sizes: Array = []
+	for l in layouts:
+		fitted_sizes.append(int(l.size))
 	for i in V_ENTRIES.size():
 		var e: Array = V_ENTRIES[i]
-		var is_urdu := bool(e[1])
-		var font: Font = urdu if is_urdu else latin
 		var cell := Rect2(i * V_CELL.x, V_ROW_Y, V_CELL.x, V_CELL.y)
-		var l: Dictionary = await _fit_entry(measure_vp, mp, font, String(e[0]), cell, true,
-			MAX_INK_URDU if is_urdu else MAX_INK)
-		if l.is_empty():
+		var stacked: Array = await _fit_stacked(measure_vp, mp, latin, String(e[0]), cell)
+		if stacked.is_empty():
 			quit(1)
 			return
-		layouts.append(l)
-	print("bake_signs: fitted sizes: %s" % [", ".join(layouts.map(func(l): return "%d" % l.size))])
+		fitted_sizes.append(int(stacked[0].size))
+		for l in stacked:
+			layouts.append(l)
+	print("bake_signs: fitted sizes: %s" % [", ".join(fitted_sizes.map(func(v): return "%d" % v))])
 	measure_vp.queue_free()
 
 	# pass 2: draw the final atlas

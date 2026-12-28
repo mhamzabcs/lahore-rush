@@ -12,12 +12,22 @@ const PROP_VIS_RANGE := 350.0 # 250 m show distance + half a 200 m chunk, measur
 # sign atlas layout, must match tools/bake_signs.gd + shaders/sign.gdshader
 const SIGN_ATLAS_PATH := "res://assets/textures/signs/signs_atlas.png"
 const SIGN_H_COUNT := 24 # horizontal cells 512x128, 4 cols x 6 rows
-const SIGN_V_COUNT := 8 # vertical cells 128x512, 8 cols x 1 row
+const SIGN_V_COUNT := 10 # vertical stacked-letter cells 128x512, 10 cols x 1 row
 const SIGN_H_ASPECT := 4.0 # 512 / 128
 const SIGN_V_ASPECT := 0.25 # 128 / 512
 const SIGN_H_GROW := 1.75 # readable from ~40 m
 const SIGN_V_GROW := 1.5
 const SIGN_BOTTOM_Y := 3.45 # clears street-level shop bays (glass ends 2.95, awnings 3.24)
+const ROOF_TUBE_OFF := 0.35 # roof outline tube height above the roof line (must match facade.gdshader)
+const TUBE_Z := 0.135 # outline tubes sit just proud of the facade plane
+const NEON_BUILDING_WEIGHTS: Array[float] = [0.30, 0.25, 0.25, 0.16, 0.04] # pink, violet, teal, amber, electric blue
+const NEON_BUILDING_COLORS: Array = [
+	[Color(1.0, 0.10, 0.52), Color(1.0, 0.16, 0.66)], # magenta-pink
+	[Color(0.58, 0.22, 1.0), Color(0.46, 0.18, 0.94)], # violet
+	[Color(0.02, 0.68, 0.66), Color(0.02, 0.58, 0.76)], # cyan-teal
+	[Color(0.78, 0.20, 0.01), Color(0.84, 0.25, 0.015)], # amber (deep orange-amber, never pale yellow)
+	[Color(0.10, 0.26, 0.92)], # electric blue, only a little
+]
 const LAMP_SPACING := 26.0
 const LAMP_FIRST_S := 20.0
 const LAMP_MEDIAN_D := -1.5
@@ -84,6 +94,12 @@ var _extra_pools: Array = [] # light pools appended by furniture/landmarks: [pos
 var _cart_spots: Array = [] # [s, side] of fruit carts for tree spacing
 var _road_sign_spots: Array = [] # [s, side] of roadside direction signs for tree spacing
 var _lamp_shafts: Array[MeshInstance3D] = []
+var _neon_spots: Array = [] # [{s, s0, s1, side, color}] neon buildings for spills + sign lights
+var _tree_spots: Array = [] # [s, side 0 left / 1 right] for blade-sign clearance
+var _pending_sign_items: Array = [] # final sign instances (facade + blades)
+var _pending_facade_signs: Array = [] # horizontal signs waiting for blade-overlap resolution
+var _pending_blades: Array = [] # vertical sign candidates -> double-sided blade signs
+var _pending_sign_mesh: QuadMesh
 # wet-road planar reflection rig (half-res mirror camera -> shader in shaders/wet_asphalt.gdshader)
 var _refl_vp: SubViewport
 var _refl_cam: Camera3D
@@ -123,6 +139,7 @@ func _ready() -> void:
 	_build_arms()
 	_build_underpass_lamps()
 	_build_furniture()
+	_build_final_signs()
 	_build_lamps()
 	_build_lamp_shafts()
 	_build_glow_pools()
@@ -208,19 +225,19 @@ func _make_materials() -> void:
 	_asphalt_mat.shader = load("res://shaders/wet_asphalt.gdshader")
 	_asphalt_mat.set_shader_parameter("albedo_tex", _make_asphalt_tex())
 	_asphalt_mat.set_shader_parameter("rough_tex", _make_rough_tex())
-	_asphalt_mat.set_shader_parameter("albedo_tint", Color(0.37, 0.43, 0.53))
-	_asphalt_mat.set_shader_parameter("metallic", 0.32)
-	_asphalt_mat.set_shader_parameter("specular", 0.72)
-	_asphalt_mat.set_shader_parameter("wetness", 0.75)
+	_asphalt_mat.set_shader_parameter("albedo_tint", Color(0.20, 0.195, 0.20))
+	_asphalt_mat.set_shader_parameter("metallic", 0.12)
+	_asphalt_mat.set_shader_parameter("specular", 0.55)
+	_asphalt_mat.set_shader_parameter("wetness", 0.78)
 	_wet_shader = _asphalt_mat
-	_concrete_mat = _std_mat(Color(0.13, 0.16, 0.23), 0.05, 0.72)
+	_concrete_mat = _std_mat(Color(0.12, 0.115, 0.13), 0.05, 0.72)
 	_concrete_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_kerb_mat = _std_mat(Color(0.26, 0.31, 0.4), 0.05, 0.6)
+	_kerb_mat = _std_mat(Color(0.24, 0.235, 0.25), 0.05, 0.6)
 	_kerb_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_paint_mat = _std_mat(Color(0.74, 0.82, 0.92), 0.1, 0.22) # wet lane paint
+	_paint_mat = _std_mat(Color(0.70, 0.70, 0.72), 0.08, 0.22) # wet lane paint, near-neutral
 	_paint_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_dark_metal = _std_mat(Color(0.07, 0.075, 0.09), 0.6, 0.45)
-	_wall_mat = _std_mat(Color(0.16, 0.19, 0.26), 0.05, 0.78)
+	_wall_mat = _std_mat(Color(0.14, 0.135, 0.155), 0.05, 0.78)
 	_wall_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 
@@ -571,20 +588,25 @@ func _build_edges_and_walls() -> void:
 func _build_buildings_and_signs() -> void:
 	var facade_mat := ShaderMaterial.new()
 	facade_mat.shader = load("res://shaders/facade.gdshader")
-	facade_mat.set_shader_parameter("lit_fraction", 0.2)
-	facade_mat.set_shader_parameter("energy", 0.8)
-	facade_mat.set_shader_parameter("shop_energy", 0.075)
+	facade_mat.set_shader_parameter("lit_fraction", 0.09)
+	facade_mat.set_shader_parameter("energy", 0.30)
+	facade_mat.set_shader_parameter("shop_energy", 0.045)
 
 	var rh := route.road_half
 	var rt := route.right
 	var bd_left := rh + route.sidewalk + BUILDING_OFF
 	var bd_right := -(rt + route.sidewalk + BUILDING_OFF)
 
-	var building_items: Array = [] # [route_s, Transform3D, Color]
-	var sign_items: Array = [] # [route_s, Transform3D, Color, custom data]
+	var building_items: Array = [] # [route_s, Transform3D, Color, custom data]
 	var facade_specs: Array = [] # road-facing faces for the facade kit
+	var road_records: Array = [[], []] # road-facing buildings per side, in increasing s
 	var sign_rng := RandomNumberGenerator.new() # detail rng: never touches the layout _rng
 	sign_rng.seed = 421337
+	_neon_spots.clear()
+	_pending_sign_items.clear()
+	_pending_facade_signs.clear()
+	_pending_blades.clear()
+	_tree_spots.clear()
 
 	# side streets open through the facade line: leave a gap on the side each arm leaves to
 	var gaps: Array = [[], []]
@@ -628,11 +650,17 @@ func _build_buildings_and_signs() -> void:
 				var box_xf := Transform3D(basis, Vector3(fr.x, 0.2 + h * 0.5, fr.z))
 				var b := _rng.randf_range(0.45, 1.05)
 				var tp := _rng.randf()
-				building_items.append([s_mid, box_xf,
-					Color(b * (0.86 if tp > 0.5 else 1.0), b * (0.96 if tp < 0.3 else 1.0), b * (1.12 if tp > 0.4 else 1.0), 1.0)])
-				facade_specs.append(_make_facade_spec(s_mid, box_xf, Vector3(-dirx, 0.0, 0.0), w, h, depth, 0.2))
+				var bcol := Color(b * (0.86 if tp > 0.5 else 1.0), b * (0.96 if tp < 0.3 else 1.0), b * (1.12 if tp > 0.4 else 1.0), 1.0)
+				var spec := _make_facade_spec(s_mid, box_xf, Vector3(-dirx, 0.0, 0.0), w, h, depth, 0.2)
+				spec["neon"] = false
+				var item_idx := building_items.size()
+				building_items.append([s_mid, box_xf, bcol, Color(0.0, 0.0, 0.0, 0.0)])
+				facade_specs.append(spec)
+				var rec := {"s": s, "s_mid": s_mid, "w": w, "h": h, "depth": depth, "side": side,
+					"d_face": d_face, "dirx": dirx, "spec": spec, "item_idx": item_idx,
+					"neon": false, "neon_col": Color(0.0, 0.0, 0.0), "ledge_code": 0, "signs": []}
 
-				# neon signs on the facade facing the road
+				# neon signs on the facade facing the road (exact original layout _rng calls)
 				var n_signs := 1 if _rng.randf() < 0.65 else 2
 				var placed_signs: Array = []
 				for k in n_signs:
@@ -681,22 +709,17 @@ func _build_buildings_and_signs() -> void:
 					draw_w = resolved[2]
 					draw_h = resolved[3]
 					placed_signs.append({"ss": ss, "sy": sy, "w": draw_w, "h": draw_h})
-					var sfr := route.frame_at(ss, d_face - dirx * 0.09)
-					var origin := Vector3(sfr.x, 0.2 + sy, sfr.z)
-					var A: float = sfr.a
-					var T := Vector3(sin(A), 0.0, cos(A))
-					var x_axis := T if side == 0 else -T
-					var z_axis := x_axis.cross(Vector3.UP)
 					var cell_idx := sign_rng.randi_range(0, SIGN_H_COUNT - 1)
 					if vertical:
 						cell_idx = SIGN_H_COUNT + sign_rng.randi_range(0, SIGN_V_COUNT - 1)
-					var style := 0.0 if sign_rng.randf() < 0.55 else 1.0
+					# tube lettering on ~80% of signs overall (blades are always tubes); rest are backlit boxes
+					var style := 0.0 if sign_rng.randf() < 0.75 else 1.0
 					var flicker := 0.0
 					if sign_rng.randf() < 0.05:
 						flicker = sign_rng.randf_range(0.15, 0.95)
-					sign_items.append([ss, Transform3D(Basis(x_axis * draw_w, Vector3.UP * draw_h, z_axis), origin),
-						col, Color(float(cell_idx), style, flicker, 0.0)])
-					_sign_spots.append({"s": ss, "pos": Vector3(sfr.x, clampf(0.2 + sy, 3.4, 5.6), sfr.z) + z_axis * 0.8, "color": col})
+					rec.signs.append({"ss": ss, "sy": sy, "w": draw_w, "h": draw_h,
+						"vertical": vertical, "cell": cell_idx, "style": style, "flicker": flicker, "col": col})
+				road_records[side].append(rec)
 				s += w
 
 	# side-street arm buildings: shop-front rows flanking the arm + a closing block at the end
@@ -735,11 +758,308 @@ func _build_buildings_and_signs() -> void:
 		var close_xf := Transform3D(ab * Basis.from_scale(Vector3(aw + 14.0, ch, cdep)), Vector3(arm.x + atx * endt, abase + ch * 0.5, arm.z + atz * endt))
 		building_items.append([arm_s, close_xf, Color(0.85, 0.9, 1.0, 1.0)])
 
+	# choose the neon buildings (clusters 2-4 with dark gaps, denser on commercial stretches)
+	_assign_neon_buildings(road_records)
+	for side in 2:
+		for rec in road_records[side]:
+			var idx: int = int(rec.item_idx)
+			var custom := Color(0.0, 0.0, 0.0, 0.0)
+			if bool(rec.neon):
+				var ncol: Color = rec.neon_col
+				# alpha encodes ledge code + 1, plus 0.5 when the front face is local +X (right side)
+				var front_frac := 0.5 if int(rec.side) == 1 else 0.0
+				custom = Color(ncol.r, ncol.g, ncol.b, float(rec.ledge_code) + 1.0 + front_frac)
+			building_items[idx][3] = custom
+	_queue_building_signs(road_records)
+
 	var bmesh := BoxMesh.new()
 	bmesh.size = Vector3(1.0, 1.0, 1.0)
 	bmesh.material = facade_mat
-	_chunked_multimesh(bmesh, building_items, "Buildings", true)
+	_chunked_multimesh(bmesh, building_items, "Buildings", true, 0.0, true, true)
+	_build_facade_kit(facade_specs)
 
+
+## Weighted neon-building colour picker: magenta-pink, violet, cyan-teal, amber, a little electric
+## blue. `prev_cat` (or -1) keeps neighbours visually different.
+func _pick_neon_color(rng: RandomNumberGenerator, prev_cat: int) -> Array:
+	for attempt in 8:
+		var r := rng.randf()
+		var acc := 0.0
+		var cat := 0
+		for ci in NEON_BUILDING_WEIGHTS.size():
+			acc += NEON_BUILDING_WEIGHTS[ci]
+			if r <= acc:
+				cat = ci
+				break
+		if cat == prev_cat:
+			continue
+		var variants: Array = NEON_BUILDING_COLORS[cat]
+		var base: Color = variants[rng.randi() % variants.size()]
+		var k := rng.randf_range(0.92, 1.0)
+		return [Color(base.r * k, base.g * k, base.b * k), cat]
+	var c2 := (prev_cat + 1) % NEON_BUILDING_COLORS.size()
+	var v2: Array = NEON_BUILDING_COLORS[c2]
+	return [v2[0], c2]
+
+
+## 0..1 commercial factor along the route: clusters of side streets, bazaar bulb strings, named
+## markets and the busy start stretch are denser than quiet residential runs.
+func _commercial_density(s: float) -> float:
+	var dens := 0.30 if route.id != "city" else 0.55
+	var near_arms := 0
+	for arm in _arm_spots:
+		if absf(float(arm.s) - s) < 85.0:
+			near_arms += 1
+	dens = maxf(dens, clampf(float(near_arms) / 4.0, 0.0, 1.0) * 0.92)
+	for b in route.bulbs:
+		if s > float(b) - 30.0 and s < float(b) + 75.0:
+			dens = maxf(dens, 0.85)
+	if not route.places.is_empty():
+		for pl in route.places:
+			var nm := String(pl[1]) + " " + String(pl[2])
+			if nm.contains("MARKET") or nm.contains("BAZAAR") or nm.contains("CHOWK"):
+				if absf(float(pl[0]) - s) < 170.0:
+					dens = maxf(dens, 0.82)
+	if route.id == "rahbar" and s < 420.0:
+		dens = maxf(dens, 0.88)
+	return clampf(dens, 0.0, 1.0)
+
+
+## Assigns about 45% of road-facing buildings as neon buildings, in clusters of 2-4 with at least
+## one dark building between clusters. One colour per building, neighbours differ.
+func _assign_neon_buildings(road_records: Array) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 919283
+	var total := 0
+	var neon_count := 0
+	var clusters := 0
+	for side in 2:
+		var recs: Array = road_records[side]
+		var n := recs.size()
+		total += n
+		var i := 0
+		var prev_cat := -1
+		while i < n:
+			var dens := _commercial_density(float(recs[i].s_mid))
+			var p_start := lerpf(0.28, 0.74, dens)
+			if i + 1 < n and rng.randf() < p_start:
+				var max_size := 4 if dens > 0.55 else 3
+				if i + max_size > n:
+					max_size = n - i
+				var csize := rng.randi_range(2, max_size)
+				clusters += 1
+				for j in csize:
+					var rec: Dictionary = recs[i + j]
+					var picked := _pick_neon_color(rng, prev_cat)
+					var col: Color = picked[0]
+					prev_cat = int(picked[1])
+					rec["neon"] = true
+					rec["neon_col"] = col
+					var h: float = rec.h
+					var floor_count := 0
+					while WINDOW_BOTTOM + float(floor_count) * WINDOW_H <= 0.2 + h - 0.06:
+						floor_count += 1
+					var valid_codes: Array = [0]
+					if floor_count >= 2:
+						valid_codes.append(1)
+					if floor_count >= 3:
+						valid_codes.append(2)
+					if floor_count >= 4:
+						valid_codes.append(3)
+						valid_codes.append(4)
+					var code: int = int(valid_codes[rng.randi() % valid_codes.size()])
+					rec["ledge_code"] = code
+					var spec: Dictionary = rec.spec
+					spec["neon"] = true
+					spec["neon_col"] = col
+					spec["ledge_code"] = code
+					_neon_spots.append({"s": float(rec.s_mid), "s0": float(rec.s), "s1": float(rec.s) + float(rec.w),
+						"side": side, "color": col})
+					neon_count += 1
+				i += csize
+				i += (rng.randi_range(1, 3) if dens > 0.55 else rng.randi_range(1, 4))
+			else:
+				i += 1
+	print("city neon: %d/%d road-facing buildings (%.1f%%), %d clusters, %d spill spots" % [
+		neon_count, total, 100.0 * float(neon_count) / maxf(1.0, float(total)), clusters, _neon_spots.size()])
+
+
+## Builds horizontal facade sign quads and queues vertical signs as double-sided blade candidates.
+func _queue_building_signs(road_records: Array) -> void:
+	for side in 2:
+		for rec in road_records[side]:
+			var is_neon: bool = bool(rec.neon)
+			var neon_col: Color = rec.neon_col
+			var d_face: float = rec.d_face
+			var dirx: float = rec.dirx
+			var has_blade := false
+			for sd in rec.signs:
+				var sign_col: Color = neon_col if is_neon else sd.col
+				if bool(sd.vertical):
+					if not has_blade:
+						has_blade = true
+						_pending_blades.append({"rec": rec, "sign": sd, "color": sign_col})
+					continue
+				var ss: float = sd.ss
+				var sy: float = sd.sy
+				var draw_w: float = sd.w
+				var draw_h: float = sd.h
+				var sfr := route.frame_at(ss, d_face - dirx * 0.09)
+				var origin := Vector3(sfr.x, 0.2 + sy, sfr.z)
+				var A: float = sfr.a
+				var T := Vector3(sin(A), 0.0, cos(A))
+				var x_axis := T if side == 0 else -T
+				var z_axis := x_axis.cross(Vector3.UP)
+				var item := [ss, Transform3D(Basis(x_axis * draw_w, Vector3.UP * draw_h, z_axis), origin),
+					sign_col, Color(float(sd.cell), float(sd.style), float(sd.flicker), 0.0)]
+				var spot_col := sign_col
+				var near := _neon_near_color(ss, side, 5.0)
+				if near.a > 0.0:
+					spot_col = near
+				var spot := {"s": ss, "pos": Vector3(sfr.x, clampf(0.2 + sy, 3.4, 5.6), sfr.z) + z_axis * 0.8,
+					"color": spot_col}
+				_pending_facade_signs.append({"side": side, "sd": sd, "item": item, "spot": spot})
+
+
+func _neon_near_color(s: float, side: int, margin: float) -> Color:
+	var best := Color(0.0, 0.0, 0.0, 0.0)
+	var best_d := 1e9
+	for ns in _neon_spots:
+		if int(ns.side) != side:
+			continue
+		var d := 0.0
+		if s < float(ns.s0):
+			d = float(ns.s0) - s
+		elif s > float(ns.s1):
+			d = s - float(ns.s1)
+		if d <= margin and d < best_d:
+			best_d = d
+			best = ns.color
+	return best
+
+
+func _blade_is_clear(s_b: float, side: int) -> bool:
+	for t in _tree_spots:
+		if int(t[1]) == side and absf(s_b - float(t[0])) < 4.5:
+			return false
+	for c in _cart_spots:
+		var cs := 0 if float(c[1]) > 0.0 else 1
+		if cs == side and absf(s_b - float(c[0])) < 4.0:
+			return false
+	for rs in _road_sign_spots:
+		var rside := int(rs[1])
+		var match_side := rside == 0 or (rside < 0 and side == 1) or (rside > 0 and side == 0)
+		if match_side and absf(s_b - float(rs[0])) < 4.5:
+			return false
+	for b in route.bulbs:
+		for k in 6:
+			if absf(s_b - (float(b) + float(k) * 9.0)) < 2.4:
+				return false
+	var ls := LAMP_FIRST_S
+	while ls < route.L - 10.0:
+		if route.height_at(ls) > -0.05 and absf(s_b - ls) < 2.2:
+			return false
+		ls += LAMP_SPACING
+	for hlt in route.halts:
+		if side == 0 and absf(s_b - float(hlt)) < 4.5:
+			return false
+	for lt in route.lights:
+		if absf(s_b - float(lt)) < 2.4:
+			return false
+	return true
+
+
+## Places vertical signs as tall, double-sided blades sticking out over the pavement (1.0-1.4 m
+## wide, 5-9 m tall, bottom edge >= 3.5 m up), clear of lamps, trees, bulbs, carts and road signs.
+func _add_blade_if_clear(rec: Dictionary, sd: Dictionary, col: Color, rng: RandomNumberGenerator) -> void:
+	var spec: Dictionary = rec.spec
+	var w: float = rec.w
+	var h: float = rec.h
+	var s_mid: float = rec.s_mid
+	var side: int = int(rec.side)
+	var origin: Vector3 = spec.origin
+	var along: Vector3 = spec.basis.x
+	var outward: Vector3 = spec.basis.z
+	var fr0 := route.frame_at(s_mid, 0.0)
+	var T0 := Vector3(sin(fr0.a), 0.0, cos(fr0.a))
+	var along_sign := 1.0 if along.dot(T0) >= 0.0 else -1.0
+	var u_lo := -(w * 0.5 - 0.75)
+	var u_hi := w * 0.5 - 0.75
+	if u_hi < u_lo:
+		return
+	var u_pref := clampf((float(sd.ss) - s_mid) * along_sign, u_lo, u_hi)
+	# horizontal signs on this same facade: along-facade centre and half width
+	var h_intervals: Array = []
+	for sd2 in rec.signs:
+		if bool(sd2.vertical):
+			continue
+		var u2 := (float(sd2.ss) - s_mid) * along_sign
+		h_intervals.append([u2, float(sd2.w) * 0.5, sd2])
+	var valid: Array = []
+	var u := u_lo
+	while u <= u_hi + 0.001:
+		if _blade_is_clear(s_mid + along_sign * u, side):
+			valid.append(u)
+		u += 0.5
+	if valid.is_empty():
+		return
+	var clear_span := 2.2 # visual clearance between a blade edge and its own horizontal sign
+	var best_u := 0.0
+	var found_clear := false
+	var best_clear_d := 1e9
+	for uv in valid:
+		var ok := true
+		for hi in h_intervals:
+			if absf(float(uv) - float(hi[0])) < float(hi[1]) + clear_span:
+				ok = false
+				break
+		if ok and absf(float(uv) - u_pref) < best_clear_d:
+			best_clear_d = absf(float(uv) - u_pref)
+			best_u = float(uv)
+			found_clear = true
+	if not found_clear:
+		# no room to move the blade clear of its horizontal sign: keep the blade and skip the
+		# overlapping horizontal sign(s) instead
+		var best_d := 1e9
+		for uv in valid:
+			if absf(float(uv) - u_pref) < best_d:
+				best_d = absf(float(uv) - u_pref)
+				best_u = float(uv)
+		for hi in h_intervals:
+			if absf(best_u - float(hi[0])) < float(hi[1]) + clear_span:
+				var hsd: Dictionary = hi[2]
+				hsd["skip"] = true
+	var width := rng.randf_range(1.0, 1.4)
+	var bottom := 3.72 + rng.randf_range(0.0, 0.5)
+	var avail := 0.2 + h - 0.28 - bottom
+	if avail < 5.0:
+		return
+	var bh := rng.randf_range(5.0, minf(9.0, avail))
+	var p := Vector3(origin.x, bottom + bh * 0.5, origin.z) + along * best_u + outward * (0.15 + width * 0.5)
+	var z_axis := outward.cross(Vector3.UP)
+	var xf := Transform3D(Basis(outward * width, Vector3.UP * bh, z_axis), p)
+	var s_pos := s_mid + along_sign * best_u
+	_pending_sign_items.append([s_pos, xf, col, Color(float(sd.cell), 0.0, float(sd.flicker), 1.0)])
+	var spot_col := col
+	var near := _neon_near_color(s_pos, side, 4.0)
+	if near.a > 0.0:
+		spot_col = near
+	_sign_spots.append({"s": s_pos, "pos": Vector3(p.x, clampf(bottom + 1.0, 3.5, 5.6), p.z), "color": spot_col})
+
+
+## Called after furniture (trees/carts/road signs) is built so blade signs can avoid them and
+## avoid covering their own building's horizontal sign.
+func _build_final_signs() -> void:
+	var blade_rng := RandomNumberGenerator.new()
+	blade_rng.seed = 884421
+	for cand in _pending_blades:
+		_add_blade_if_clear(cand.rec, cand.sign, cand.color, blade_rng)
+	for pf in _pending_facade_signs:
+		var fsd: Dictionary = pf.sd
+		if bool(fsd.get("skip", false)):
+			continue
+		_pending_sign_items.append(pf.item)
+		_sign_spots.append(pf.spot)
 	var sign_shader := ShaderMaterial.new()
 	sign_shader.shader = load("res://shaders/sign.gdshader")
 	sign_shader.set_shader_parameter("boost", 2.8)
@@ -749,9 +1069,7 @@ func _build_buildings_and_signs() -> void:
 	var smesh := QuadMesh.new()
 	smesh.size = Vector2(1.0, 1.0)
 	smesh.material = sign_shader
-	_chunked_multimesh(smesh, sign_items, "NeonSigns", true, 0.0, false, true)
-	_build_facade_kit(facade_specs)
-
+	_chunked_multimesh(smesh, _pending_sign_items, "NeonSigns", true, 0.0, false, true)
 	_sign_spots.sort_custom(func(a, b): return a.s < b.s)
 
 
@@ -1034,13 +1352,42 @@ func _make_cable_mesh() -> ArrayMesh:
 	return _kit_commit(st, _kit_material(0.9, 0.0, true))
 
 
+func _st_quad_n(st: SurfaceTool, p0: Vector3, n0: Vector3, p1: Vector3, n1: Vector3,
+		p2: Vector3, n2: Vector3, p3: Vector3, n3: Vector3) -> void:
+	for item in [[p0, n0], [p1, n1], [p2, n2], [p0, n0], [p2, n2], [p3, n3]]:
+		st.set_normal(item[1])
+		st.add_vertex(item[0])
+
+
 func _make_neon_trim_mesh() -> ArrayMesh:
-	# 12 tris: thin neon tube strip, unit length along x, sits on the facade plane (z+)
+	# 16 tris: octagonal neon tube along x, unit length, ~7.6 cm diameter, smooth radial normals
+	# so the shader gives a saturated coloured rim, hot centre and a bloom halo.
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/neon_trim.gdshader")
-	mat.set_shader_parameter("boost", 3.0)
+	mat.set_shader_parameter("boost", 1.30)
 	var st := _kit_begin()
-	_st_box(st, Vector3.ZERO, Vector3(1.0, 0.052, 0.042))
+	var r := 0.040
+	var segs := 8
+	for i in segs:
+		var a0 := TAU * float(i) / float(segs)
+		var a1 := TAU * float(i + 1) / float(segs)
+		var n0 := Vector3(0.0, cos(a0), sin(a0))
+		var n1 := Vector3(0.0, cos(a1), sin(a1))
+		var p00 := Vector3(-0.5, n0.y * r, n0.z * r)
+		var p01 := Vector3(0.5, n0.y * r, n0.z * r)
+		var p10 := Vector3(-0.5, n1.y * r, n1.z * r)
+		var p11 := Vector3(0.5, n1.y * r, n1.z * r)
+		_st_quad_n(st, p00, n0, p10, n1, p11, n1, p01, n0)
+	# end caps (small; visible on free tube ends over corners)
+	for xe in [-0.5, 0.5]:
+		var nx := Vector3(-1.0 if xe < 0.0 else 1.0, 0.0, 0.0)
+		for i in segs:
+			var a0 := TAU * float(i) / float(segs)
+			var a1 := TAU * float(i + 1) / float(segs)
+			var c := Vector3(xe, 0.0, 0.0)
+			var q0 := Vector3(xe, cos(a0) * r, sin(a0) * r)
+			var q1 := Vector3(xe, cos(a1) * r, sin(a1) * r)
+			_st_tri(st, c, q0, q1, nx)
 	return _kit_commit(st, mat)
 
 
@@ -1051,23 +1398,60 @@ func _plan_neon_trims(spec: Dictionary, rng: RandomNumberGenerator, items: Dicti
 	var origin: Vector3 = spec.origin
 	var base_y := origin.y
 	var face := Transform3D(spec.basis, origin)
-	# trim along the parapet / roof edge on some buildings
-	if rng.randf() < 0.34:
-		var roof_col: Color = NEON_COLORS[rng.randi() % NEON_COLORS.size()]
-		items["FacadeNeonTrims"].append([s,
-			_kit_xf(face, Vector3(0.0, h + 0.45, 0.13), Vector3(maxf(w - 0.14, 0.5), 1.0, 1.0)),
-			roof_col])
-	# and along one floor ledge on some others
 	var floor_count := 0
 	while WINDOW_BOTTOM + float(floor_count) * WINDOW_H <= base_y + h - 0.06:
 		floor_count += 1
-	if floor_count > 0 and rng.randf() < 0.24:
+	if bool(spec.get("neon", false)):
+		# neon building: roof edge + both vertical front corners + 1-2 floor-grid ledges
+		var col: Color = spec.neon_col
+		var code: int = int(spec.get("ledge_code", 0))
+		items["FacadeNeonTrims"].append([s,
+			_kit_xf(face, Vector3(0.0, h + ROOF_TUBE_OFF, TUBE_Z), Vector3(maxf(w - 0.16, 0.5), 1.0, 1.0)),
+			col])
+		var top_local := h + ROOF_TUBE_OFF
+		var v_len := maxf(top_local - 0.08, 0.5)
+		var rot_z := Basis(Vector3.BACK, PI * 0.5)
+		for cx_sign in [-1.0, 1.0]:
+			items["FacadeNeonTrims"].append([s,
+				_kit_xf(face, Vector3(cx_sign * (w * 0.5 - 0.085), 0.08 + v_len * 0.5, TUBE_Z),
+					Vector3(v_len, 1.0, 1.0), rot_z),
+				col])
+		var rows: Array = []
+		if code == 0:
+			rows = [0]
+		elif code == 1:
+			rows = [1]
+		elif code == 2:
+			rows = [0, 2]
+		elif code == 3:
+			rows = [0, 3]
+		else:
+			rows = [1, 3]
+		for row in rows:
+			if int(row) < floor_count:
+				var ly := WINDOW_BOTTOM + float(row) * WINDOW_H - base_y - 0.015
+				items["FacadeNeonTrims"].append([s,
+					_kit_xf(face, Vector3(0.0, ly, TUBE_Z - 0.01), Vector3(maxf(w - 0.18, 0.5), 1.0, 1.0)),
+					col])
+		return
+	# ordinary buildings: a sparse single-colour trim on some roof edges / ledges
+	var roof_want := rng.randf() < 0.16
+	var ledge_want := rng.randf() < 0.12 and floor_count > 0
+	if not roof_want and not ledge_want:
+		return
+	var picked := _pick_neon_color(rng, -1)
+	var trim_col: Color = picked[0]
+	if roof_want:
+		items["FacadeNeonTrims"].append([s,
+			_kit_xf(face, Vector3(0.0, h + ROOF_TUBE_OFF, TUBE_Z), Vector3(maxf(w - 0.14, 0.5), 1.0, 1.0)),
+			trim_col])
+	if ledge_want:
 		var k := rng.randi_range(0, floor_count - 1)
 		var floor_world := WINDOW_BOTTOM + float(k) * WINDOW_H
-		var ledge_col: Color = NEON_COLORS[rng.randi() % NEON_COLORS.size()]
 		items["FacadeNeonTrims"].append([s,
-			_kit_xf(face, Vector3(0.0, floor_world - base_y - 0.015, 0.125), Vector3(maxf(w - 0.18, 0.5), 1.0, 1.0)),
-			ledge_col])
+			_kit_xf(face, Vector3(0.0, floor_world - base_y - 0.015, TUBE_Z - 0.01),
+				Vector3(maxf(w - 0.18, 0.5), 1.0, 1.0)),
+			trim_col])
 
 
 func _make_jharokha_mesh() -> ArrayMesh:
@@ -1125,7 +1509,10 @@ func _build_facade_kit(specs: Array) -> void:
 		if items.is_empty():
 			continue
 		var mesh: Mesh = kit_meshes[key]
-		_chunked_multimesh(mesh, items, key, true, KIT_VIS_RANGE, false)
+		var vis := KIT_VIS_RANGE
+		if key == "FacadeNeonTrims":
+			vis = 420.0 # building outlines read further down the street
+		_chunked_multimesh(mesh, items, key, true, vis, false)
 
 
 func _plan_facade_kit(spec: Dictionary, rng: RandomNumberGenerator, items: Dictionary) -> void:
@@ -2140,6 +2527,7 @@ func _build_trees() -> void:
 				var y0 := route.height_at(s) + 0.2
 				var sc := rng.randf_range(0.8, 1.25)
 				var yaw := rng.randf_range(0.0, TAU)
+				_tree_spots.append([s, 0 if side > 0.0 else 1])
 				trunk_items.append([s, Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(sc, sc, sc)), Vector3(fr.x, y0 + 1.6 * sc, fr.z))])
 				canopy_items.append([s, Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(1.35 * sc, 1.15 * sc, 1.35 * sc)), Vector3(fr.x, y0 + (3.2 + 1.3) * sc, fr.z))])
 			s += rng.randf_range(16.0, 34.0)
@@ -2582,7 +2970,7 @@ func _build_glow_pools() -> void:
 			var pool_alpha := (0.3 if side == 0 else 0.2) if route.divided else (0.26 if side == 0 else 0.0)
 			pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(1.0, 0.72, 0.42, pool_alpha))
 
-	# neon spill washes along both kerbs
+	# neon spill washes along both kerbs (coloured by a neon building when one is alongside)
 	var spills: Array = []
 	var s := 24.0
 	while s < route.L - 20.0:
@@ -2590,13 +2978,37 @@ func _build_glow_pools() -> void:
 			var fr := route.frame_at(s, 0.0)
 			var y := route.height_at(s) + 0.04
 			var c1: Color = SPILL_COLORS[_rng.randi() % SPILL_COLORS.size()]
+			var a1 := 0.34
+			var n1 := _neon_near_color(s, 0, 12.0)
+			if n1.a > 0.0:
+				c1 = n1
+				a1 = 0.44
 			var p1 := route.frame_at(s, route.road_half - 0.8)
-			spills.append([Vector3(p1.x, y, p1.z), Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(_rng.randf_range(4.6, 6.6), 1.0, _rng.randf_range(4.6, 6.8))), Color(c1.r, c1.g, c1.b, 0.34)])
+			spills.append([Vector3(p1.x, y, p1.z), Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(_rng.randf_range(4.6, 6.6), 1.0, _rng.randf_range(4.6, 6.8))), Color(c1.r, c1.g, c1.b, a1)])
 			if _rng.randf() < 0.7:
 				var c2: Color = SPILL_COLORS[_rng.randi() % SPILL_COLORS.size()]
+				var a2 := 0.2
+				var n2 := _neon_near_color(s - 9.0, 1, 12.0)
+				if n2.a > 0.0:
+					c2 = n2
+					a2 = 0.28
 				var p2 := route.frame_at(s - 9.0, -route.right + 0.4)
-				spills.append([Vector3(p2.x, y, p2.z), Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(_rng.randf_range(4.6, 6.6), 1.0, _rng.randf_range(4.6, 6.8))), Color(c2.r, c2.g, c2.b, 0.2)])
+				spills.append([Vector3(p2.x, y, p2.z), Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(_rng.randf_range(4.6, 6.6), 1.0, _rng.randf_range(4.6, 6.8))), Color(c2.r, c2.g, c2.b, a2)])
 		s += 22.0
+	# extra coloured road-edge washes right in front of every neon building
+	for ns in _neon_spots:
+		var sm: float = float(ns.s)
+		if route.height_at(sm) <= -0.05:
+			continue
+		var side_i := int(ns.side)
+		var frn := route.frame_at(sm, 0.0)
+		var yn := route.height_at(sm) + 0.045
+		var pn := route.frame_at(sm, route.road_half - 1.3) if side_i == 0 else route.frame_at(sm, -(route.right - 1.3))
+		var ncol: Color = ns.color
+		var span_w := clampf(float(ns.s1) - float(ns.s0), 6.0, 24.0)
+		spills.append([Vector3(pn.x, yn, pn.z),
+			Basis(Vector3.UP, frn.a) * Basis.from_scale(Vector3(5.2, 1.0, span_w * 0.85)),
+			Color(ncol.r, ncol.g, ncol.b, 0.36)])
 	# warm pools down the side-street arms so the openings read at night
 	for arm in _arm_spots:
 		var aa: float = arm.a

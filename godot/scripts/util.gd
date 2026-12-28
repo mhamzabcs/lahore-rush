@@ -132,19 +132,19 @@ static func make_night_env_tex() -> ImageTexture:
 	for y in h:
 		var v := float(y) / float(h - 1)
 		var elev := (0.5 - v) * PI
-		var c := Color(0.012, 0.022, 0.05)
+		var c := Color(0.05, 0.035, 0.075)
 		if elev >= 0.0:
 			var t := clampf(1.0 - elev / (PI * 0.5), 0.0, 1.0)
-			c = Color(0.012, 0.022, 0.05).lerp(Color(0.06, 0.1, 0.2), t * t)
+			c = Color(0.05, 0.035, 0.075).lerp(Color(0.14, 0.085, 0.105), t * t)
 		else:
 			var t := clampf(-elev / (PI * 0.5), 0.0, 1.0)
-			c = Color(0.035, 0.055, 0.1).lerp(Color(0.015, 0.022, 0.04), t)
+			c = Color(0.085, 0.058, 0.085).lerp(Color(0.032, 0.026, 0.04), t)
 		for x in w:
 			img.set_pixel(x, y, c)
 
 	var palette: Array[Color] = [
-		Color(0.15, 0.8, 1.0), Color(0.2, 0.45, 1.0), Color(1.0, 0.22, 0.62),
-		Color(1.0, 0.62, 0.18), Color(0.9, 0.95, 1.0), Color(0.2, 1.0, 0.75),
+		Color(0.06, 0.86, 0.84), Color(0.16, 0.36, 1.0), Color(1.0, 0.12, 0.56),
+		Color(1.0, 0.56, 0.10), Color(0.58, 0.24, 1.0), Color(0.92, 0.14, 0.62),
 	]
 	var add_rect := func(x0: int, y0: int, x1: int, y1: int, col: Color, intensity: float) -> void:
 		x0 = clampi(x0, 0, w - 1); x1 = clampi(x1, 0, w - 1)
@@ -166,9 +166,9 @@ static func make_night_env_tex() -> ImageTexture:
 	for y in range(int(h * 0.5) - 26, int(h * 0.5) + 8):
 		for x in w:
 			var base := img.get_pixel(x, y)
-			base.r = minf(1.0, base.r + 0.035)
-			base.g = minf(1.0, base.g + 0.055)
-			base.b = minf(1.0, base.b + 0.10)
+			base.r = minf(1.0, base.r + 0.075)
+			base.g = minf(1.0, base.g + 0.045)
+			base.b = minf(1.0, base.b + 0.045)
 			img.set_pixel(x, y, base)
 	for i in 60:
 		var cx := rng.randi_range(0, w - 1)
@@ -177,4 +177,5 @@ static func make_night_env_tex() -> ImageTexture:
 		var rh := rng.randi_range(1, 3)
 		var col: Color = palette[rng.randi() % palette.size()]
 		add_rect.call(cx - rw, cy - rh, cx + rw, cy + rh, col, rng.randf_range(0.12, 0.4))
+	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
