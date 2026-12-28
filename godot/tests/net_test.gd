@@ -535,8 +535,69 @@ func _test_relay() -> void:
 	await _frames(4)
 	_check(st1.leaves >= 1, "host leaves cleanly")
 
+	# dropped sockets: guest auto-rejoins the lobby, host exits cleanly, mid-race drop leaves the race
+	var st6 := StubMain.new("rahbar")
+	var st7 := StubMain.new("rahbar")
+	var st8 := StubMain.new("rahbar")
+	root.add_child(st6)
+	root.add_child(st7)
+	root.add_child(st8)
+	var n6 = _make_net(st6)
+	var n7 = _make_net(st7)
+	var n8 = _make_net(st8)
+	n6.name_input = "HOSTY"
+	n7.name_input = "GUESTY"
+	n8.name_input = "RACER"
+	n6.create_room()
+	ok = await _wait_until(func(): return n6.in_lobby and n6.code.length() == 4)
+	var code2: String = n6.code
+	n7.code_input = code2
+	n7.join_room()
+	ok = await _wait_until(func(): return n7.in_lobby and n6.players.size() == 2)
+	var old_guest_id: String = n7.you
+	n7.ws.close()
+	ok = await _wait_until(func(): return n7.in_lobby and n7.connected and n7.status_kind == "ok" and n7.you != "" and n7.you != old_guest_id and n6.players.size() == 2 and n7.players.size() == 2, 900)
+	_check(ok and n7.code == code2 and n7.status_kind == "ok", "guest dropped in the lobby auto-rejoins room %s with a fresh id (%s)" % [code2, n7.status])
+	n6.ws.close()
+	ok = await _wait_until(func(): return st6.leaves >= 1 and not n6.in_lobby and n6.ui_open and n6.status_kind == "error" and not n6.connected, 600)
+	_check(ok and n6.status.contains("Disconnected"), "host dropped off the relay returns to the form with a clear error (%s)" % n6.status)
+	n7.leave()
+	await _frames(4)
+	# mid-race drop: guest leaves the online race with a disconnect status
+	n6.create_room()
+	ok = await _wait_until(func(): return n6.in_lobby and n6.code.length() == 4)
+	var code3: String = n6.code
+	n8.code_input = code3
+	n8.join_room()
+	ok = await _wait_until(func(): return n8.in_lobby and n6.players.size() == 2)
+	n6.send_start()
+	ok = await _wait_until(func(): return st8.starts.size() == 1 and n8.racing, 600)
+	n8.ws.close()
+	ok = await _wait_until(func(): return st8.leaves >= 1 and not n8.racing and n8.ui_open and n8.status_kind == "error" and not n8.connected, 900)
+	_check(ok and n8.status.contains("Disconnected"), "guest dropped mid-race leaves the race with a disconnect status (%s)" % n8.status)
+	n6.leave()
+	n7.queue_free()
+	n8.queue_free()
+	for st in [st6, st7, st8]:
+		st.queue_free()
+	await _frames(4)
+
+	# unreachable relay: retries a few times before showing the error
+	OS.set_environment("LR_SERVER", "ws://127.0.0.1:18099")
+	var st9 := StubMain.new("rahbar")
+	root.add_child(st9)
+	var n9 = _make_net(st9)
+	n9.create_room()
+	ok = await _wait_until(func(): return n9.status.contains("retrying"), 300)
+	_check(ok and n9.status_kind == "info", "unreachable relay shows a retrying status (%s)" % n9.status)
+	ok = await _wait_until(func(): return n9.status_kind == "error" and n9.status.contains("Connection failed"), 600)
+	_check(ok and n9.ui_open and not n9.connected, "unreachable relay gives up after retries with a clear failure status (%s)" % n9.status)
+	OS.set_environment("LR_SERVER", "ws://127.0.0.1:%d" % port)
+	n9.queue_free()
+	st9.queue_free()
+
 	# cleanup
-	for n in [n1, n2, n3, n4, n5]:
+	for n in [n1, n2, n3, n4, n5, n6]:
 		n.queue_free()
 	for st in [st1, st2, st3, st4, st5]:
 		st.queue_free()

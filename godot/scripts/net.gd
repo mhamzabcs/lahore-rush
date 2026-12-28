@@ -11,6 +11,8 @@ const NET_COLORS := [
 ]
 const MAX_PLAYERS := 8
 const MAP_IDS := ["rahbar", "city"]
+const MAX_RETRIES := 3
+const RETRY_DELAY := 0.35
 
 var main # scripts/main.gd
 var ws: WebSocketPeer = null
@@ -35,6 +37,12 @@ var send_t := 0.0
 var traffic_t := 0.0
 var traffic_n := 0
 var pending_action := ""
+var _pending_code := ""
+var _pending_name := ""
+var _retries_left := 0
+var _retry_wait := -1.0
+var _rejoining := false
+var _rejoin_code := ""
 
 # form state (title online panel)
 var name_input := "PLAYER"
@@ -97,23 +105,22 @@ func close_socket() -> void:
 	if ws != null:
 		_closing = true
 		ws.close()
-	ws = null
-	connected = false
-	_was_open = false
-	in_lobby = false
-	code = ""
-	you = ""
-	host = ""
-	players = []
-	started = false
-	pending_action = ""
+	_cancel_retries()
+	was_open_reset()
+	_pending_code = ""
+	_pending_name = ""
+	_rejoining = false
+	_rejoin_code = ""
 
 
-func connect_server(action: String) -> void:
-	close_socket()
-	status = "Connecting…"
-	status_kind = "info"
+func _cancel_retries() -> void:
+	_retries_left = 0
+	_retry_wait = -1.0
+
+
+func _open_socket() -> void:
 	_closing = false
+	_was_open = false
 	var w := WebSocketPeer.new()
 	if "outbound_buffer_size" in w:
 		w.set("outbound_buffer_size", 131072)
@@ -121,11 +128,50 @@ func connect_server(action: String) -> void:
 	var err := w.connect_to_url(ws_url())
 	if err != OK:
 		ws = null
-		status = "Could not connect to %s" % ws_url()
-		status_kind = "error"
+		_on_connect_failed()
 		return
 	ws = w
+
+
+func _open_with_retries(action: String, code_s := "", name_s := "", tries := MAX_RETRIES) -> void:
 	pending_action = action
+	_pending_code = code_s
+	_pending_name = name_s
+	_retries_left = tries
+	_retry_wait = -1.0
+	if action == "rejoin":
+		_rejoining = true
+		_rejoin_code = code_s
+	_open_socket()
+
+
+func _on_connect_failed() -> void:
+	if _retries_left > 0:
+		_retries_left -= 1
+		_retry_wait = RETRY_DELAY
+		status = ("Connection lost — reconnecting to room %s…" % _rejoin_code) if _rejoining else "Cannot reach the relay — retrying…"
+		status_kind = "info"
+		return
+	if _rejoining:
+		var rc := _rejoin_code
+		_rejoining = false
+		leave("Disconnected from the relay — room %s closed." % rc)
+		ui_open = true
+		return
+	was_open_reset()
+	_pending_code = ""
+	_pending_name = ""
+	if main != null and main.race_state == "title":
+		ui_open = true
+	status = "Connection failed — is server.js running? (node server.js → %s)" % ws_url()
+	status_kind = "error"
+
+
+func connect_server(action: String) -> void:
+	close_socket()
+	status = "Connecting…"
+	status_kind = "info"
+	_open_with_retries(action)
 
 
 func create_room() -> void:
@@ -182,6 +228,11 @@ func racer_leave() -> void:
 # ============================================================ polling / timers
 
 func tick(dt: float) -> void:
+	if _retry_wait >= 0.0:
+		_retry_wait -= dt
+		if _retry_wait <= 0.0:
+			_retry_wait = -1.0
+			_open_socket()
 	_poll_socket()
 	if not racing:
 		return
@@ -213,10 +264,14 @@ func _poll_socket() -> void:
 			if pending_action != "":
 				var a := pending_action
 				pending_action = ""
+				var nm := _pending_name if _pending_name != "" else name_val()
 				if a == "create":
-					send({"t": "create", "name": name_val(), "map": main.MAP_NAME()})
+					send({"t": "create", "name": nm, "map": main.MAP_NAME()})
 				elif a == "join":
-					send({"t": "join", "code": code_input.strip_edges().to_upper(), "name": name_val()})
+					var c := _pending_code if _pending_code != "" else code_input.strip_edges().to_upper()
+					send({"t": "join", "code": c, "name": nm})
+				elif a == "rejoin":
+					send({"t": "join", "code": _pending_code, "name": nm})
 		while ws != null and ws.get_ready_state() == WebSocketPeer.STATE_OPEN and ws.get_available_packet_count() > 0:
 			var sock := ws
 			var pkt := sock.get_packet()
@@ -231,19 +286,68 @@ func _poll_socket() -> void:
 			_closing = false
 			ws = null
 			return
-		# unexpected close (or the first connection failed)
+		# unexpected close (or a connect attempt failed before opening)
 		var had_open := _was_open
-		was_open_reset()
+		var tries := _retries_left
+		var act := pending_action
+		var pcode := _pending_code
+		var pname := _pending_name
+		ws = null
+		connected = false
+		_was_open = false
+		pending_action = ""
 		if racing:
 			leave("Disconnected from the relay. Start it with node server.js → ws://localhost:8080")
 			ui_open = true
-		elif main != null and main.race_state == "title":
+			return
+		# guest dropped while waiting in the lobby / mid-reconnect: auto-rejoin the same room
+		var lost_lobby := in_lobby and code != "" and you != "" and host != "" and you != host
+		if had_open and lost_lobby:
+			var rc0 := code
+			var rname := name_val()
+			was_open_reset()
+			_pending_code = ""
+			_pending_name = ""
+			status = "Connection lost — reconnecting to room %s…" % rc0
+			status_kind = "info"
 			ui_open = true
-			status_kind = "error"
-			if had_open:
-				status = "Disconnected. Start the server with node server.js and open ws://localhost:8080 (or set LR_SERVER)."
+			_open_with_retries("rejoin", rc0, rname)
+			return
+		if not had_open and tries > 0:
+			_retries_left = tries - 1
+			_retry_wait = RETRY_DELAY
+			pending_action = act
+			_pending_code = pcode
+			_pending_name = pname
+			if _rejoining:
+				status = "Connection lost — reconnecting to room %s…" % _rejoin_code
 			else:
-				status = "Connection failed — is server.js running? (node server.js → %s)" % ws_url()
+				status = "Cannot reach the relay — retrying…"
+			status_kind = "info"
+			return
+		if _rejoining:
+			var rc := _rejoin_code
+			_rejoining = false
+			leave("Disconnected from the relay — room %s closed." % rc)
+			ui_open = true
+			return
+		if had_open:
+			var had_lobby := in_lobby
+			was_open_reset()
+			_pending_code = ""
+			_pending_name = ""
+			if had_lobby:
+				leave("Disconnected from the relay. Start it with node server.js and open ws://localhost:8080 (or set LR_SERVER).")
+				ui_open = true
+				return
+		else:
+			was_open_reset()
+			_pending_code = ""
+			_pending_name = ""
+		if main != null and main.race_state == "title":
+			ui_open = true
+			status = "Connection failed — is server.js running? (node server.js → %s)" % ws_url()
+			status_kind = "error"
 
 
 func was_open_reset() -> void:
@@ -292,7 +396,17 @@ func _on_msg(m: Dictionary) -> void:
 		if i_am_in and main != null and main.race_state == "title" and not racing:
 			in_lobby = true
 			ui_open = true
+			if _rejoining:
+				_rejoining = false
+				status = "Reconnected to room %s." % code
+				status_kind = "ok"
 	elif t == "error":
+		if _rejoining:
+			var rc := _rejoin_code
+			_rejoining = false
+			leave("Disconnected from the relay — room %s closed." % rc)
+			ui_open = true
+			return
 		status = String(m.get("msg", "Something went wrong."))
 		status_kind = "error"
 	elif t == "start":

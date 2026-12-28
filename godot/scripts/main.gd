@@ -268,6 +268,8 @@ func _build_car() -> void:
 	sk.set_script(load("res://scripts/skids.gd"))
 	add_child(sk)
 	skids = sk
+	if world != null:
+		world.exclude_from_mirror(sk)
 
 
 func _build_camera() -> void:

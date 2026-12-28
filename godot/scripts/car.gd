@@ -848,6 +848,8 @@ func _build_lights() -> void:
 	_head_beam_mat.albedo_color = Color(0.6, 0.83, 1.2)
 	_head_beam_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var beam := MeshInstance3D.new()
+	beam.name = "HeadlightBeam"
+	beam.layers = 2 # road decal: main camera only (skipped by the wet-road mirror pass)
 	var beam_mesh := PlaneMesh.new()
 	beam_mesh.size = Vector2(11.5, 34.0)
 	beam_mesh.material = _head_beam_mat
@@ -877,6 +879,8 @@ func _build_lights() -> void:
 	_tail_glow_mat.albedo_texture = glow_tex
 	_tail_glow_mat.albedo_color = Color(0.23, 0.014, 0.032)
 	var tail_pool := MeshInstance3D.new()
+	tail_pool.name = "TailPool"
+	tail_pool.layers = 2
 	var tp_mesh := PlaneMesh.new()
 	tp_mesh.size = Vector2(3.3, 5.0)
 	tp_mesh.material = _tail_glow_mat
@@ -923,6 +927,7 @@ func _build_flames() -> void:
 	pool.position = Vector3(0.0, 0.055, 3.65)
 	pool.visible = false
 	pool.name = "FlamePool"
+	pool.layers = 2
 	_flames.append(pool) # index 0: road pool
 	_visual.add_child(pool)
 

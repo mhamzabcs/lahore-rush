@@ -142,8 +142,36 @@ Captures go to `godot/captures/` (git-ignored).
   Minar-e-Pakistan landmark in Iqbal Park on Old City (tapering tower, balcony, dome, gold finial +
   crescent, aura, floodlight; buildings cleared around the park) and instanced street trees
   (clear of arms / crossings / halts / underpass).
-- **Phase 7 — next**: keep polishing (e.g. volumetric lamp shafts / wet-road planar reflections
-  parity, foam/carts/turn signs, online reconnect).
+- **Phase 7 — done (volumetric shafts, wet-road mirror, direction signs/carts, reconnect)**:
+  - **Volumetric lamp shafts**: additive warm cones under the street lamp heads near the player
+    (pool of 10 following the pooled lamp lights) rendered by a spatial shader — soft view-angle
+    edges, falloff along the cone and near-camera fade, working in both Forward+ and the Web
+    Compatibility renderer.
+  - **Wet-road planar reflection**: `shaders/wet_asphalt.gdshader` replaces the plain asphalt
+    material on all road ribbons and side-street slips — same asphalt texture/roughness plus a damp
+    film, puddle/grit masks, roughness response and a 9-tap projective reflection sampled from a
+    half-res `SubViewport` mirror camera rendered from the tangent road plane under the player
+    (follows underpass/ramp grade, disables when the camera is below the plane). Road surfaces,
+    markings, zebra/finish decals, lamp/neon pools, car headlight beam / tail pool / exhaust pool,
+    traffic/rival contact shadows and skid marks are on layer 2 (main camera only, mirror camera
+    excludes bit 2) so the mirror pass never draws ground decals.
+  - **Green direction signs**: `MAP.signs` + turn-ahead signs derived from `MAP.turns` (filtered
+    like the web), with post + arm, white-rimmed green panel, Label3D destination lines and
+    procedural white arrow meshes (straight / left / U-turn / roundabout) — `RoadSign%d`.
+  - **Fruit carts**: 133 instanced kerbside carts (wood body, iron wheels, corner poles, tinted
+    cloth canopies, glowing bulb) with warm light pools, kept clear of side-street arms, bus
+    halts, zebra crossings, traffic lights and the gate; street trees now also skip cart and
+    roadside-sign spots.
+  - **Online reconnect**: `net.gd` retries failed connections (3 × 0.35 s, status “Cannot reach
+    the relay — retrying…”) before reporting failure; a guest whose socket drops in the lobby
+    automatically reconnects and rejoins the same room code/name (fresh relay id, status
+    “Reconnected to room XXXX.”); a guest dropped mid-race, a host dropped from the relay, or a
+    room closed by a relay restart all exit cleanly to the title/form with a clear disconnect
+    status. `tests/net_test.gd` covers guest lobby auto-rejoin, host drop, mid-race drop and the
+    unreachable-relay retry sequence. `smoke_test.gd` asserts signs, carts, lamp shafts, the
+    reflection rig and road-decal layers.
+- **Phase 8 — next**: keep polishing (e.g. remaining street props like chai tables/crates/bikes,
+  wet-road rain shimmer/weather API, sign texture parity via generated atlas, replay/highlights).
 
 ## Exports
 
@@ -241,13 +269,13 @@ godot/
 │   ├── hud_overlays.gd  title / pause / result cards + global keys & clicks (Enter, P, R, M, Left/Right)
 │   ├── hud_vignette.gd  soft lens vignette over the 3D view
 │   └── util.gd          JRUtil: damp/damp_angle + procedural radial/beam/flame textures + night env panorama
-├── shaders/             facade / sign / glow_quad (see Phase 1 notes)
+├── shaders/             facade / sign / glow_quad / wet_asphalt (road mirror shader; lamp shafts shader inline in city_world)
 ├── assets/
 │   ├── data/maps.json   exported from ../src/05_maps.js by tools/export_map.mjs (+ checkpoints, finishS, L, N)
 │   ├── models/          car.glb + traffic hatch/rickshaw/truck/bus.glb (copied from ../assets)
 │   └── audio/           engine/*.mp3 (V8 loops), voice/*.mp3 (3-2-1-GO), sfx/infantry_dying.mp3 (scream)
 ├── tests/
-│   ├── smoke_test.gd    input map, main scene boots, 120 Hz, route + traffic + 8 gantries
+│   ├── smoke_test.gd    input map, main scene boots, 120 Hz, route + traffic + 8 gantries + landmarks/furniture/wet rig
 │   ├── route_test.gd    exported maps, centreline, road_at<->world_to_road round-trip, underpass/bridge heights
 │   ├── bounds_test.gd   route kerb clamp on the real road: stays on carriageway, straightens, keeps driving
 │   ├── race_test.gd     title -> Enter -> countdown lock -> GO -> checkpoints/callouts/score -> FINISHED -> result -> Enter restart -> P pause

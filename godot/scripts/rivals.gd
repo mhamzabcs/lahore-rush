@@ -344,6 +344,7 @@ func _make_racer_visual(r: Racer) -> Node3D:
 		r.wheels.append({"pivot": pivot, "spin": spin, "front": front})
 	# contact shadow on the road
 	var sh := MeshInstance3D.new()
+	sh.layers = 2
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(2.6, 4.8)
 	pm.material = _shadow_mat

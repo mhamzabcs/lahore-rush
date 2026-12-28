@@ -280,6 +280,7 @@ func _make_vehicle_node(kind: String, vi: int) -> Node3D:
 	node.add_child(mi)
 	# soft contact shadow blob on the road
 	var sh := MeshInstance3D.new()
+	sh.layers = 2 # contact shadow decal: skipped by the wet-road mirror pass
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(def.w + 0.7, def.l + 0.8)
 	pm.material = _shadow_mat

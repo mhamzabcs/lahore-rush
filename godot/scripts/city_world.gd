@@ -31,9 +31,25 @@ var _sign_spots: Array = [] # sorted by s: [{s, pos, color}]
 var _lamp_center := -99999
 var _arm_spots: Array = [] # side-street arms that open at street level
 var _extra_pools: Array = [] # light pools appended by furniture/landmarks: [pos, basis, color]
+var _cart_spots: Array = [] # [s, side] of fruit carts for tree spacing
+var _road_sign_spots: Array = [] # [s, side] of roadside direction signs for tree spacing
+var _lamp_shafts: Array[MeshInstance3D] = []
+# wet-road planar reflection rig (half-res mirror camera -> shader in shaders/wet_asphalt.gdshader)
+var _refl_vp: SubViewport
+var _refl_cam: Camera3D
+var _wet_shader: ShaderMaterial
+var _wet_time := 0.0
+var _refl_size := Vector2i.ZERO
+const MIRROR_EXCLUDED := [
+	"AsphaltOncoming", "AsphaltMedian", "AsphaltRace", "AsphaltRoad", "Median", "MedianKerbL", "MedianKerbR",
+	"PavementLeft", "PavementRight", "KerbLeft", "KerbRight",
+	"LineMedianEdge", "LineKerbEdge", "LineOncomingMedianEdge", "LineOncomingKerbEdge", "LaneDashes",
+	"ZebraCrossings", "FinishCheckerLight", "FinishCheckerDark",
+	"SideStreetArms", "SideStreetAsphalt", "LampPools", "NeonSpills",
+]
 
 # materials shared across builders
-var _asphalt_mat: StandardMaterial3D
+var _asphalt_mat: ShaderMaterial
 var _concrete_mat: StandardMaterial3D
 var _kerb_mat: StandardMaterial3D
 var _paint_mat: StandardMaterial3D
@@ -57,9 +73,11 @@ func _ready() -> void:
 	_build_underpass_lamps()
 	_build_furniture()
 	_build_lamps()
+	_build_lamp_shafts()
 	_build_glow_pools()
 	_build_gantry_frames()
 	_build_sign_lights()
+	_setup_wet_reflection()
 	print("city built: %s  L=%.0f m  lamps=%d  signs=%d  arms=%d" % [route.name, route.L, _lamps.size(), _sign_spots.size(), _arm_spots.size()])
 
 
@@ -135,16 +153,15 @@ func _std_mat(albedo: Color, metallic: float, roughness: float) -> StandardMater
 
 
 func _make_materials() -> void:
-	_asphalt_mat = StandardMaterial3D.new()
-	_asphalt_mat.albedo_color = Color(0.37, 0.43, 0.53)
-	_asphalt_mat.albedo_texture = _make_asphalt_tex()
-	_asphalt_mat.roughness = 1.0
-	_asphalt_mat.roughness_texture = _make_rough_tex()
-	_asphalt_mat.metallic = 0.32
-	_asphalt_mat.metallic_specular = 0.72
-	_asphalt_mat.uv1_scale = Vector3(4.0, 1.0, 1.0)
-	_asphalt_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
-	_asphalt_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_asphalt_mat = ShaderMaterial.new()
+	_asphalt_mat.shader = load("res://shaders/wet_asphalt.gdshader")
+	_asphalt_mat.set_shader_parameter("albedo_tex", _make_asphalt_tex())
+	_asphalt_mat.set_shader_parameter("rough_tex", _make_rough_tex())
+	_asphalt_mat.set_shader_parameter("albedo_tint", Color(0.37, 0.43, 0.53))
+	_asphalt_mat.set_shader_parameter("metallic", 0.32)
+	_asphalt_mat.set_shader_parameter("specular", 0.72)
+	_asphalt_mat.set_shader_parameter("wetness", 0.75)
+	_wet_shader = _asphalt_mat
 	_concrete_mat = _std_mat(Color(0.13, 0.16, 0.23), 0.05, 0.72)
 	_concrete_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_kerb_mat = _std_mat(Color(0.26, 0.31, 0.4), 0.05, 0.6)
@@ -734,6 +751,8 @@ func _build_furniture() -> void:
 	_build_billboards()
 	_build_bazaar_bulbs()
 	_build_minar()
+	_build_road_signs()
+	_build_fruit_carts()
 	_build_trees()
 
 
@@ -1415,6 +1434,16 @@ func _build_trees() -> void:
 						ok = false
 						break
 			if ok:
+				for cs in _cart_spots:
+					if int(cs[1]) == int(side) and absf(float(cs[0]) - s) < 4.0:
+						ok = false
+						break
+			if ok:
+				for rs in _road_sign_spots:
+					if (int(rs[1]) == 0 or int(rs[1]) == int(side)) and absf(float(rs[0]) - s) < 4.0:
+						ok = false
+						break
+			if ok:
 				var d: float = (rh + 2.4) * side if side > 0.0 else -(rt + 2.4)
 				var fr := route.frame_at(s, d)
 				var y0 := route.height_at(s) + 0.2
@@ -1452,6 +1481,328 @@ func _build_trees() -> void:
 	cmm.name = "TreeCanopies"
 	for i in canopy_xf.size():
 		cmm.multimesh.set_instance_transform(i, canopy_xf[i])
+
+
+
+# ============================================================ green direction signs, fruit carts, volumetric lamp shafts (web 10_world.js)
+
+func _build_lamp_shafts() -> void:
+	# soft additive light cones under the street lamp heads near the player (pool of 10, follow the lamp pool)
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled, fog_disabled;
+uniform vec3 tint = vec3(1.0, 0.58, 0.27);
+uniform float strength = 0.3;
+varying float h;
+void vertex() {
+	h = clamp(VERTEX.y / 7.9 + 0.5, 0.0, 1.0);
+}
+void fragment() {
+	float ndv = abs(dot(normalize(NORMAL), normalize(VIEW)));
+	float edge = ndv * ndv;
+	float fall = pow(h, 1.6) * smoothstep(0.0, 0.04, h);
+	float near_fade = smoothstep(2.0, 9.0, length(VERTEX));
+	ALBEDO = tint;
+	ALPHA = strength * edge * fall * near_fade;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.22
+	cone.bottom_radius = 2.7
+	cone.height = 7.9
+	cone.radial_segments = 18
+	cone.rings = 1
+	cone.cap_top = false
+	cone.cap_bottom = false
+	cone.material = mat
+	for i in 10:
+		var mi := MeshInstance3D.new()
+		mi.name = "LampShaft%d" % i
+		mi.mesh = cone
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visible = false
+		mi.extra_cull_margin = 200.0
+		add_child(mi)
+		_lamp_shafts.append(mi)
+
+
+func _build_road_signs() -> void:
+	# green direction signs over the road: MAP.signs + turn-ahead signs derived from MAP.turns
+	if route.signs.is_empty() and route.turns.is_empty():
+		return
+	var rh := route.road_half
+	var side_x: float = -route.med * 0.5 if route.divided else -(rh + 1.2)
+	var defs: Array = []
+	for sd in route.signs:
+		if sd is Dictionary:
+			defs.append({"s": float(sd.get("s", 0.0)), "l1": String(sd.get("l1", "")), "l2": String(sd.get("l2", "")), "turn": "S" if route.divided else ""})
+	var turns: Array = route.turns
+	for ti in turns.size():
+		var t: Array = turns[ti]
+		if t.size() < 4:
+			continue
+		var s_t := float(t[0]) - 95.0
+		var prev_end := 0.0
+		if ti > 0 and (turns[ti - 1] as Array).size() > 1:
+			prev_end = float((turns[ti - 1] as Array)[1])
+		if s_t <= 200.0 or s_t <= prev_end:
+			continue
+		var code := String(t[2])
+		var nm := String(t[3])
+		var l1 := nm
+		var l2 := "TURN LEFT"
+		if code == "U":
+			l1 = "U-TURN"
+			l2 = "JOHAR TOWN"
+		elif code == "O":
+			l1 = "ROUNDABOUT"
+			l2 = nm
+		defs.append({"s": s_t, "l1": l1, "l2": l2, "turn": code})
+	var green := StandardMaterial3D.new()
+	green.albedo_color = Color(0.03, 0.3, 0.14)
+	green.emission_enabled = true
+	green.emission = Color(0.03, 0.34, 0.15)
+	green.emission_energy_multiplier = 0.85
+	green.roughness = 0.55
+	var white := StandardMaterial3D.new()
+	white.albedo_color = Color(0.92, 0.94, 0.92)
+	white.emission_enabled = true
+	white.emission = Color(0.9, 0.93, 0.9)
+	white.emission_energy_multiplier = 0.7
+	white.roughness = 0.5
+	var idx := 0
+	for d in defs:
+		var s := float(d.s)
+		if s < 12.0 or s > route.L - 12.0 or absf(route.height_at(s)) > 0.12:
+			continue
+		var y0 := route.height_at(s)
+		var root := Node3D.new()
+		root.name = "RoadSign%d" % idx
+		add_child(root)
+		var fp := route.frame_at(s, side_x)
+		var basis := Basis(Vector3.UP, fp.a)
+		var T := Vector3(sin(fp.a), 0.0, cos(fp.a))
+		var N := Vector3(cos(fp.a), 0.0, -sin(fp.a))
+		# post + arm
+		var post := MeshInstance3D.new()
+		var pm := BoxMesh.new()
+		pm.size = Vector3(0.34, 9.6, 0.34)
+		pm.material = _concrete_mat
+		post.mesh = pm
+		post.transform = Transform3D(basis, Vector3(fp.x, y0 + 4.8, fp.z))
+		root.add_child(post)
+		var arm := MeshInstance3D.new()
+		var am := BoxMesh.new()
+		am.size = Vector3(6.0, 0.22, 0.22)
+		am.material = _dark_metal
+		arm.mesh = am
+		var fa := route.frame_at(s, side_x + 3.0)
+		arm.transform = Transform3D(basis, Vector3(fa.x, y0 + 9.1, fa.z))
+		root.add_child(arm)
+		# panel (white rim board behind the green face) facing approaching traffic
+		_road_sign_spots.append([s, 0.0 if route.divided else -1.0])
+		var pc_fr := route.frame_at(s, side_x + 3.6)
+		var pc := Vector3(pc_fr.x, y0 + 7.3, pc_fr.z) - T * 0.2
+		var lbasis := Basis(-N, Vector3.UP, -T)
+		var rim := MeshInstance3D.new()
+		var rm := BoxMesh.new()
+		rm.size = Vector3(5.76, 2.96, 0.06)
+		rm.material = white
+		rim.mesh = rm
+		rim.transform = Transform3D(lbasis, pc + T * 0.05)
+		root.add_child(rim)
+		var face := MeshInstance3D.new()
+		var fm := BoxMesh.new()
+		fm.size = Vector3(5.56, 2.76, 0.08)
+		fm.material = green
+		face.mesh = fm
+		face.transform = Transform3D(lbasis, pc)
+		root.add_child(face)
+		# text
+		_text_label(String(d.l1), 78, 0.0058, Color(1, 1, 1), Color(0.02, 0.16, 0.07), 10, pc + lbasis.x * (-0.45) + Vector3(0.0, 0.42, 0.0) - T * 0.06, lbasis)
+		_text_label(String(d.l2), 54, 0.0050, Color(1, 1, 1), Color(0.02, 0.16, 0.07), 8, pc + lbasis.x * (-0.45) + Vector3(0.0, -0.32, 0.0) - T * 0.06, lbasis)
+		# arrow icon on the right (white mesh shapes, no font dependency)
+		var ax := pc + lbasis.x * 1.95 - T * 0.07
+		var turn := String(d.turn)
+		var stem_mat := white
+		if turn == "O":
+			var ring := TorusMesh.new()
+			ring.inner_radius = 0.24
+			ring.outer_radius = 0.38
+			ring.rings = 16
+			ring.ring_segments = 6
+			ring.material = stem_mat
+			var rmi := MeshInstance3D.new()
+			rmi.mesh = ring
+			rmi.transform = Transform3D(lbasis, ax)
+			rmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(rmi)
+			var head := _sign_arrow_head(stem_mat)
+			root.add_child(_arrow_part(head, lbasis, ax + lbasis.x * 0.3 + Vector3(0.0, -0.36, 0.0), -0.9))
+		elif turn == "L" or turn == "U":
+			var stem := BoxMesh.new()
+			stem.size = Vector3(0.72, 0.16, 0.05)
+			stem.material = stem_mat
+			var sm := MeshInstance3D.new()
+			sm.mesh = stem
+			sm.transform = Transform3D(lbasis, ax + lbasis.x * 0.16)
+			sm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(sm)
+			var head2 := _sign_arrow_head(stem_mat)
+			root.add_child(_arrow_part(head2, lbasis, ax - lbasis.x * 0.24, PI * 0.5))
+		else:
+			var stem2 := BoxMesh.new()
+			stem2.size = Vector3(0.16, 0.78, 0.05)
+			stem2.material = stem_mat
+			var sm2 := MeshInstance3D.new()
+			sm2.mesh = stem2
+			sm2.transform = Transform3D(lbasis, ax + Vector3(0.0, -0.2, 0.0))
+			sm2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(sm2)
+			var head3 := _sign_arrow_head(stem_mat)
+			root.add_child(_arrow_part(head3, lbasis, ax + Vector3(0.0, 0.36, 0.0), 0.0))
+		idx += 1
+
+
+func _sign_arrow_head(mat: Material) -> MeshInstance3D:
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.34
+	cm.bottom_radius = 0.34
+	cm.height = 0.05
+	cm.radial_segments = 3
+	cm.rings = 1
+	cm.material = mat
+	var mi := MeshInstance3D.new()
+	mi.mesh = cm
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
+
+## orient a triangular prism flat on the sign panel, pointing along +Y rotated by `turn` around the panel normal
+func _arrow_part(part: MeshInstance3D, lbasis: Basis, pos: Vector3, turn: float) -> MeshInstance3D:
+	part.transform = Transform3D(lbasis * Basis(Vector3(0, 0, 1), turn) * Basis(Vector3(1, 0, 0), PI * 0.5), pos)
+	return part
+
+
+func _build_fruit_carts() -> void:
+	# roadside fruit carts on the pavements (instanced body / wheels / poles / canopy / glowing bulb), clear of
+	# crossings, bus stops, arms, traffic lights and the gate
+	var rh := route.road_half
+	var rt := route.right
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 90125
+	var bodies: Array[Transform3D] = []
+	var wheels: Array[Transform3D] = []
+	var poles: Array[Transform3D] = []
+	var canopies: Array[Transform3D] = []
+	var canopy_cols: Array[Color] = []
+	var bulbs: Array[Transform3D] = []
+	var canopy_palette: Array[Color] = [Color(0.72, 0.16, 0.12), Color(0.86, 0.72, 0.36), Color(0.14, 0.5, 0.34), Color(0.85, 0.42, 0.14), Color(0.24, 0.4, 0.72)]
+	for side in [1.0, -1.0]:
+		var s := 36.0 + rng.randf_range(0.0, 22.0)
+		while s < route.L - 30.0:
+			var ok := absf(route.height_at(s)) < 0.05 and rng.randf() > 0.22
+			if ok:
+				for arm in _arm_spots:
+					if int(arm.side) == int(side) and absf(float(arm.s) - s) < float(arm.w) * 0.5 + 7.0:
+						ok = false
+						break
+			if ok and side > 0.0:
+				for h in route.halts:
+					if absf(float(h) - s) < 7.5:
+						ok = false
+						break
+			if ok:
+				for z in route.zebra:
+					if absf(float(z) - s) < 5.0:
+						ok = false
+						break
+			if ok:
+				for lt in route.lights:
+					if absf(float(lt) - s) < 5.0:
+						ok = false
+						break
+			if ok and route.gate is Dictionary and absf(float(route.gate.get("s", -9999.0)) - s) < 9.0:
+				ok = false
+			if ok:
+				_cart_spots.append([s, side])
+				var fr := route.frame_at(s, (rh + 2.85) * side if side > 0.0 else -(rt + 2.85))
+				var y0 := route.height_at(s) + 0.2
+				var yaw: float = fr.a - side * PI * 0.5 + rng.randf_range(-0.12, 0.12)
+				var root := Transform3D(Basis(Vector3.UP, yaw), Vector3(fr.x, y0, fr.z))
+				bodies.append(root * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.68, 0.0)))
+				for wx in [-0.62, 0.62]:
+					wheels.append(root * Transform3D(Basis(Vector3(1, 0, 0), PI * 0.5), Vector3(wx, 0.34, 0.0)))
+				for px in [-0.7, 0.7]:
+					for pz in [-0.4, 0.4]:
+						poles.append(root * Transform3D(Basis.IDENTITY, Vector3(px, 1.92, pz)))
+				canopies.append(root * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.84, 0.0)))
+				canopy_cols.append(canopy_palette[rng.randi() % canopy_palette.size()])
+				bulbs.append(root * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.56, 0.0)))
+				_extra_pools.append([Vector3(fr.x, y0 + 0.04, fr.z), Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(3.8, 1.0, 4.8)), Color(0.42, 0.27, 0.12, 0.5)])
+			s += rng.randf_range(46.0, 86.0)
+	if bodies.is_empty():
+		return
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.26, 0.17, 0.09)
+	wood.roughness = 0.9
+	var body_mesh := BoxMesh.new()
+	body_mesh.size = Vector3(1.5, 0.72, 0.9)
+	body_mesh.material = wood
+	var bmm := _multimesh(body_mesh, bodies.size())
+	bmm.name = "CartBodies"
+	for i in bodies.size():
+		bmm.multimesh.set_instance_transform(i, bodies[i])
+	var tyre := StandardMaterial3D.new()
+	tyre.albedo_color = Color(0.05, 0.05, 0.055)
+	tyre.roughness = 0.95
+	var wheel_mesh := CylinderMesh.new()
+	wheel_mesh.top_radius = 0.34
+	wheel_mesh.bottom_radius = 0.34
+	wheel_mesh.height = 0.08
+	wheel_mesh.radial_segments = 14
+	wheel_mesh.material = tyre
+	var wmm := _multimesh(wheel_mesh, wheels.size())
+	wmm.name = "CartWheels"
+	for i in wheels.size():
+		wmm.multimesh.set_instance_transform(i, wheels[i])
+	var pole_mesh := BoxMesh.new()
+	pole_mesh.size = Vector3(0.05, 1.75, 0.05)
+	pole_mesh.material = _dark_metal
+	var pmm := _multimesh(pole_mesh, poles.size())
+	pmm.name = "CartPoles"
+	for i in poles.size():
+		pmm.multimesh.set_instance_transform(i, poles[i])
+	var cloth := StandardMaterial3D.new()
+	cloth.vertex_color_use_as_albedo = true
+	cloth.roughness = 0.85
+	var canopy_mesh := BoxMesh.new()
+	canopy_mesh.size = Vector3(1.78, 0.09, 1.08)
+	canopy_mesh.material = cloth
+	var cmm := _multimesh(canopy_mesh, canopies.size(), true)
+	cmm.name = "CartCanopies"
+	for i in canopies.size():
+		cmm.multimesh.set_instance_transform(i, canopies[i])
+		cmm.multimesh.set_instance_color(i, canopy_cols[i])
+	var bulb_mat := StandardMaterial3D.new()
+	bulb_mat.albedo_color = Color(0.2, 0.15, 0.08)
+	bulb_mat.emission_enabled = true
+	bulb_mat.emission = Color(1.0, 0.78, 0.45)
+	bulb_mat.emission_energy_multiplier = 5.0
+	var bulb_mesh := SphereMesh.new()
+	bulb_mesh.radius = 0.13
+	bulb_mesh.height = 0.26
+	bulb_mesh.radial_segments = 8
+	bulb_mesh.rings = 4
+	bulb_mesh.material = bulb_mat
+	var lmm := _multimesh(bulb_mesh, bulbs.size())
+	lmm.name = "CartBulbs"
+	lmm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in bulbs.size():
+		lmm.multimesh.set_instance_transform(i, bulbs[i])
 
 
 # ============================================================ lamps, lights, pools, gantries
@@ -1650,11 +2001,107 @@ func _build_sign_lights() -> void:
 		_sign_lights.append(l)
 
 
+# ============================================================ wet-road planar reflection
+
+func exclude_from_mirror(node: Node) -> void:
+	if node is GeometryInstance3D:
+		var g := node as GeometryInstance3D
+		g.layers = 2 # layer 2 only: drawn by the main camera (mask all), skipped by the mirror camera
+	for c in node.get_children():
+		exclude_from_mirror(c)
+
+
+func _setup_wet_reflection() -> void:
+	if _wet_shader == null:
+		return
+	_refl_vp = SubViewport.new()
+	_refl_vp.name = "WetReflectionViewport"
+	_refl_vp.size = Vector2i(640, 360)
+	_refl_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_refl_vp.own_world_3d = false
+	_refl_vp.transparent_bg = false
+	_refl_vp.msaa_3d = Viewport.MSAA_DISABLED
+	_refl_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	_refl_vp.use_hdr_2d = false
+	_refl_vp.gui_disable_input = true
+	_refl_vp.handle_input_locally = false
+	add_child(_refl_vp)
+	_refl_cam = Camera3D.new()
+	_refl_cam.name = "MirrorCamera"
+	_refl_cam.cull_mask = 0xFFFFF & ~2
+	_refl_cam.keep_aspect = Camera3D.KEEP_HEIGHT
+	_refl_cam.current = true
+	_refl_vp.add_child(_refl_cam)
+	_wet_shader.set_shader_parameter("refl_tex", _refl_vp.get_texture())
+	for nm in MIRROR_EXCLUDED:
+		var n := get_node_or_null(nm)
+		if n != null:
+			exclude_from_mirror(n)
+
+
+func _update_wet_reflection(delta: float) -> void:
+	if _wet_shader == null:
+		return
+	_wet_time += delta
+	_wet_shader.set_shader_parameter("time_sec", _wet_time)
+	if _refl_cam == null or _refl_vp == null:
+		return
+	var viewport := get_viewport()
+	if viewport == null:
+		return
+	var cam := viewport.get_camera_3d()
+	if cam == null or target == null:
+		_wet_shader.set_shader_parameter("planar_on", 0.0)
+		return
+	var win_size := Vector2i(viewport.get_visible_rect().size)
+	var mw := clampi(win_size.x / 2, 320, 640)
+	var mh := maxi(180, int(round(float(mw) * float(win_size.y) / float(maxi(1, win_size.x)))))
+	var want_size := Vector2i(mw, mh)
+	if want_size != _refl_size:
+		_refl_size = want_size
+		_refl_vp.size = want_size
+	var car_xf: Transform3D = target.get_global_transform_interpolated()
+	var car_s: float = clampf(target.road_s, 0.0, route.L - 0.001)
+	var fr := route.frame_at(car_s, 0.0)
+	var plane_p := Vector3(car_xf.origin.x, float(fr.y), car_xf.origin.z)
+	var plane_n := Vector3(-float(fr.g) * sin(float(fr.a)), 1.0, -float(fr.g) * cos(float(fr.a))).normalized()
+	var eye := cam.global_position
+	var dist_plane := (eye - plane_p).dot(plane_n)
+	if dist_plane < 0.08:
+		_wet_shader.set_shader_parameter("planar_on", 0.0)
+		return
+	var fwd := -cam.global_transform.basis.z
+	var up := cam.global_transform.basis.y
+	var eye2 := eye - plane_n * (2.0 * dist_plane)
+	var f2 := fwd - plane_n * (2.0 * fwd.dot(plane_n))
+	var u2 := up - plane_n * (2.0 * up.dot(plane_n))
+	if f2.length_squared() < 1e-6:
+		_wet_shader.set_shader_parameter("planar_on", 0.0)
+		return
+	_refl_cam.global_position = eye2
+	if u2.length_squared() < 1e-6:
+		_refl_cam.look_at(eye2 + f2.normalized(), Vector3.UP)
+	else:
+		_refl_cam.look_at(eye2 + f2.normalized(), u2.normalized())
+	_refl_cam.fov = cam.fov
+	_refl_cam.near = cam.near
+	_refl_cam.far = cam.far
+	_refl_cam.keep_aspect = cam.keep_aspect
+	var view_proj := Projection(_refl_cam.global_transform.affine_inverse())
+	var vp: Projection = _refl_cam.get_camera_projection() * view_proj
+	_wet_shader.set_shader_parameter("refl_vp", vp)
+	_wet_shader.set_shader_parameter("plane_p", plane_p)
+	_wet_shader.set_shader_parameter("plane_n", plane_n)
+	_wet_shader.set_shader_parameter("cam_pos", eye)
+	_wet_shader.set_shader_parameter("planar_on", 1.0)
+
+
 var _last_lamp_s := -9999.0
 var _last_sign_s := -9999.0
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
+	_update_wet_reflection(delta)
 	if target == null or _lamps.is_empty():
 		return
 	var car_s: float = target.road_s
@@ -1676,15 +2123,22 @@ func _process(_delta: float) -> void:
 			_lamp_center = best
 			var li := 0
 			for span in range(-2, 3):
-				var i := best + span
+				var i2 := best + span
 				for side in 2:
 					var light := _lamp_lights[li]
+					if li < _lamp_shafts.size():
+						var shaft := _lamp_shafts[li]
+						if i2 < 0 or i2 >= _lamps.size():
+							shaft.visible = false
+						else:
+							shaft.visible = true
+							shaft.position = _lamp_head_positions[i2][side] + Vector3(0.0, -3.95, 0.0)
 					li += 1
-					if i < 0 or i >= _lamps.size():
+					if i2 < 0 or i2 >= _lamps.size():
 						light.visible = false
 						continue
 					light.visible = true
-					light.position = _lamp_head_positions[i][side]
+					light.position = _lamp_head_positions[i2][side]
 	if absf(car_s - _last_sign_s) > 3.0:
 		_last_sign_s = car_s
 		_update_sign_lights(target.get_global_transform_interpolated().origin)
