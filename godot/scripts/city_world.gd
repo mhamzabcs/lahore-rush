@@ -9,6 +9,15 @@ extends Node3D
 const BUILDING_OFF := 0.8 # gap between pavement edge and facade
 const CHUNK_LEN := 200.0 # route length of each culling chunk
 const PROP_VIS_RANGE := 350.0 # 250 m show distance + half a 200 m chunk, measured from chunk centre
+# sign atlas layout, must match tools/bake_signs.gd + shaders/sign.gdshader
+const SIGN_ATLAS_PATH := "res://assets/textures/signs/signs_atlas.png"
+const SIGN_H_COUNT := 24 # horizontal cells 512x128, 4 cols x 6 rows
+const SIGN_V_COUNT := 8 # vertical cells 128x512, 8 cols x 1 row
+const SIGN_H_ASPECT := 4.0 # 512 / 128
+const SIGN_V_ASPECT := 0.25 # 128 / 512
+const SIGN_H_GROW := 1.75 # readable from ~40 m
+const SIGN_V_GROW := 1.5
+const SIGN_BOTTOM_Y := 3.45 # clears street-level shop bays (glass ends 2.95, awnings 3.24)
 const LAMP_SPACING := 26.0
 const LAMP_FIRST_S := 20.0
 const LAMP_MEDIAN_D := -1.5
@@ -215,10 +224,11 @@ func _make_materials() -> void:
 	_wall_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 
-func _multimesh(mesh: Mesh, count: int, use_colors := false) -> MultiMeshInstance3D:
+func _multimesh(mesh: Mesh, count: int, use_colors := false, use_custom_data := false) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = use_colors
+	mm.use_custom_data = use_custom_data
 	mm.mesh = mesh
 	mm.instance_count = count
 	var mmi := MultiMeshInstance3D.new()
@@ -253,15 +263,15 @@ func _chunk_center(key: int) -> Vector3:
 
 ## Builds one MultiMeshInstance3D per route chunk, each centred on its chunk so frustum culling,
 ## shadow splits and visibility_range_end measure from the chunk instead of the whole 8 km route.
-## items: Array of [route_s, Transform3D, optional Color].
+## items: Array of [route_s, Transform3D, optional Color, optional custom data Color].
 func _chunked_multimesh(mesh: Mesh, items: Array, base_name: String, use_colors := false,
-		vis_range_end := 0.0, cast_shadow := true) -> Array:
+		vis_range_end := 0.0, cast_shadow := true, use_custom_data := false) -> Array:
 	var out: Array = []
 	var groups := _group_route_chunks(items)
 	for key in _sorted_chunk_keys(groups):
 		var group: Array = groups[key]
 		var c := _chunk_center(int(key))
-		var mmi := _multimesh(mesh, group.size(), use_colors)
+		var mmi := _multimesh(mesh, group.size(), use_colors, use_custom_data)
 		mmi.name = "%s_%d" % [base_name, int(key)]
 		mmi.position = c
 		for i in group.size():
@@ -270,6 +280,9 @@ func _chunked_multimesh(mesh: Mesh, items: Array, base_name: String, use_colors 
 			mmi.multimesh.set_instance_transform(i, Transform3D(xf.basis, xf.origin - c))
 			if use_colors:
 				mmi.multimesh.set_instance_color(i, e[2])
+			if use_custom_data:
+				var cd: Color = e[3] if e.size() > 3 else Color(0.0, 0.0, 0.0, 0.0)
+				mmi.multimesh.set_instance_custom_data(i, cd)
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if cast_shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		if vis_range_end > 0.0:
 			mmi.visibility_range_end = vis_range_end
@@ -568,8 +581,10 @@ func _build_buildings_and_signs() -> void:
 	var bd_right := -(rt + route.sidewalk + BUILDING_OFF)
 
 	var building_items: Array = [] # [route_s, Transform3D, Color]
-	var sign_items: Array = [] # [route_s, Transform3D, Color]
+	var sign_items: Array = [] # [route_s, Transform3D, Color, custom data]
 	var facade_specs: Array = [] # road-facing faces for the facade kit
+	var sign_rng := RandomNumberGenerator.new() # detail rng: never touches the layout _rng
+	sign_rng.seed = 421337
 
 	# side streets open through the facade line: leave a gap on the side each arm leaves to
 	var gaps: Array = [[], []]
@@ -619,6 +634,7 @@ func _build_buildings_and_signs() -> void:
 
 				# neon signs on the facade facing the road
 				var n_signs := 1 if _rng.randf() < 0.65 else 2
+				var placed_signs: Array = []
 				for k in n_signs:
 					var col: Color = NEON_COLORS[_rng.randi() % NEON_COLORS.size()]
 					var vertical := _rng.randf() < 0.3 and h > 10.0
@@ -636,13 +652,50 @@ func _build_buildings_and_signs() -> void:
 						sh = _rng.randf_range(0.7, 1.35)
 						sy = _rng.randf_range(3.55, 5.1)
 						ss = s_mid + _rng.randf_range(-0.22, 0.22) * maxf(0.0, w - sw)
+					# match the quad shape to its atlas cell, then enlarge to read from ~40 m
+					var sign_area := maxf(sw * sh, 0.05)
+					var max_w := maxf(0.4, w - 0.35)
+					var max_h := maxf(0.4, h - 3.35)
+					var draw_h: float
+					var draw_w: float
+					if vertical:
+						draw_h = sqrt(sign_area / SIGN_V_ASPECT) * SIGN_V_GROW
+						draw_w = draw_h * SIGN_V_ASPECT
+						draw_w = minf(draw_w, max_w)
+						draw_h = draw_w / SIGN_V_ASPECT
+						if draw_h > max_h:
+							draw_h = max_h
+							draw_w = draw_h * SIGN_V_ASPECT
+					else:
+						draw_h = sqrt(sign_area / SIGN_H_ASPECT) * SIGN_H_GROW
+						draw_w = draw_h * SIGN_H_ASPECT
+						draw_w = minf(draw_w, max_w)
+						draw_h = draw_w / SIGN_H_ASPECT
+						if draw_h > max_h:
+							draw_h = max_h
+							draw_w = draw_h * SIGN_H_ASPECT
+					# clamp inside the building's own face, clear of shop bays / roof, and clear of each other
+					var resolved := _resolve_sign_placement(ss, sy, draw_w, draw_h, s, w, h, max_w, max_h, placed_signs)
+					ss = resolved[0]
+					sy = resolved[1]
+					draw_w = resolved[2]
+					draw_h = resolved[3]
+					placed_signs.append({"ss": ss, "sy": sy, "w": draw_w, "h": draw_h})
 					var sfr := route.frame_at(ss, d_face - dirx * 0.09)
 					var origin := Vector3(sfr.x, 0.2 + sy, sfr.z)
 					var A: float = sfr.a
 					var T := Vector3(sin(A), 0.0, cos(A))
 					var x_axis := T if side == 0 else -T
 					var z_axis := x_axis.cross(Vector3.UP)
-					sign_items.append([ss, Transform3D(Basis(x_axis * sw, Vector3.UP * sh, z_axis), origin), col])
+					var cell_idx := sign_rng.randi_range(0, SIGN_H_COUNT - 1)
+					if vertical:
+						cell_idx = SIGN_H_COUNT + sign_rng.randi_range(0, SIGN_V_COUNT - 1)
+					var style := 0.0 if sign_rng.randf() < 0.55 else 1.0
+					var flicker := 0.0
+					if sign_rng.randf() < 0.05:
+						flicker = sign_rng.randf_range(0.15, 0.95)
+					sign_items.append([ss, Transform3D(Basis(x_axis * draw_w, Vector3.UP * draw_h, z_axis), origin),
+						col, Color(float(cell_idx), style, flicker, 0.0)])
 					_sign_spots.append({"s": ss, "pos": Vector3(sfr.x, clampf(0.2 + sy, 3.4, 5.6), sfr.z) + z_axis * 0.8, "color": col})
 				s += w
 
@@ -689,14 +742,91 @@ func _build_buildings_and_signs() -> void:
 
 	var sign_shader := ShaderMaterial.new()
 	sign_shader.shader = load("res://shaders/sign.gdshader")
-	sign_shader.set_shader_parameter("boost", 3.4)
+	sign_shader.set_shader_parameter("boost", 2.8)
+	var sign_tex := load(SIGN_ATLAS_PATH) as Texture2D
+	if sign_tex != null:
+		sign_shader.set_shader_parameter("atlas", sign_tex)
 	var smesh := QuadMesh.new()
 	smesh.size = Vector2(1.0, 1.0)
 	smesh.material = sign_shader
-	_chunked_multimesh(smesh, sign_items, "NeonSigns", true, 0.0, false)
+	_chunked_multimesh(smesh, sign_items, "NeonSigns", true, 0.0, false, true)
 	_build_facade_kit(facade_specs)
 
 	_sign_spots.sort_custom(func(a, b): return a.s < b.s)
+
+
+func _signs_overlap(a_ss: float, a_sy: float, a_w: float, a_h: float, b: Dictionary) -> bool:
+	return absf(a_ss - float(b["ss"])) < (a_w + float(b["w"])) * 0.5 + 0.15 \
+		and absf(a_sy - float(b["sy"])) < (a_h + float(b["h"])) * 0.5 + 0.15
+
+
+## Keeps each sign inside its building face and clear of shop bays / roof and of the other sign
+## on the same building. All _rng values are already drawn by the caller; this only adjusts the
+## derived rectangle (shrinking only if the building has no free slot).
+func _resolve_sign_placement(ss: float, sy: float, draw_w: float, draw_h: float, s: float, w: float,
+		h: float, max_w: float, max_h: float, placed: Array) -> Array:
+	var aspect := draw_w / maxf(draw_h, 0.001)
+	var left_lim := s + 0.12
+	var right_lim := s + w - 0.12
+	var bot_lim := 3.25
+	var top_lim := h - 0.10
+	ss = clampf(ss, left_lim + draw_w * 0.5, right_lim - draw_w * 0.5)
+	sy = clampf(sy, bot_lim + draw_h * 0.5, maxf(bot_lim + draw_h * 0.5, top_lim - draw_h * 0.5))
+	for p in placed:
+		if not _signs_overlap(ss, sy, draw_w, draw_h, p):
+			continue
+		var pw: float = p["w"]
+		var ph: float = p["h"]
+		var pss: float = p["ss"]
+		var psy: float = p["sy"]
+		var gap := 0.16
+		var best_scale := 0.55 # below this a tiny sign is worse than a tight fit
+		var best := [ss, sy, draw_w, draw_h]
+		# try stacking above / below first (keeps the full widened sign width)
+		var above := top_lim - (psy + ph * 0.5 + gap)
+		if above > 0.3:
+			var nh := minf(draw_h, above)
+			var nw := nh * aspect
+			if nw <= max_w:
+				var sc := nw / draw_w
+				if sc > best_scale:
+					best_scale = sc
+					best = [ss, psy + ph * 0.5 + gap + nh * 0.5, nw, nh]
+		var below := (psy - ph * 0.5 - gap) - bot_lim
+		if below > 0.3:
+			var nh := minf(draw_h, below)
+			var nw := nh * aspect
+			if nw <= max_w:
+				var sc := nw / draw_w
+				if sc > best_scale:
+					best_scale = sc
+					best = [ss, psy - ph * 0.5 - gap - nh * 0.5, nw, nh]
+		# otherwise try beside it on the same band
+		var right := right_lim - (pss + pw * 0.5 + gap)
+		if right > 0.3:
+			var nw := minf(draw_w, right)
+			var nh := nw / aspect
+			if nh <= max_h and nh <= top_lim - bot_lim:
+				var sc := nw / draw_w
+				if sc > best_scale:
+					best_scale = sc
+					var ny := clampf(sy, bot_lim + nh * 0.5, maxf(bot_lim + nh * 0.5, top_lim - nh * 0.5))
+					best = [pss + pw * 0.5 + gap + nw * 0.5, ny, nw, nh]
+		var left := (pss - pw * 0.5 - gap) - left_lim
+		if left > 0.3:
+			var nw := minf(draw_w, left)
+			var nh := nw / aspect
+			if nh <= max_h and nh <= top_lim - bot_lim:
+				var sc := nw / draw_w
+				if sc > best_scale:
+					best_scale = sc
+					var ny := clampf(sy, bot_lim + nh * 0.5, maxf(bot_lim + nh * 0.5, top_lim - nh * 0.5))
+					best = [pss - pw * 0.5 - gap - nw * 0.5, ny, nw, nh]
+		ss = float(best[0])
+		sy = float(best[1])
+		draw_w = float(best[2])
+		draw_h = float(best[3])
+	return [ss, sy, draw_w, draw_h]
 
 
 # ============================================================ facade kit (instanced modules on road-facing sides)
@@ -904,6 +1034,42 @@ func _make_cable_mesh() -> ArrayMesh:
 	return _kit_commit(st, _kit_material(0.9, 0.0, true))
 
 
+func _make_neon_trim_mesh() -> ArrayMesh:
+	# 12 tris: thin neon tube strip, unit length along x, sits on the facade plane (z+)
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/neon_trim.gdshader")
+	mat.set_shader_parameter("boost", 3.0)
+	var st := _kit_begin()
+	_st_box(st, Vector3.ZERO, Vector3(1.0, 0.052, 0.042))
+	return _kit_commit(st, mat)
+
+
+func _plan_neon_trims(spec: Dictionary, rng: RandomNumberGenerator, items: Dictionary) -> void:
+	var s: float = spec.s
+	var w: float = spec.w
+	var h: float = spec.h
+	var origin: Vector3 = spec.origin
+	var base_y := origin.y
+	var face := Transform3D(spec.basis, origin)
+	# trim along the parapet / roof edge on some buildings
+	if rng.randf() < 0.34:
+		var roof_col: Color = NEON_COLORS[rng.randi() % NEON_COLORS.size()]
+		items["FacadeNeonTrims"].append([s,
+			_kit_xf(face, Vector3(0.0, h + 0.45, 0.13), Vector3(maxf(w - 0.14, 0.5), 1.0, 1.0)),
+			roof_col])
+	# and along one floor ledge on some others
+	var floor_count := 0
+	while WINDOW_BOTTOM + float(floor_count) * WINDOW_H <= base_y + h - 0.06:
+		floor_count += 1
+	if floor_count > 0 and rng.randf() < 0.24:
+		var k := rng.randi_range(0, floor_count - 1)
+		var floor_world := WINDOW_BOTTOM + float(k) * WINDOW_H
+		var ledge_col: Color = NEON_COLORS[rng.randi() % NEON_COLORS.size()]
+		items["FacadeNeonTrims"].append([s,
+			_kit_xf(face, Vector3(0.0, floor_world - base_y - 0.015, 0.125), Vector3(maxf(w - 0.18, 0.5), 1.0, 1.0)),
+			ledge_col])
+
+
 func _make_jharokha_mesh() -> ArrayMesh:
 	# 88 tris: projecting wooden bay window with brackets, sill, eave roof and lattice bars
 	var st := _kit_begin()
@@ -939,6 +1105,7 @@ func _build_facade_kit(specs: Array) -> void:
 		"FacadeWaterTanks": _make_tank_mesh(),
 		"FacadeDishes": _make_dish_mesh(),
 		"FacadeCables": _make_cable_mesh(),
+		"FacadeNeonTrims": _make_neon_trim_mesh(),
 	}
 	if route.id == "city":
 		kit_meshes["FacadeJharokhas"] = _make_jharokha_mesh()
@@ -949,6 +1116,10 @@ func _build_facade_kit(specs: Array) -> void:
 	rng.seed = 731905
 	for spec in specs:
 		_plan_facade_kit(spec, rng, kit_items)
+	var trim_rng := RandomNumberGenerator.new()
+	trim_rng.seed = 550913
+	for spec in specs:
+		_plan_neon_trims(spec, trim_rng, kit_items)
 	for key in kit_meshes.keys():
 		var items: Array = kit_items[key]
 		if items.is_empty():
@@ -2318,7 +2489,7 @@ func _build_lamps() -> void:
 	lamp_mat.albedo_color = Color(0.05, 0.04, 0.03)
 	lamp_mat.emission_enabled = true
 	lamp_mat.emission = Color(1.0, 0.72, 0.42)
-	lamp_mat.emission_energy_multiplier = 7.5
+	lamp_mat.emission_energy_multiplier = 4.0
 
 	var pole_mesh := CylinderMesh.new()
 	pole_mesh.top_radius = 0.07

@@ -202,6 +202,47 @@ Done when: you can read a sign from 40 m, its colour survives the bloom, and its
 smeared reflection in the road.
 ```
 
+## Prompt 3B: reel neon look
+
+Added after review. In the reel (0:18 and 0:23) neon outlines whole buildings and lights their walls;
+separate small signs on black boxes cannot give that look.
+
+```text
+Make the neon the main light in the street. City chunks, the facade kit, the sign atlas and the
+FacadeNeonTrims module already exist: extend them. Use separate RNGs, never the layout _rng.
+
+1. One neon colour per building. About 45% of road-facing buildings are "neon buildings", in clusters
+   of 2 to 4 with dark gaps between, denser at the commercial stretches. Palette: magenta-pink,
+   violet, cyan-teal, amber, a little electric blue. Neighbours differ. No white or pale colours.
+2. Outline them. Run tubes in that colour along the roof edge, both vertical front corners and one or
+   two ledges, about 6 to 8 cm thick, on the facade grid. A coloured edge, a thin hot centre, a halo.
+3. Light the walls. Pass the building's neon colour to facade.gdshader as MultiMesh custom data
+   (INSTANCE_CUSTOM through a varying) and add a soft wash on the wall that is strongest beside the
+   tubes and fades over about 3 m. Do this in the shader, with no extra real lights. The wall must
+   visibly take the colour: this matters more than the tubes themselves.
+4. Blade signs. Turn vertical signs into tall double-sided blades that stick out from the facade over
+   the pavement, facing traffic: 1.0 to 1.4 m wide, 5 to 9 m tall, bottom edge at least 3.5 m up,
+   dark board, neon border. Stack upright letters top to bottom for Latin words. Urdu does not stack:
+   keep it horizontal. Add 8 to 12 stacked invented names to the atlas and rebake with
+   tools/bake_signs.gd. At most one per building, clear of lamps, trees, bulbs and road signs.
+5. Quiet everything else. Random cool-white windows are now the brightest thing on screen. Cut their
+   energy by about 60%, make most of them warm and dim, and light fewer of them.
+6. Sky and road colour. Change the sky from blue-black to a dusky violet, about (0.05, 0.035, 0.075)
+   with a slightly lighter, warmer horizon. Move the asphalt from blue towards a near-black neutral so
+   the neon supplies the colour.
+7. Reflections. Streaks wriggle like snakes; the reel's are straight, soft and long. Cut the sideways
+   ripple by about 70%, lengthen the vertical blur, and raise saturation slightly. Shimmer only a
+   little with time.
+8. Neon spill quads and sign lights near a neon building take that building's colour.
+
+Reference: https://www.instagram.com/reels/DhaRHcLN-oH/ at 0:18 and 0:23. Take captures at the usual
+spots plus two close to neon clusters.
+
+Done when: in a small thumbnail of the S=300 capture you see blocks of pink, violet, teal and amber
+wall, not scattered white dots; blade signs are readable; streaks run straight towards the camera;
+and the frame stays in budget.
+```
+
 ## Prompt 4: PBR textures, city
 
 Free CC0 sources: [Asphalt 02](https://polyhaven.com/a/asphalt_02),
@@ -235,6 +276,8 @@ normal yourself, then write NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)
   glass with varied interiors: curtains, dim rooms, tube light, TV blue.
 - Walls, kerbs, median: concrete, world-space triplanar on _wall_mat, _concrete_mat and _kerb_mat.
   Paint the kerbs in worn black and yellow blocks.
+
+- Keep the Prompt 3B neon look: the wall wash, dim windows and near-black neutral road all stay.
 
 Done when: plaster and asphalt grain show at S=300 without obvious tiling or shimmer in motion, wet
 and dry road areas look clearly different, and the frame stays in budget.
@@ -294,6 +337,9 @@ shadows. The pool must follow the player exactly as today, including on the undi
 - Player headlight: low fog energy (about 0.3). Fog reuses past frames and fast lights leave trails.
 - Mirror camera environment: fog stays off.
 
+Haze must stay warm grey-violet with one bright warm glow at the vanishing point, as in the reel at
+0:23. It must not turn the whole street brown or dull the Prompt 3B neon.
+
 Rain, as in the reel: one GPUParticles3D that follows the camera, thin stretched streaks, about 1,500
 particles, brighter near lamps, none inside the underpass. Add small ripple rings to puddles in
 wet_asphalt.gdshader. Reference (MIT, keep the notice if you reuse code):
@@ -319,6 +365,7 @@ Starting values from a prototype:
   Moon light_color = (0.62, 0.60, 0.90)
 - Try AgX against the current ACES, with exposure matched. Keep whichever holds neon hue better, and
   show me both captures.
+- Neon hue comes first. If a setting makes pink, violet or teal look duller, reject it.
 - The pavement and median are too blue. Correct their albedo rather than grading it out.
 - Shadows should be dark but still show facade shape. Ambient too red or purple turns the street
   maroon, which already happened in one prototype.
