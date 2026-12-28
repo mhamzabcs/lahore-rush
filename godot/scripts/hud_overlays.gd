@@ -54,6 +54,9 @@ func _ready() -> void:
 			var col := Color(6.0 / 255.0, 7.0 / 255.0, 18.0 / 255.0, lerpf(0.42, 0.86, t))
 			img.set_pixel(x, y, col)
 	_backdrop = ImageTexture.create_from_image(img)
+	# pre-build both route outlines once (map data only, no world) so switching the picker never lags
+	_route_for("rahbar")
+	_route_for("city")
 
 
 func _process(delta: float) -> void:
@@ -63,7 +66,9 @@ func _process(delta: float) -> void:
 	var want: bool = main.race_state == "title" or main.race_state == "result" or main.paused
 	if want != _active:
 		_active = want
+		visible = want # hides the previous frame's canvas (title/pause/result) when the overlay closes
 		mouse_filter = Control.MOUSE_FILTER_STOP if _active else Control.MOUSE_FILTER_IGNORE
+		queue_redraw()
 	if _active:
 		queue_redraw()
 
@@ -264,8 +269,8 @@ func _draw() -> void:
 
 func _draw_title() -> void:
 	var px := 5.0 * _vmin
-	var ptop := 4.5 * _vmin
-	var pbot := 3.8 * _vmin
+	var ptop := 3.6 * _vmin
+	var pbot := 3.0 * _vmin
 	var card_w: float = minf(860.0, 0.92 * _vp.x)
 	var sec_w := card_w - 2.0 * px
 	var kicker_s := int(round(clampf(1.5 * _vmin, 11.0, 17.0)))
@@ -285,12 +290,13 @@ func _draw_title() -> void:
 	var controls_h := row_h * 4.0 + 0.9 * _vmin * 3.0
 	var canvas_px: float = clampf(8.0 * _vmin, 44.0, 84.0)
 	var map_item_h := canvas_px + 2.0 * 0.8 * _vmin
+	var preview_h: float = clampf(20.0 * _vmin, 84.0, 168.0) # enlarged map of the highlighted track
 	var start_h := float(start_s) * 1.35
 	var best_h: float = (float(best_s) * 1.2) if main.best_time > 0.0 else 0.0
 	# vertical stack (matches CSS block flow + margins)
-	var total := ptop + float(kicker_s) * 1.2 + 1.2 * _vmin + float(h1_s) * 0.86 * 2.0 \
-		+ 1.8 * _vmin + tag_h + 2.6 * _vmin + controls_h + 2.4 * _vmin + tip_h + 2.4 * _vmin \
-		+ map_item_h + 2.0 * _vmin + start_h + (1.6 * _vmin + best_h if best_h > 0.0 else 0.0) + pbot
+	var total := ptop + float(kicker_s) * 1.2 + 1.0 * _vmin + float(h1_s) * 0.86 * 2.0 \
+		+ 1.3 * _vmin + tag_h + 1.9 * _vmin + controls_h + 1.8 * _vmin + tip_h + 1.8 * _vmin \
+		+ map_item_h + 1.2 * _vmin + preview_h + 1.6 * _vmin + start_h + (1.2 * _vmin + best_h if best_h > 0.0 else 0.0) + pbot
 	var card_h: float = total
 	var x0 := (_vp.x - card_w) * 0.5
 	var y0 := maxf(0.0, (_vp.y - card_h) * 0.5)
@@ -299,15 +305,15 @@ func _draw_title() -> void:
 	var y := y0 + ptop
 	# kicker
 	_spaced(_font, cx, y + float(kicker_s) * 0.9, "LAHORE RUSH  ·  NIGHT RUN PROTOTYPE", kicker_s, GOLD, 0.42, 1)
-	y += float(kicker_s) * 1.2 + 1.2 * _vmin
+	y += float(kicker_s) * 1.2 + 1.0 * _vmin
 	# h1
 	var h1_line := float(h1_s) * 0.86
 	var base1 := y + float(h1_s) * 0.76
 	_italic(cx, base1, "ONE NIGHT IN", h1_s, Color(1, 1, 1), 1)
 	_italic_glow(cx, base1 + h1_line, "LAHORE", h1_s, GOLD, 1)
-	y += h1_line * 2.0 + 1.8 * _vmin
+	y += h1_line * 2.0 + 1.3 * _vmin
 	y += _wrap_center(_font, cx, y, tag_text, tag_s, Color("d6dbe3"), minf(sec_w, 38.0 * tag_s)) + 0.35 * float(tag_s)
-	y += 2.6 * _vmin - 0.35 * float(tag_s)
+	y += 1.9 * _vmin - 0.35 * float(tag_s)
 	# controls grid (2 columns, 4 rows, row-major like CSS grid)
 	var grid_w: float = minf(680.0, sec_w)
 	var col_w := (grid_w - 2.4 * _vmin) * 0.5
@@ -340,9 +346,9 @@ func _draw_title() -> void:
 				ix += 0.4 * _vmin
 				draw_string(_font, Vector2(ix, icy + (_font.get_ascent(ctrl_s) - _font.get_descent(ctrl_s)) * 0.5), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, ctrl_s, GRAY)
 				ix += _tw(_font, txt, ctrl_s)
-	y += controls_h + 2.4 * _vmin
+	y += controls_h + 1.8 * _vmin
 	y += _wrap_center(_font, cx, y, tip_text, tip_s, GRAY, minf(sec_w, 60.0 * tip_s)) + 0.15 * float(tip_s)
-	y += 2.4 * _vmin - 0.15 * float(tip_s)
+	y += 1.8 * _vmin - 0.15 * float(tip_s)
 	# map picker (2 route cards)
 	var mb_gap := 1.2 * _vmin
 	var item_w := (grid_w - mb_gap) * 0.5
@@ -371,12 +377,27 @@ func _draw_title() -> void:
 		var base := y + map_item_h * 0.5 - float(info_s) * 0.25
 		_spaced(_font, tx, base, rt.name, name_s, LIGHT, 0.08, 0)
 		_spaced(_font, tx, base + float(info_s) * 1.35 + 0.25 * _vmin, rt.info, info_s, GRAY, 0.06, 0)
-	y += map_item_h + 2.0 * _vmin
+	y += map_item_h + 1.2 * _vmin
+	# enlarged preview of the highlighted route (switches instantly with the picker; nothing loads until start)
+	var sel_rt := _route_for(main.selected_map)
+	if sel_rt != null:
+		var pv := Rect2(gx, y, grid_w, preview_h)
+		var sbp := StyleBoxFlat.new()
+		sbp.bg_color = Color(1, 1, 1, 0.04)
+		sbp.border_color = Color(1, 1, 1, 0.12)
+		sbp.set_border_width_all(1)
+		sbp.set_corner_radius_all(int(round(0.6 * _vmin)))
+		draw_style_box(sbp, pv)
+		_draw_route_big(sel_rt, Rect2(pv.position.x + 2.0 * _vmin, pv.position.y + 1.2 * _vmin, pv.size.x - 4.0 * _vmin, pv.size.y - 2.4 * _vmin))
+		var cap_s := int(round(clampf(1.35 * _vmin, 10.0, 15.0)))
+		_spaced(_font, pv.position.x + 1.4 * _vmin, pv.position.y + 1.0 * _vmin + float(cap_s) * 0.9, sel_rt.name, cap_s, GOLD, 0.18, 0)
+		_spaced(_font, pv.position.x + pv.size.x - 1.4 * _vmin, pv.position.y + 1.0 * _vmin + float(cap_s) * 0.9, sel_rt.info, cap_s, GRAY, 0.12, 2)
+	y += preview_h + 1.6 * _vmin
 	# start prompt: PRESS [ENTER] TO START (blinking)
 	_start_rect = _draw_prompt(cx, y, start_h, "ENTER", "TO START", start_s, kbd_s, _blink())
 	y += start_h
 	if main.best_time > 0.0:
-		y += 1.6 * _vmin
+		y += 1.2 * _vmin
 		_spaced(_font, cx, y + float(best_s) * 0.85, "BEST TIME  " + main.fmt_time(main.best_time), best_s, DIM, 0.22, 1)
 
 
@@ -424,6 +445,53 @@ func _draw_route_preview(rt: Route, box: Rect2, selected: bool) -> void:
 	if pts.size() > 0:
 		draw_circle(pts[0], maxf(2.5, 0.45 * _vmin), Color(1, 1, 1))
 		draw_circle(pts[pts.size() - 1], maxf(2.5, 0.45 * _vmin), Color("ff4a4a"))
+
+
+func _draw_route_big(rt: Route, box: Rect2) -> void:
+	# enlarged route outline: whole track fitted in the panel, checkpoints as gold dots, start/finish markers
+	var minx := 1.0e9
+	var maxx := -1.0e9
+	var minz := 1.0e9
+	var maxz := -1.0e9
+	var step := maxi(1, int(rt.N / 360))
+	var xs: Array = []
+	var zs: Array = []
+	var i := 0
+	while i < rt.N:
+		xs.append(rt.X[i])
+		zs.append(rt.Z[i])
+		minx = minf(minx, rt.X[i])
+		maxx = maxf(maxx, rt.X[i])
+		minz = minf(minz, rt.Z[i])
+		maxz = maxf(maxz, rt.Z[i])
+		i += step
+	var pad_y := 1.6 * _vmin + 10.0
+	var avail := Vector2(box.size.x, box.size.y - pad_y)
+	var w := maxx - minx
+	var h := maxz - minz
+	var k: float = minf(avail.x / maxf(w, 1.0), avail.y / maxf(h, 1.0)) * 0.94
+	var cc := Vector2(box.position.x + box.size.x * 0.5, box.position.y + pad_y + avail.y * 0.5)
+	var map_pt := func(x: float, z: float) -> Vector2:
+		return cc + Vector2((x - (minx + maxx) * 0.5) * k, (z - (minz + maxz) * 0.5) * k)
+	var pts := PackedVector2Array()
+	for j in xs.size():
+		pts.append(map_pt.call(xs[j], zs[j]))
+	# faint route shadow + gold route
+	draw_polyline(pts, Color(0.02, 0.03, 0.05, 0.8), maxf(4.0, 1.1 * _vmin), true)
+	draw_polyline(pts, GOLD, maxf(2.5, 0.55 * _vmin), true)
+	# checkpoints (skip the last one = finish)
+	for ci in range(0, rt.checkpoints.size() - 1):
+		var cs := clampf(float(rt.checkpoints[ci]), 0.0, rt.L - 1.0)
+		var idx := int(round(cs))
+		draw_circle(map_pt.call(rt.X[idx], rt.Z[idx]), maxf(2.5, 0.5 * _vmin), GOLD)
+		draw_arc(map_pt.call(rt.X[idx], rt.Z[idx]), maxf(2.5, 0.5 * _vmin), 0.0, TAU, 10, Color(0.1, 0.08, 0.02), 1.5, true)
+	# start (white) and finish (red)
+	if pts.size() > 0:
+		draw_circle(pts[0], maxf(3.5, 0.75 * _vmin), Color(1, 1, 1))
+		draw_arc(pts[0], maxf(3.5, 0.75 * _vmin), 0.0, TAU, 12, Color(0.1, 0.12, 0.16), 2.0, true)
+		var f_end := pts[pts.size() - 1]
+		draw_circle(f_end, maxf(3.5, 0.75 * _vmin), Color("ff4a4a"))
+		draw_arc(f_end, maxf(3.5, 0.75 * _vmin), 0.0, TAU, 12, Color(0.2, 0.04, 0.04), 2.0, true)
 
 
 # ============================================================ pause overlay

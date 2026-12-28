@@ -5,6 +5,7 @@ extends Node3D
 ## result card; pause (P), restart (R), mute (M).
 
 static var selected_map := "rahbar" # title map picker (persists across scene reloads)
+static var start_pending := false # set when the title selection differs from the loaded map: reload + start
 
 const START_S := 18.0 # gridSlot(0): P8, back of the grid
 const START_D := 2.3
@@ -103,6 +104,8 @@ func _ready() -> void:
 	_build_gantry_labels()
 	_long = minf(1.0, 3400.0 / route.L)
 	_load_best()
+	var auto_start := start_pending
+	start_pending = false
 	if start_s_override >= 0.0:
 		reset_world(start_s_override)
 		cp = 0
@@ -120,6 +123,8 @@ func _ready() -> void:
 		reset_world(START_S)
 		race_state = "title"
 		camera.title_mode = true
+		if auto_start:
+			start_race()
 	print("Lahore Rush v2 ready — ", route.name, " (", MAP_NAME(), ") — Godot ", Engine.get_version_info().string)
 
 
@@ -350,6 +355,12 @@ func _begin_countdown() -> void:
 func start_race() -> void:
 	if race_state != "title":
 		return
+	if selected_map != route.id:
+		# the title picker only highlights/previews maps; the chosen one is loaded now, on start
+		start_pending = true
+		if get_tree().current_scene == self:
+			get_tree().reload_current_scene()
+		return
 	reset_world(START_S)
 	_begin_countdown()
 
@@ -382,11 +393,9 @@ func select_map(delta: int) -> void:
 
 
 func select_map_id(map_id: String) -> void:
-	if map_id == selected_map:
-		return
+	# selection only (no reload / no lag): the overlay previews the selected route immediately;
+	# start_race() loads it when the player actually starts
 	selected_map = map_id
-	if get_tree().current_scene == self:
-		get_tree().reload_current_scene()
 
 
 func reset_world(s: float) -> void:

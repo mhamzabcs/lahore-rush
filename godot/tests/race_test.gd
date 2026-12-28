@@ -51,6 +51,7 @@ func _run() -> void:
 	await _frames(2)
 	_check(main.race_state == "countdown", "Enter on the title starts the countdown")
 	_check(main.hud.visible, "HUD shown once the race starts")
+	_check(not main.overlays.visible and not main.overlays._active, "title overlay clears when the race starts (no stale card)")
 	Input.action_press("accelerate")
 	await _frames(60) # 0.5 s of held throttle during countdown
 	_check(car.road_s < 19.0 and absf(car.v_f) < 0.5, "throttle locked during countdown (s=%.2f v=%.2f)" % [car.road_s, car.v_f])
