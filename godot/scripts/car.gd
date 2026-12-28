@@ -604,11 +604,11 @@ func _build_shell() -> Node3D:
 	holder.add_child(model)
 
 	var mats := {
-		"paint": _std_mat(CAR_COLOR_PAINT, 0.65, 0.3),
+		"paint": _std_mat(CAR_COLOR_PAINT, 0.38, 0.34),
 		"glass": _std_mat(Color(0.06, 0.08, 0.1), 0.9, 0.06),
 		"dark": _std_mat(Color(0.02, 0.02, 0.026), 0.0, 0.6),
 		"chrome": _std_mat(Color(0.8, 0.82, 0.86), 1.0, 0.15),
-		"ledF": _emit_mat(Color(0.82, 0.92, 1.0), 4.0),
+		"ledF": _emit_mat(Color(0.76, 0.9, 1.0), 4.6),
 		"ledR": _emit_mat(Color(1.0, 0.07, 0.035), 2.2),
 		"amber": _emit_mat(Color(1.0, 0.5, 0.06), 1.8),
 	}
@@ -749,7 +749,7 @@ func _build_lights() -> void:
 		halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		halo_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		halo_mat.albedo_texture = glow_tex
-		halo_mat.albedo_color = Color(2.2, 2.05, 1.7)
+		halo_mat.albedo_color = Color(1.8, 2.15, 2.7)
 		var qm := QuadMesh.new()
 		qm.size = Vector2(0.62, 0.5)
 		qm.material = halo_mat
@@ -765,27 +765,27 @@ func _build_lights() -> void:
 	_head_beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_head_beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_head_beam_mat.albedo_texture = beam_tex
-	_head_beam_mat.albedo_color = Color(0.46, 0.37, 0.21)
+	_head_beam_mat.albedo_color = Color(0.6, 0.83, 1.2)
 	_head_beam_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var beam := MeshInstance3D.new()
 	var beam_mesh := PlaneMesh.new()
-	beam_mesh.size = Vector2(7.2, 20.0)
+	beam_mesh.size = Vector2(11.5, 34.0)
 	beam_mesh.material = _head_beam_mat
 	beam.mesh = beam_mesh
-	beam.position = Vector3(0.0, 0.06, -12.35)
+	beam.position = Vector3(0.0, 0.06, -19.3)
 	_visual.add_child(beam)
 
 	# real spotlight for the headlights
 	var spot := SpotLight3D.new()
 	spot.name = "Headlight"
-	spot.position = Vector3(0.0, 0.68, -1.6)
-	spot.rotation_degrees = Vector3(-4.0, 0.0, 0.0)
-	spot.light_color = Color(1.0, 0.88, 0.68)
-	spot.light_energy = 7.0
-	spot.spot_range = 48.0
-	spot.spot_angle = 30.0
-	spot.spot_angle_attenuation = 1.1
-	spot.spot_attenuation = 1.2
+	spot.position = Vector3(0.0, 0.68, -1.8)
+	spot.rotation_degrees = Vector3(-3.5, 0.0, 0.0)
+	spot.light_color = Color(0.78, 0.9, 1.0)
+	spot.light_energy = 11.0
+	spot.spot_range = 56.0
+	spot.spot_angle = 33.0
+	spot.spot_angle_attenuation = 1.0
+	spot.spot_attenuation = 1.05
 	spot.shadow_enabled = false
 	_visual.add_child(spot)
 
@@ -795,22 +795,22 @@ func _build_lights() -> void:
 	_tail_glow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_tail_glow_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_tail_glow_mat.albedo_texture = glow_tex
-	_tail_glow_mat.albedo_color = Color(0.32, 0.03, 0.02)
+	_tail_glow_mat.albedo_color = Color(0.23, 0.014, 0.032)
 	var tail_pool := MeshInstance3D.new()
 	var tp_mesh := PlaneMesh.new()
-	tp_mesh.size = Vector2(2.4, 3.4)
+	tp_mesh.size = Vector2(3.3, 5.0)
 	tp_mesh.material = _tail_glow_mat
 	tail_pool.mesh = tp_mesh
-	tail_pool.position = Vector3(0.0, 0.06, 3.1)
+	tail_pool.position = Vector3(0.0, 0.06, 2.8)
 	_visual.add_child(tail_pool)
 
 	# soft city bounce so the body never goes fully black between lamps (replaces the web env map)
 	var fill := OmniLight3D.new()
 	fill.name = "BodyFill"
 	fill.position = Vector3(0.0, 2.6, 1.2)
-	fill.light_color = Color(0.68, 0.56, 0.84)
-	fill.light_energy = 0.85
-	fill.omni_range = 8.0
+	fill.light_color = Color(0.74, 0.8, 1.0)
+	fill.light_energy = 1.3
+	fill.omni_range = 8.5
 	fill.omni_attenuation = 1.2
 	fill.shadow_enabled = false
 	_visual.add_child(fill)
@@ -897,7 +897,8 @@ func _sync_visual_pose(delta: float) -> void:
 	if _led_rear_mat != null:
 		_led_rear_mat.emission_energy_multiplier = 2.2 * _brake_glow
 	if _tail_glow_mat != null:
-		_tail_glow_mat.albedo_color = Color(0.16 * _brake_glow * _brake_glow, 0.016 * _brake_glow * _brake_glow, 0.011 * _brake_glow * _brake_glow)
+		var g2 := _brake_glow * _brake_glow
+		_tail_glow_mat.albedo_color = Color(0.9 * g2, 0.05 * g2, 0.12 * g2)
 
 	# afterburner flames
 	_boost_glow = JRUtil.damp(_boost_glow, 1.0 if in_boost else 0.0, 18.0 if in_boost else 10.0, delta)

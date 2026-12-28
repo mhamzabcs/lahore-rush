@@ -17,8 +17,13 @@ const LAMP_HEADS_X := [2.6, -5.6]
 const FACADE_L := 16.0
 const FACADE_R := -19.0
 const NEON_COLORS: Array[Color] = [
-	Color(1.0, 0.16, 0.55), Color(0.1, 0.85, 1.0), Color(1.0, 0.55, 0.1),
-	Color(1.0, 0.14, 0.1), Color(0.25, 1.0, 0.45), Color(1.0, 0.88, 0.72),
+	Color(0.1, 0.8, 1.0), Color(0.1, 0.9, 0.85), Color(0.25, 0.45, 1.0),
+	Color(1.0, 0.16, 0.6), Color(1.0, 0.2, 0.35), Color(0.2, 1.0, 0.55),
+	Color(1.0, 0.58, 0.12), Color(0.95, 0.92, 0.85),
+]
+const SPILL_COLORS: Array[Color] = [
+	Color(0.1, 0.78, 1.0), Color(0.1, 0.85, 0.8), Color(0.25, 0.45, 1.0),
+	Color(1.0, 0.18, 0.55), Color(0.4, 0.85, 1.0), Color(0.85, 0.25, 1.0),
 ]
 
 var target: Node3D # set by Main; the nearest lamp lights follow it
@@ -163,12 +168,12 @@ func _build_ground_and_bounds() -> void:
 func _build_road_surfaces() -> void:
 	# asphalt (race carriageway + median + oncoming in one plane)
 	var road_mat := StandardMaterial3D.new()
-	road_mat.albedo_color = Color(0.42, 0.44, 0.48)
+	road_mat.albedo_color = Color(0.37, 0.43, 0.53)
 	road_mat.albedo_texture = _make_asphalt_tex()
 	road_mat.roughness = 1.0
 	road_mat.roughness_texture = _make_rough_tex()
-	road_mat.metallic = 0.22
-	road_mat.metallic_specular = 0.65
+	road_mat.metallic = 0.32
+	road_mat.metallic_specular = 0.72
 	road_mat.uv1_scale = Vector3(4.0, 28.0, 1.0)
 	road_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 
@@ -183,11 +188,11 @@ func _build_road_surfaces() -> void:
 
 	# pavements, median, kerbs
 	var concrete := StandardMaterial3D.new()
-	concrete.albedo_color = Color(0.16, 0.165, 0.19)
+	concrete.albedo_color = Color(0.13, 0.16, 0.23)
 	concrete.roughness = 0.72
 	concrete.metallic = 0.05
 	var kerb_mat := StandardMaterial3D.new()
-	kerb_mat.albedo_color = Color(0.3, 0.31, 0.34)
+	kerb_mat.albedo_color = Color(0.26, 0.31, 0.4)
 	kerb_mat.roughness = 0.6
 
 	_box(Vector3(3.0, 0.2, ROAD_LEN), concrete, Vector3(-1.5, 0.1, Z_MID), "Median")
@@ -201,7 +206,7 @@ func _build_road_surfaces() -> void:
 
 func _build_markings() -> void:
 	var paint_white := StandardMaterial3D.new()
-	paint_white.albedo_color = Color(0.78, 0.8, 0.82)
+	paint_white.albedo_color = Color(0.74, 0.82, 0.92)
 	paint_white.roughness = 0.45
 	var dash_mesh := BoxMesh.new()
 	dash_mesh.size = Vector3(0.14, 0.012, 2.8)
@@ -244,7 +249,7 @@ func _build_buildings_and_signs() -> void:
 			transforms.append(Transform3D(Basis.from_scale(Vector3(d, h, w)), center))
 			var b := _rng.randf_range(0.45, 1.05)
 			var tint_pick := _rng.randf()
-			bcols.append(Color(b, b * (0.96 if tint_pick < 0.35 else 1.0), b * (1.06 if tint_pick > 0.7 else 1.0), 1.0))
+			bcols.append(Color(b * (0.86 if tint_pick > 0.5 else 1.0), b * (0.96 if tint_pick < 0.3 else 1.0), b * (1.12 if tint_pick > 0.4 else 1.0), 1.0))
 
 			# shop signs on the facade facing the road
 			var sign_count := 1 if _rng.randf() < 0.65 else 2
@@ -302,8 +307,8 @@ func _build_lamps() -> void:
 	var lamp_mat := StandardMaterial3D.new()
 	lamp_mat.albedo_color = Color(0.05, 0.04, 0.03)
 	lamp_mat.emission_enabled = true
-	lamp_mat.emission = Color(1.0, 0.72, 0.4)
-	lamp_mat.emission_energy_multiplier = 7.0
+	lamp_mat.emission = Color(0.72, 0.86, 1.0)
+	lamp_mat.emission_energy_multiplier = 7.5
 
 	var pole_mesh := CylinderMesh.new()
 	pole_mesh.top_radius = 0.07
@@ -336,9 +341,9 @@ func _build_lamps() -> void:
 	# pool of real lights repositioned onto the 5 nearest lamps (both sides)
 	for i in 10:
 		var l := OmniLight3D.new()
-		l.light_color = Color(1.0, 0.74, 0.42)
-		l.light_energy = 3.4
-		l.omni_range = 20.0
+		l.light_color = Color(0.7, 0.84, 1.0)
+		l.light_energy = 3.6
+		l.omni_range = 21.0
 		l.omni_attenuation = 1.3
 		l.shadow_enabled = false
 		l.visible = false
@@ -351,7 +356,7 @@ func _build_glow_pools() -> void:
 	var glow_shader := ShaderMaterial.new()
 	glow_shader.shader = load("res://shaders/glow_quad.gdshader")
 	glow_shader.set_shader_parameter("tex", radial)
-	glow_shader.set_shader_parameter("boost", 1.0)
+	glow_shader.set_shader_parameter("boost", 1.1)
 
 	# sodium pools under each lamp head
 	var quad := PlaneMesh.new()
@@ -365,16 +370,16 @@ func _build_glow_pools() -> void:
 			var x: float = LAMP_HEADS_X[s]
 			var xf := Transform3D(Basis.from_scale(Vector3(7.4, 1.0, 10.5)), Vector3(x, 0.03, z))
 			lamp_pools.multimesh.set_instance_transform(i * 2 + s, xf)
-			lamp_pools.multimesh.set_instance_color(i * 2 + s, Color(1.0, 0.62, 0.32, 0.27 if s == 0 else 0.17))
+			lamp_pools.multimesh.set_instance_color(i * 2 + s, Color(0.62, 0.8, 1.0, 0.3 if s == 0 else 0.2))
 
 	# neon spill along both kerbs (coloured washes on the wet road and pavement)
 	var spills: Array = []
 	var z := 30.0
 	while z > Z_END + 10.0:
-		var col: Color = NEON_COLORS[_rng.randi() % NEON_COLORS.size()]
-		spills.append([Vector3(10.6, 0.04, z), Vector3(_rng.randf_range(5.0, 7.0), 1.0, _rng.randf_range(5.0, 7.5)), Color(col.r, col.g, col.b, 0.24)])
-		var col2: Color = NEON_COLORS[_rng.randi() % NEON_COLORS.size()]
-		spills.append([Vector3(-14.4, 0.04, z - 7.0), Vector3(_rng.randf_range(5.0, 7.0), 1.0, _rng.randf_range(5.0, 7.5)), Color(col2.r, col2.g, col2.b, 0.16)])
+		var col: Color = SPILL_COLORS[_rng.randi() % SPILL_COLORS.size()]
+		spills.append([Vector3(10.6, 0.04, z), Vector3(_rng.randf_range(5.5, 8.0), 1.0, _rng.randf_range(5.5, 8.5)), Color(col.r, col.g, col.b, 0.34)])
+		var col2: Color = SPILL_COLORS[_rng.randi() % SPILL_COLORS.size()]
+		spills.append([Vector3(-14.4, 0.04, z - 7.0), Vector3(_rng.randf_range(5.5, 8.0), 1.0, _rng.randf_range(5.5, 8.5)), Color(col2.r, col2.g, col2.b, 0.22)])
 		z -= 16.0
 	var neon_pools := _multimesh(quad, spills.size(), true)
 	neon_pools.name = "NeonSpills"

@@ -92,23 +92,18 @@ the camera. Fixed with **3D physics interpolation** (`physics/common/physics_int
 Measured at ~217 km/h in a windowed run: per-frame car step on screen std **2.46 px → ~0.00 px**
 (max 13.35 px → 0.02 px); per-frame world step std 0.224 m → 0.014 m (camera step matches the car).
 
-### Headlight throw
+### Headlight throw & cool night grade (reference: Asphalt-style blue night)
 
-`JRUtil.make_beam_tex()` builds the additive road decal for a `PlaneMesh` whose **v = 1 edge is at
-the car's nose** and v = 0 is 20 m ahead: soft ramp-in over the first 9% of the plane, a widening
-cone (`half_w` 0.34 → 1.0 across the 7.2 m width) and a smooth power fade to zero at the far edge —
-no hard cut-off line. Tint in `car.gd` `_build_lights` (`Color(0.46, 0.37, 0.21)`), sized 7.2 × 20 m,
-starting just ahead of the bumper (centre z = −12.35 in the visual frame); the `SpotLight3D`
-("Headlight") supplements it with real lighting on the road and other objects.
-
-### Tuning notes (differences from the web CFG)
-
-- Suspension/tyre model is our own (Rapier's internal raycast vehicle formulas are not public
-  API): spring `STIFF * MASS`, dampers `COMP/RELAX * MASS`, friction-circle lateral impulses,
-  brake force `BRAKE_N_PER_UNIT = 122 N` per web brake unit. Everything else uses the web numbers.
-- `FRIC_HB = 0.52` (web 1.2) and `YAW_HB_MUL = 1.5` (web 1.45) were tuned so the handbrake drift's
-  measured slip angle (~23°), yaw rate and speed scrub match the web sim.
-- Jolt runs at 120 Hz fixed (`physics/common/physics_ticks_per_second=120`), gravity 17 m/s².
+`JRUtil.make_beam_tex()` builds the additive road wash for a `PlaneMesh` (texture row 0 / `v = 0`
+is the **far** edge, `v = 1` is the nose): two cool-white hot cores merge into a wide soft fan
+(half-width 0.44 → 1.0 across the 11.5 m plane), bright right in front of the bumper and fading
+smoothly to zero at the 34 m far edge with subtle longitudinal wet streaks. Decal tint
+`Color(0.6, 0.83, 1.2)` additive; `SpotLight3D` "Headlight" is cool `(0.78, 0.9, 1.0)`, energy 11,
+range 56 m, 33°. The look was moved from warm sodium/purple to the reference's cool blue night:
+navy sky/fog/volumetric haze, cool LED lamp heads + lights + pools, blue-slate wet asphalt
+(metallic 0.32, SSR 56 steps), cool facade windows/shopfronts with cyan/blue/pink neon signs and
+spills, cool body-fill light (red paint reads red), and a pink-red tail-light wash on the road
+behind the car that flares under braking.
 
 ## Layout
 

@@ -23,21 +23,29 @@ static func make_radial_tex(size: int, falloff: float) -> ImageTexture:
 
 
 static func make_beam_tex() -> ImageTexture:
-	# PlaneMesh UV: v = 1 at the near edge (under the car's nose), v = 0 at the far edge.
-	# d = 0 at the nose -> 1 at the far end: soft ramp in, long smooth fade out, widening softly.
-	var w := 96
-	var h := 192
+	# Headlight wash on the wet road (PlaneMesh: v = 1 at the car's nose, v = 0 at the far edge).
+	# Cool-white twin hot cores merging into a wide soft fan, bright near the bumper and fading
+	# smoothly to zero at the far edge (reference: Asphalt-style cool blue night wash).
+	var w := 128
+	var h := 256
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	for y in h:
-		var v := 1.0 - float(y) / float(h - 1) # y = 0 is the far end
-		var d := 1.0 - v # 0 near car -> 1 far
-		var axial := smoothstep(0.0, 0.09, d) * pow(maxf(0.0, 1.0 - d), 1.75)
-		var half_w := lerpf(0.34, 1.0, clampf(d * 1.2, 0.0, 1.0))
+		# PlaneMesh UV: texture row y = 0 (v = 0) is the FAR edge, row h - 1 (v = 1) is the car's nose.
+		var d := clampf(1.0 - float(y) / float(h - 1), 0.0, 1.0) # 0 at the nose -> 1 at the far edge
+		var axial := smoothstep(0.0, 0.04, d) * pow(maxf(0.0, 1.0 - d), 1.8)
+		axial *= 1.0 + 0.5 * pow(maxf(0.0, 1.0 - d * 2.6), 2.0) # extra bloom close to the car
+		var half_w := lerpf(0.44, 1.0, pow(d, 0.5)) # widens quickly to fill the lane ahead
+		var core_w := lerpf(0.22, 0.42, d)
 		for x in w:
 			var u := float(x) / float(w - 1) * 2.0 - 1.0
-			var q := u / half_w
-			var body := pow(maxf(0.0, 1.0 - q * q), 1.7) if absf(q) < 1.0 else 0.0
-			img.set_pixel(x, y, Color(1, 1, 1, clampf(axial * body, 0.0, 1.0)))
+			var q := absf(u) / half_w
+			var body := pow(maxf(0.0, 1.0 - q * q), 1.35) if q < 1.0 else 0.0
+			var c1 := (u + 0.27) / core_w
+			var c2 := (u - 0.27) / core_w
+			var core := 0.6 * (exp(-c1 * c1 * 2.2) + exp(-c2 * c2 * 2.2)) * pow(maxf(0.0, 1.0 - d), 1.25)
+			var a := clampf(axial * (body * 0.82 + core), 0.0, 1.0)
+			var streak := 0.9 + 0.1 * sin(u * 23.0 + 1.3) * sin(u * 7.0 + d * 9.0) # wet streaks
+			img.set_pixel(x, y, Color(1, 1, 1, clampf(a * streak, 0.0, 1.0)))
 	return ImageTexture.create_from_image(img)
 
 
