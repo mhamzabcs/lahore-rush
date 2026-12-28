@@ -1,0 +1,46 @@
+extends SceneTree
+## Headless smoke test: checks the input map and that the main scene boots and builds its core nodes.
+##   godot --headless --path godot --script res://tests/smoke_test.gd
+
+const EXPECTED_ACTIONS: Array[String] = [
+	"accelerate", "brake", "steer_left", "steer_right", "jump", "handbrake",
+	"nitro", "start", "pause", "restart", "mute", "online",
+]
+const REQUIRED_NODES: Array[String] = ["Camera3D", "WorldEnvironment", "Ground", "PlaceholderCar", "HUD"]
+
+var _failed := false
+
+
+func _init() -> void:
+	call_deferred("_run")
+
+
+func _check(ok: bool, what: String) -> void:
+	if ok:
+		print("  ok   ", what)
+	else:
+		_failed = true
+		printerr("  FAIL ", what)
+
+
+func _run() -> void:
+	print("smoke test — Godot ", Engine.get_version_info().string)
+
+	for action: String in EXPECTED_ACTIONS:
+		var bound := InputMap.has_action(action) and InputMap.action_get_events(action).size() > 0
+		_check(bound, "input action '%s'" % action)
+
+	var packed := load("res://scenes/main.tscn") as PackedScene
+	_check(packed != null, "main scene loads")
+	if packed != null:
+		var main := packed.instantiate()
+		root.add_child(main)
+		await process_frame
+		await process_frame
+		for node_name: String in REQUIRED_NODES:
+			_check(main.get_node_or_null(node_name) != null, "node '%s' built" % node_name)
+		main.queue_free()
+		await process_frame
+
+	print("SMOKE TEST: ", "FAILED" if _failed else "PASSED")
+	quit(1 if _failed else 0)

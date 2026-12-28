@@ -1,5 +1,7 @@
 # Lahore Rush — One Night in Lahore
 
+> **v2 (Godot 4.8):** an engine rebuild lives in [`godot/`](godot/README.md) (branch `godot-v2`). This README documents the web build (`index.html`), which stays the reference version.
+
 A quick, playable **night-neon** 3D street-racing prototype set on a rush-hour boulevard in Lahore, Pakistan.
 Textures, UI and sound effects are procedural; the models and the recorded V8 engine are inlined in the file — no network needed.
 
