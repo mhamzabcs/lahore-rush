@@ -22,6 +22,45 @@ const SPILL_COLORS: Array[Color] = [
 	Color(0.1, 0.78, 1.0), Color(0.1, 0.85, 0.8), Color(0.25, 0.45, 1.0),
 	Color(1.0, 0.18, 0.55), Color(0.4, 0.85, 1.0), Color(0.85, 0.25, 1.0),
 ]
+# facade kit: must stay in step with shaders/facade.gdshader
+const KIT_VIS_RANGE := 280.0 # 180 m show distance + half a 200 m chunk
+const WINDOW_W := 2.2
+const WINDOW_H := 1.75
+const WINDOW_BOTTOM := 3.9
+const SHOP_BAY := 7.0
+const SHOP_CENTER_FRAC := 0.45
+const SHOP_OPEN_HALF := 1.61
+const KIT_PLASTER: Array[Color] = [
+	Color(0.34, 0.26, 0.17), Color(0.40, 0.24, 0.11), Color(0.16, 0.25, 0.18),
+	Color(0.20, 0.27, 0.34), Color(0.35, 0.17, 0.11), Color(0.26, 0.23, 0.19),
+]
+const KIT_BALCONY: Array[Color] = [
+	Color(0.30, 0.28, 0.24), Color(0.22, 0.27, 0.25), Color(0.08, 0.085, 0.10),
+	Color(0.27, 0.19, 0.14), Color(0.14, 0.22, 0.23),
+]
+const KIT_SHUTTERS: Array[Color] = [
+	Color(0.24, 0.27, 0.30), Color(0.18, 0.22, 0.28), Color(0.30, 0.22, 0.17),
+	Color(0.14, 0.20, 0.19), Color(0.26, 0.15, 0.14), Color(0.28, 0.26, 0.20),
+]
+const KIT_AWNINGS: Array[Color] = [
+	Color(0.42, 0.10, 0.12), Color(0.48, 0.34, 0.10), Color(0.09, 0.27, 0.19),
+	Color(0.09, 0.18, 0.36), Color(0.45, 0.22, 0.08), Color(0.40, 0.25, 0.28),
+]
+const KIT_AC: Array[Color] = [
+	Color(0.36, 0.36, 0.33), Color(0.33, 0.30, 0.25), Color(0.24, 0.26, 0.27), Color(0.28, 0.27, 0.24),
+]
+const KIT_TANKS: Array[Color] = [
+	Color(0.05, 0.06, 0.07), Color(0.07, 0.08, 0.12), Color(0.28, 0.15, 0.10),
+	Color(0.09, 0.15, 0.15), Color(0.25, 0.27, 0.28),
+]
+const KIT_DISHES: Array[Color] = [
+	Color(0.32, 0.33, 0.33), Color(0.37, 0.35, 0.29), Color(0.20, 0.21, 0.23), Color(0.28, 0.19, 0.13),
+]
+const KIT_CABLES: Array[Color] = [Color(0.025, 0.025, 0.03), Color(0.04, 0.04, 0.045)]
+const KIT_JHAROKHA: Array[Color] = [
+	Color(0.20, 0.11, 0.06), Color(0.27, 0.17, 0.09), Color(0.10, 0.21, 0.16),
+	Color(0.33, 0.22, 0.09), Color(0.24, 0.13, 0.09),
+]
 
 var route: Route
 var target: Node3D # car; lamp & sign lights follow it
@@ -530,6 +569,7 @@ func _build_buildings_and_signs() -> void:
 
 	var building_items: Array = [] # [route_s, Transform3D, Color]
 	var sign_items: Array = [] # [route_s, Transform3D, Color]
+	var facade_specs: Array = [] # road-facing faces for the facade kit
 
 	# side streets open through the facade line: leave a gap on the side each arm leaves to
 	var gaps: Array = [[], []]
@@ -570,10 +610,12 @@ func _build_buildings_and_signs() -> void:
 				var fr := route.frame_at(s_mid, d_mid)
 				var a: float = fr.a
 				var basis := Basis(Vector3.UP, a) * Basis.from_scale(Vector3(depth, h, w))
+				var box_xf := Transform3D(basis, Vector3(fr.x, 0.2 + h * 0.5, fr.z))
 				var b := _rng.randf_range(0.45, 1.05)
 				var tp := _rng.randf()
-				building_items.append([s_mid, Transform3D(basis, Vector3(fr.x, 0.2 + h * 0.5, fr.z)),
+				building_items.append([s_mid, box_xf,
 					Color(b * (0.86 if tp > 0.5 else 1.0), b * (0.96 if tp < 0.3 else 1.0), b * (1.12 if tp > 0.4 else 1.0), 1.0)])
+				facade_specs.append(_make_facade_spec(s_mid, box_xf, Vector3(-dirx, 0.0, 0.0), w, h, depth, 0.2))
 
 				# neon signs on the facade facing the road
 				var n_signs := 1 if _rng.randf() < 0.65 else 2
@@ -630,15 +672,15 @@ func _build_buildings_and_signs() -> void:
 				var lat: float = sd * (aw * 0.5 + 2.2 + bdep * 0.5)
 				var mt := bt + blen * 0.5
 				var br := _rng.randf_range(0.5, 1.0)
-				building_items.append([arm_s, Transform3D(ab * Basis.from_scale(Vector3(bdep, bh, blen)), Vector3(arm.x + atx * mt + anx * lat, abase + bh * 0.5, arm.z + atz * mt + anz * lat)),
-					Color(br * 0.92, br * 0.98, br * 1.06, 1.0)])
+				var arm_xf := Transform3D(ab * Basis.from_scale(Vector3(bdep, bh, blen)), Vector3(arm.x + atx * mt + anx * lat, abase + bh * 0.5, arm.z + atz * mt + anz * lat))
+				building_items.append([arm_s, arm_xf, Color(br * 0.92, br * 0.98, br * 1.06, 1.0)])
 			bt += blen + _rng.randf_range(1.0, 2.5)
 		# closing building across the far end of the side street
 		var ch := _rng.randf_range(11.0, 22.0)
 		var cdep := _rng.randf_range(8.0, 12.0)
 		var endt: float = alt + cdep * 0.5 - 1.0
-		building_items.append([arm_s, Transform3D(ab * Basis.from_scale(Vector3(aw + 14.0, ch, cdep)), Vector3(arm.x + atx * endt, abase + ch * 0.5, arm.z + atz * endt)),
-			Color(0.85, 0.9, 1.0, 1.0)])
+		var close_xf := Transform3D(ab * Basis.from_scale(Vector3(aw + 14.0, ch, cdep)), Vector3(arm.x + atx * endt, abase + ch * 0.5, arm.z + atz * endt))
+		building_items.append([arm_s, close_xf, Color(0.85, 0.9, 1.0, 1.0)])
 
 	var bmesh := BoxMesh.new()
 	bmesh.size = Vector3(1.0, 1.0, 1.0)
@@ -652,8 +694,407 @@ func _build_buildings_and_signs() -> void:
 	smesh.size = Vector2(1.0, 1.0)
 	smesh.material = sign_shader
 	_chunked_multimesh(smesh, sign_items, "NeonSigns", true, 0.0, false)
+	_build_facade_kit(facade_specs)
 
 	_sign_spots.sort_custom(func(a, b): return a.s < b.s)
+
+
+# ============================================================ facade kit (instanced modules on road-facing sides)
+
+func _make_facade_spec(route_s: float, box_xf: Transform3D, outward_local: Vector3, width: float,
+		height: float, depth: float, base_y: float) -> Dictionary:
+	var rot := box_xf.basis.orthonormalized()
+	var outward := (rot * outward_local).normalized()
+	outward.y = 0.0
+	outward = outward.normalized()
+	var along := Vector3.UP.cross(outward).normalized()
+	var origin := Vector3(box_xf.origin.x + outward.x * depth * 0.5, base_y, box_xf.origin.z + outward.z * depth * 0.5)
+	# shader's horizontal coordinate: along_dir = (-flat_n.y, flat_n.x) for flat_n = outward.xz
+	var along_center := origin.x * (-outward.z) + origin.z * outward.x
+	return {
+		"s": route_s, "origin": origin, "basis": Basis(along, Vector3.UP, outward),
+		"along_center": along_center, "w": width, "h": height, "depth": depth,
+	}
+
+
+func _kit_material(roughness: float, metallic := 0.0, double_sided := false) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color.WHITE
+	m.vertex_color_use_as_albedo = true
+	m.roughness = roughness
+	m.metallic = metallic
+	if double_sided:
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+func _kit_begin() -> SurfaceTool:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	return st
+
+
+func _kit_commit(st: SurfaceTool, mat: Material) -> ArrayMesh:
+	var mesh := st.commit() as ArrayMesh
+	mesh.surface_set_material(0, mat)
+	return mesh
+
+
+func _st_box(st: SurfaceTool, center: Vector3, size: Vector3, rot := Basis.IDENTITY) -> void:
+	var h := size * 0.5
+	var px := rot * Vector3(h.x, 0.0, 0.0)
+	var py := rot * Vector3(0.0, h.y, 0.0)
+	var pz := rot * Vector3(0.0, 0.0, h.z)
+	var nx := rot * Vector3.RIGHT
+	var ny := rot * Vector3.UP
+	var nz := rot * Vector3.BACK
+	_st_quad(st, center - px + py + pz, center + px + py + pz, center + px - py + pz, center - px - py + pz, nz)
+	_st_quad(st, center + px + py - pz, center - px + py - pz, center - px - py - pz, center + px - py - pz, -nz)
+	_st_quad(st, center + px + py + pz, center + px + py - pz, center + px - py - pz, center + px - py + pz, nx)
+	_st_quad(st, center - px + py - pz, center - px + py + pz, center - px - py + pz, center - px - py - pz, -nx)
+	_st_quad(st, center - px + py - pz, center + px + py - pz, center + px + py + pz, center - px + py + pz, ny)
+	_st_quad(st, center - px - py + pz, center + px - py + pz, center + px - py - pz, center - px - py - pz, -ny)
+
+
+func _st_cylinder_y(st: SurfaceTool, base: Vector3, r_bottom: float, r_top: float, height: float, segs: int) -> void:
+	for i in segs:
+		var a0 := TAU * float(i) / float(segs)
+		var a1 := TAU * float(i + 1) / float(segs)
+		var am := (a0 + a1) * 0.5
+		var b0 := base + Vector3(cos(a0) * r_bottom, 0.0, sin(a0) * r_bottom)
+		var b1 := base + Vector3(cos(a1) * r_bottom, 0.0, sin(a1) * r_bottom)
+		var t0 := base + Vector3(cos(a0) * r_top, height, sin(a0) * r_top)
+		var t1 := base + Vector3(cos(a1) * r_top, height, sin(a1) * r_top)
+		var n := Vector3(cos(am), (r_bottom - r_top) / maxf(height, 0.001), sin(am)).normalized()
+		_st_quad(st, b0, b1, t1, t0, n)
+		var tc := base + Vector3(0.0, height, 0.0)
+		_st_tri(st, tc, t1, t0, Vector3.UP)
+
+
+func _st_tri(st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3, normal: Vector3) -> void:
+	for p in [p0, p1, p2]:
+		st.set_normal(normal)
+		st.add_vertex(p)
+
+
+func _st_quad(st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3, normal: Vector3) -> void:
+	for p in [p0, p1, p2, p0, p2, p3]:
+		st.set_normal(normal)
+		st.add_vertex(p)
+
+
+func _kit_xf(face: Transform3D, pos: Vector3, scale: Vector3, rot := Basis.IDENTITY) -> Transform3D:
+	return Transform3D(face.basis * rot * Basis.from_scale(scale), face * pos)
+
+
+func _vary_color(base: Color, rng: RandomNumberGenerator, amount: float) -> Color:
+	var k := 1.0 + rng.randf_range(-amount, amount)
+	return Color(clampf(base.r * k, 0.0, 1.0), clampf(base.g * k, 0.0, 1.0), clampf(base.b * k, 0.0, 1.0), 1.0)
+
+
+func _kit_color(palette: Array[Color], rng: RandomNumberGenerator, amount := 0.08) -> Color:
+	return _vary_color(palette[rng.randi() % palette.size()], rng, amount)
+
+
+func _make_ledge_mesh() -> ArrayMesh:
+	# 24 tris: stepped string course, unit length along x, wall plane z = 0
+	var st := _kit_begin()
+	_st_box(st, Vector3(0.0, -0.02, 0.045), Vector3(1.0, 0.12, 0.09))
+	_st_box(st, Vector3(0.0, 0.055, 0.050), Vector3(1.0, 0.05, 0.10))
+	return _kit_commit(st, _kit_material(0.82))
+
+
+func _make_parapet_mesh() -> ArrayMesh:
+	# 24 tris: roof parapet wall + coping cap, unit length along x, origin at roof edge
+	var st := _kit_begin()
+	_st_box(st, Vector3(0.0, 0.22, -0.02), Vector3(1.0, 0.44, 0.20))
+	_st_box(st, Vector3(0.0, 0.49, -0.01), Vector3(1.0, 0.10, 0.26))
+	return _kit_commit(st, _kit_material(0.85))
+
+
+func _make_balcony_mesh() -> ArrayMesh:
+	# 96 tris: slab + top rail + 4 front bars + 2 side rails, real 2.2 m window-bay width
+	var st := _kit_begin()
+	_st_box(st, Vector3(0.0, -0.06, 0.43), Vector3(2.2, 0.12, 0.86))
+	_st_box(st, Vector3(0.0, 0.92, 0.82), Vector3(2.2, 0.06, 0.06))
+	for bx in [-0.78, -0.26, 0.26, 0.78]:
+		_st_box(st, Vector3(bx, 0.45, 0.82), Vector3(0.05, 0.90, 0.05))
+	for sx in [-1.07, 1.07]:
+		_st_box(st, Vector3(sx, 0.92, 0.42), Vector3(0.06, 0.06, 0.82))
+	return _kit_commit(st, _kit_material(0.78, 0.05))
+
+
+func _make_ac_mesh() -> ArrayMesh:
+	# 48 tris: split-unit body + 2 louvre slats + bottom bracket, real ~0.9 m width
+	var st := _kit_begin()
+	_st_box(st, Vector3(0.0, 0.0, 0.18), Vector3(0.88, 0.46, 0.34))
+	for sy in [-0.09, 0.09]:
+		_st_box(st, Vector3(0.0, sy, 0.36), Vector3(0.74, 0.055, 0.04))
+	_st_box(st, Vector3(0.0, -0.27, 0.16), Vector3(0.78, 0.08, 0.30))
+	return _kit_commit(st, _kit_material(0.60, 0.15))
+
+
+func _make_shutter_mesh() -> ArrayMesh:
+	# 84 tris: roller shutter slab + 4 ribs + top housing + bottom rail, real 2.95 m width
+	var st := _kit_begin()
+	_st_box(st, Vector3(0.0, 1.125, 0.03), Vector3(2.95, 2.25, 0.06))
+	for sy in [0.32, 0.86, 1.40, 1.94]:
+		_st_box(st, Vector3(0.0, sy, 0.08), Vector3(2.83, 0.12, 0.04))
+	_st_box(st, Vector3(0.0, 2.20, 0.09), Vector3(3.0, 0.18, 0.18))
+	_st_box(st, Vector3(0.0, 0.10, 0.075), Vector3(2.89, 0.12, 0.05))
+	return _kit_commit(st, _kit_material(0.55, 0.25))
+
+
+func _make_awning_mesh() -> ArrayMesh:
+	# 6 tris: sloped fabric awning + hanging valance + 2 side gussets, real 2.9 m width
+	var st := _kit_begin()
+	var n_top := Vector3(0.0, 0.94, 0.34).normalized()
+	_st_quad(st, Vector3(-1.45, 0.0, 0.0), Vector3(1.45, 0.0, 0.0), Vector3(1.45, -0.36, 1.0), Vector3(-1.45, -0.36, 1.0), n_top)
+	_st_quad(st, Vector3(-1.45, -0.36, 1.0), Vector3(1.45, -0.36, 1.0), Vector3(1.45, -0.56, 1.0), Vector3(-1.45, -0.56, 1.0), Vector3(0, 0, 1))
+	_st_tri(st, Vector3(-1.45, 0.0, 0.0), Vector3(-1.45, -0.36, 1.0), Vector3(-1.45, -0.36, 0.0), Vector3(-1, 0, 0))
+	_st_tri(st, Vector3(1.45, 0.0, 0.0), Vector3(1.45, -0.36, 0.0), Vector3(1.45, -0.36, 1.0), Vector3(1, 0, 0))
+	return _kit_commit(st, _kit_material(0.94, 0.0, true))
+
+
+func _make_tank_mesh() -> ArrayMesh:
+	# 36 tris: 8-sided rooftop tank on a plinth, origin at roof
+	var st := _kit_begin()
+	_st_box(st, Vector3(0.0, 0.12, 0.0), Vector3(0.86, 0.24, 0.86))
+	_st_cylinder_y(st, Vector3(0.0, 0.25, 0.0), 0.50, 0.55, 1.05, 8)
+	return _kit_commit(st, _kit_material(0.68, 0.05))
+
+
+func _make_dish_mesh() -> ArrayMesh:
+	# 46 tris: shallow 10-segment dish, tilted feed arm, pole and base plate
+	var st := _kit_begin()
+	var tilt := Basis(Vector3.RIGHT, -0.48)
+	var axis := (tilt * Vector3(0, 0, 1)).normalized()
+	var c := Vector3(0.0, 0.64, 0.0)
+	var apex := c - axis * 0.10
+	var segs := 10
+	var radius := 0.38
+	for i in segs:
+		var a0 := TAU * float(i) / float(segs)
+		var a1 := TAU * float(i + 1) / float(segs)
+		var p0 := c + tilt * Vector3(cos(a0) * radius, sin(a0) * radius, 0.0)
+		var p1 := c + tilt * Vector3(cos(a1) * radius, sin(a1) * radius, 0.0)
+		_st_tri(st, apex, p1, p0, axis)
+	_st_box(st, Vector3(0.0, 0.27, 0.0), Vector3(0.09, 0.54, 0.09))
+	_st_box(st, Vector3(0.0, 0.03, 0.0), Vector3(0.36, 0.06, 0.36))
+	_st_box(st, c + axis * 0.16, Vector3(0.05, 0.05, 0.34), tilt)
+	return _kit_commit(st, _kit_material(0.42, 0.30, true))
+
+
+func _make_cable_mesh() -> ArrayMesh:
+	# 48 tris: three sagging wire ribbons, unit span along x, sag = -1 at the middle
+	var st := _kit_begin()
+	var segs := 8
+	var half_thick := 0.04
+	for wire in 3:
+		var zoff := 0.035 + float(wire) * 0.035
+		var sag_scale := 1.0 - float(wire) * 0.12
+		for i in segs:
+			var x0 := -0.5 + float(i) / float(segs)
+			var x1 := -0.5 + float(i + 1) / float(segs)
+			var y0 := -sag_scale * (1.0 - (2.0 * x0) * (2.0 * x0))
+			var y1 := -sag_scale * (1.0 - (2.0 * x1) * (2.0 * x1))
+			_st_quad(st,
+				Vector3(x0, y0 - half_thick, zoff), Vector3(x0, y0 + half_thick, zoff),
+				Vector3(x1, y1 + half_thick, zoff), Vector3(x1, y1 - half_thick, zoff), Vector3(0, 0, 1))
+	return _kit_commit(st, _kit_material(0.9, 0.0, true))
+
+
+func _make_jharokha_mesh() -> ArrayMesh:
+	# 88 tris: projecting wooden bay window with brackets, sill, eave roof and lattice bars
+	var st := _kit_begin()
+	_st_box(st, Vector3(0.0, 0.725, 0.36), Vector3(1.35, 1.45, 0.72))
+	_st_box(st, Vector3(0.0, 0.05, 0.40), Vector3(1.50, 0.10, 0.80))
+	var apex := Vector3(0.0, 2.02, 0.40)
+	var c0 := Vector3(-0.82, 1.50, -0.04)
+	var c1 := Vector3(0.82, 1.50, -0.04)
+	var c2 := Vector3(0.82, 1.50, 0.90)
+	var c3 := Vector3(-0.82, 1.50, 0.90)
+	_st_tri(st, c2, c3, apex, Vector3(0, 0.7, 0.7).normalized())
+	_st_tri(st, c1, c2, apex, Vector3(1, 0.5, 0).normalized())
+	_st_tri(st, c0, c1, apex, Vector3(0, 0.7, -0.7).normalized())
+	_st_tri(st, c3, c0, apex, Vector3(-1, 0.5, 0).normalized())
+	for bx in [-0.48, 0.48]:
+		_st_box(st, Vector3(bx, -0.11, 0.28), Vector3(0.16, 0.22, 0.56))
+	for mx in [-0.22, 0.22]:
+		_st_box(st, Vector3(mx, 0.75, 0.735), Vector3(0.06, 0.95, 0.04))
+	_st_box(st, Vector3(0.0, 0.78, 0.735), Vector3(0.72, 0.06, 0.04))
+	return _kit_commit(st, _kit_material(0.80, 0.0, true))
+
+
+func _build_facade_kit(specs: Array) -> void:
+	if specs.is_empty():
+		return
+	var kit_meshes := {
+		"FacadeLedges": _make_ledge_mesh(),
+		"FacadeParapets": _make_parapet_mesh(),
+		"FacadeBalconies": _make_balcony_mesh(),
+		"FacadeACUnits": _make_ac_mesh(),
+		"FacadeShutters": _make_shutter_mesh(),
+		"FacadeAwnings": _make_awning_mesh(),
+		"FacadeWaterTanks": _make_tank_mesh(),
+		"FacadeDishes": _make_dish_mesh(),
+		"FacadeCables": _make_cable_mesh(),
+	}
+	if route.id == "city":
+		kit_meshes["FacadeJharokhas"] = _make_jharokha_mesh()
+	var kit_items := {}
+	for key in kit_meshes.keys():
+		kit_items[key] = []
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 731905
+	for spec in specs:
+		_plan_facade_kit(spec, rng, kit_items)
+	for key in kit_meshes.keys():
+		var items: Array = kit_items[key]
+		if items.is_empty():
+			continue
+		var mesh: Mesh = kit_meshes[key]
+		_chunked_multimesh(mesh, items, key, true, KIT_VIS_RANGE, false)
+
+
+func _plan_facade_kit(spec: Dictionary, rng: RandomNumberGenerator, items: Dictionary) -> void:
+	var s: float = spec.s
+	var w: float = spec.w
+	var h: float = spec.h
+	var depth: float = spec.depth
+	var origin: Vector3 = spec.origin
+	var base_y := origin.y
+	var face := Transform3D(spec.basis, origin)
+	var along_c: float = spec.along_center
+	var is_old_city := route.id == "city"
+	var plaster: Color = KIT_PLASTER[rng.randi() % KIT_PLASTER.size()]
+
+	# roof parapet (always) + rooftop furniture near the street edge so it clears the parapet
+	items["FacadeParapets"].append([s,
+		_kit_xf(face, Vector3(0.0, h, 0.0), Vector3(w + 0.14, rng.randf_range(0.75, 1.0), rng.randf_range(0.9, 1.15))),
+		_vary_color(plaster, rng, 0.08)])
+
+	if rng.randf() < 0.55:
+		var tx := rng.randf_range(-(w * 0.5 - 0.85), w * 0.5 - 0.85)
+		var tmax := minf(1.15, depth - 0.9)
+		var tz := -rng.randf_range(0.72, maxf(0.76, tmax))
+		items["FacadeWaterTanks"].append([s,
+			_kit_xf(face, Vector3(tx, h, tz), Vector3(rng.randf_range(0.9, 1.18), rng.randf_range(0.95, 1.3), rng.randf_range(0.9, 1.18))),
+			_kit_color(KIT_TANKS, rng, 0.12)])
+
+	if rng.randf() < 0.42:
+		var dx := rng.randf_range(-(w * 0.5 - 0.55), w * 0.5 - 0.55)
+		var dmax := minf(0.85, depth - 0.9)
+		var dz := -rng.randf_range(0.35, maxf(0.4, dmax))
+		var dscale := rng.randf_range(1.0, 1.35)
+		items["FacadeDishes"].append([s,
+			_kit_xf(face, Vector3(dx, h, dz), Vector3(dscale, dscale, dscale), Basis(Vector3.UP, rng.randf_range(-0.9, 0.9))),
+			_kit_color(KIT_DISHES, rng, 0.10)])
+
+	var cable_max := base_y + h - 0.7
+	if w >= 6.0 and cable_max > 4.8 and rng.randf() < 0.24:
+		var cy_world := rng.randf_range(4.8, minf(9.0, cable_max))
+		items["FacadeCables"].append([s,
+			_kit_xf(face, Vector3(0.0, cy_world - base_y, 0.0), Vector3(w + rng.randf_range(-0.1, 0.25), rng.randf_range(0.38, 0.72), 1.0)),
+			_kit_color(KIT_CABLES, rng, 0.12)])
+
+	# floor ledges on the shader's window-row boundaries
+	var floor_count := 0
+	while WINDOW_BOTTOM + float(floor_count) * WINDOW_H <= base_y + h - 0.06:
+		floor_count += 1
+	for k in floor_count:
+		var floor_world := WINDOW_BOTTOM + float(k) * WINDOW_H
+		items["FacadeLedges"].append([s,
+			_kit_xf(face, Vector3(0.0, floor_world - base_y, 0.0), Vector3(w + 0.08, rng.randf_range(0.75, 0.95), rng.randf_range(0.72, 0.88))),
+			_vary_color(plaster, rng, 0.08)])
+
+	# upper window columns from the same world-space grid as facade.gdshader
+	var window_rows: Array = []
+	var row := 0
+	while WINDOW_BOTTOM + float(row) * WINDOW_H + 0.74 * WINDOW_H <= base_y + h - 0.12:
+		window_rows.append(row)
+		row += 1
+	var cols: Array = []
+	var col_lo := int(floor((along_c - w * 0.5) / WINDOW_W)) - 1
+	var col_hi := int(floor((along_c + w * 0.5) / WINDOW_W)) + 1
+	for id in range(col_lo, col_hi + 1):
+		var u := along_c - (float(id) + 0.5) * WINDOW_W
+		if absf(u) <= w * 0.5 - 0.43:
+			cols.append([u, id])
+
+	var upper_rows := 0
+	for r in window_rows:
+		if int(r) >= 1:
+			upper_rows += 1
+	var balcony_budget := 0
+	if upper_rows > 0 and rng.randf() < 0.72:
+		balcony_budget = rng.randi_range(1, 3)
+	var ac_budget := 0
+	if upper_rows > 0 and rng.randf() < 0.85:
+		ac_budget = rng.randi_range(1, 4)
+	var jharokha_budget := 0
+	if is_old_city and upper_rows > 0 and rng.randf() < 0.55:
+		jharokha_budget = rng.randi_range(1, 2)
+
+	for r in window_rows:
+		var ri := int(r)
+		var row_world := WINDOW_BOTTOM + float(ri) * WINDOW_H
+		var local_row := row_world - base_y
+		if ri < 1:
+			continue # keep neon-sign band clear on the lowest window row
+		for col in cols:
+			var u: float = col[0]
+			if jharokha_budget > 0 and absf(u) <= w * 0.5 - 0.72 and local_row + 0.12 + 2.08 <= h + 0.03 and rng.randf() < 0.28:
+				items["FacadeJharokhas"].append([s,
+					_kit_xf(face, Vector3(u, local_row + 0.12, 0.0), Vector3(rng.randf_range(0.94, 1.08), rng.randf_range(0.88, 1.04), rng.randf_range(0.9, 1.12))),
+					_kit_color(KIT_JHAROKHA, rng, 0.08)])
+				jharokha_budget -= 1
+				continue
+			if balcony_budget > 0 and absf(u) <= w * 0.5 - 1.08 and rng.randf() < 0.30:
+				items["FacadeBalconies"].append([s,
+					_kit_xf(face, Vector3(u, local_row + 0.13, 0.0), Vector3(rng.randf_range(0.95, 1.08), rng.randf_range(0.85, 1.0), rng.randf_range(0.85, 1.0))),
+					_kit_color(KIT_BALCONY, rng, 0.08)])
+				balcony_budget -= 1
+				continue
+			if ac_budget > 0 and absf(u) <= w * 0.5 - 0.46 and rng.randf() < 0.26:
+				items["FacadeACUnits"].append([s,
+					_kit_xf(face, Vector3(u, local_row + 0.235, 0.0), Vector3(rng.randf_range(0.86, 1.0), rng.randf_range(0.9, 1.0), rng.randf_range(0.9, 1.1))),
+					_kit_color(KIT_AC, rng, 0.08)])
+				ac_budget -= 1
+
+	# street-level shop bays: roller shutters and fabric awnings inside the shader's 7 m bays
+	var bays: Array = []
+	var bay_lo := int(floor((along_c - w * 0.5) / SHOP_BAY)) - 1
+	var bay_hi := int(floor((along_c + w * 0.5) / SHOP_BAY)) + 1
+	for bid in range(bay_lo, bay_hi + 1):
+		var bu := along_c - (float(bid) + SHOP_CENTER_FRAC) * SHOP_BAY
+		if absf(bu) + SHOP_OPEN_HALF + 0.04 <= w * 0.5:
+			bays.append(bu)
+	var shutter_flags: Array[bool] = []
+	var awning_flags: Array[bool] = []
+	var any_shop := false
+	for i in bays.size():
+		var want_s := rng.randf() < 0.43
+		var want_a := rng.randf() < 0.40
+		shutter_flags.append(want_s)
+		awning_flags.append(want_a)
+		if want_s or want_a:
+			any_shop = true
+	if not any_shop and not bays.is_empty():
+		if rng.randf() < 0.5:
+			shutter_flags[0] = true
+		else:
+			awning_flags[0] = true
+	for i in bays.size():
+		var bu: float = bays[i]
+		if shutter_flags[i]:
+			items["FacadeShutters"].append([s,
+				_kit_xf(face, Vector3(bu, 0.62 - base_y, 0.0), Vector3(rng.randf_range(0.96, 1.04), rng.randf_range(0.96, 1.03), rng.randf_range(0.9, 1.15))),
+				_kit_color(KIT_SHUTTERS, rng, 0.08)])
+		if awning_flags[i]:
+			items["FacadeAwnings"].append([s,
+				_kit_xf(face, Vector3(bu, 3.24 - base_y, 0.0), Vector3(rng.randf_range(0.94, 1.05), rng.randf_range(0.9, 1.1), rng.randf_range(0.86, 1.08))),
+				_kit_color(KIT_AWNINGS, rng, 0.10)])
 
 
 # ============================================================ side streets & underpass wall lamps
