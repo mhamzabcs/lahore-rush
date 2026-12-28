@@ -845,7 +845,7 @@ func _build_lights() -> void:
 	_head_beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_head_beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_head_beam_mat.albedo_texture = beam_tex
-	_head_beam_mat.albedo_color = Color(0.6, 0.83, 1.2)
+	_head_beam_mat.albedo_color = Color(0.15, 0.2, 0.28)
 	_head_beam_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	var beam := MeshInstance3D.new()
 	beam.name = "HeadlightBeam"

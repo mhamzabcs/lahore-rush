@@ -29,12 +29,17 @@ const DRIFT_B := Color("ffb3ea")
 const KBD_BG := Color(1, 1, 1, 0.14)
 const KBD_BORDER := Color(1, 1, 1, 0.28)
 const PANEL_TEXT_SHADOW := Color(0, 0, 0, 0.75)
+const PANEL_SHADE := Color(0.02, 0.025, 0.035, 0.72)
+var _shade_left: ImageTexture
+var _shade_right: ImageTexture
 
 
 func _ready() -> void:
 	name = "HudPanels"
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_shade_left = _make_panel_shade(false)
+	_shade_right = _make_panel_shade(true)
 	_font = SystemFont.new()
 	_font.font_names = PackedStringArray(["DIN Condensed", "Arial Narrow", "Helvetica Neue", "Impact", "Arial"])
 	_font.font_weight = 700
@@ -45,6 +50,22 @@ func _ready() -> void:
 	_font_kbd = SystemFont.new()
 	_font_kbd.font_names = PackedStringArray(["Arial Narrow", "Helvetica Neue", "Arial"])
 	_font_kbd.font_weight = 700
+
+
+func _make_panel_shade(mirror_x: bool) -> ImageTexture:
+	# soft dark corner scrim behind the POSITION (top-left) and TIME (top-right) panels
+	var n := 96
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	for y in n:
+		var dy := float(y) / float(n - 1)
+		for x in n:
+			var dx := float(x) / float(n - 1)
+			if mirror_x:
+				dx = 1.0 - dx
+			var t := clampf(1.0 - sqrt(dx * dx + dy * dy), 0.0, 1.0)
+			var a := PANEL_SHADE.a * pow(t, 0.8)
+			img.set_pixel(x, y, Color(PANEL_SHADE.r, PANEL_SHADE.g, PANEL_SHADE.b, a))
+	return ImageTexture.create_from_image(img)
 
 
 func _process(delta: float) -> void:
@@ -142,6 +163,7 @@ func _draw() -> void:
 		return
 	if main.car == null:
 		return
+	_draw_panel_shades()
 	_draw_position()
 	_draw_cp_box()
 	_draw_time()
@@ -149,6 +171,14 @@ func _draw() -> void:
 	_draw_drift_live()
 	_draw_overlay_msg()
 	_draw_hint()
+
+
+func _draw_panel_shades() -> void:
+	var h := 26.0 * _vmin
+	var wl := 56.0 * _vmin
+	draw_texture_rect(_shade_left, Rect2(0.0, 0.0, wl, h), false)
+	var wr := 44.0 * _vmin
+	draw_texture_rect(_shade_right, Rect2(_vp.x - wr, 0.0, wr, h), false)
 
 
 func _draw_position() -> void:

@@ -166,11 +166,8 @@ func _build_environment() -> void:
 	env.fog_density = 0.0022
 	env.fog_sky_affect = 1.0
 	env.volumetric_fog_enabled = false
-	env.ssr_enabled = true
-	env.ssr_max_steps = 24
-	env.ssr_fade_in = 0.15
-	env.ssr_fade_out = 2.0
-	env.ssr_depth_tolerance = 0.3
+	# SSR duplicates the planar wet-road mirror and costs ~0.7 ms; the sky panorama still lights paint/glass
+	env.ssr_enabled = false
 	# painted night-street panorama: reflections on glossy paint/glass/chrome (web makeEnvTex equivalent)
 	var sky := Sky.new()
 	var sky_mat := PanoramaSkyMaterial.new()
@@ -211,6 +208,9 @@ func _build_city() -> void:
 	world_node.name = "CityWorld"
 	world_node.set_script(load("res://scripts/city_world.gd"))
 	world_node.route = route
+	var we := get_node_or_null("WorldEnvironment") as WorldEnvironment
+	if we != null:
+		world_node.set("env_source", we.environment)
 	add_child(world_node)
 	world = world_node
 
@@ -391,7 +391,7 @@ func _build_gantry_labels() -> void:
 		var A: float = info.yaw
 		var T := Vector3(sin(A), 0.0, cos(A))
 		var N := Vector3(cos(A), 0.0, -sin(A))
-		lbl.transform = Transform3D(Basis(-N, Vector3.UP, -T), info.pos + Vector3(0.0, 0.15, 0.0))
+		lbl.transform = Transform3D(Basis(-N, Vector3.UP, -T), info.pos + Vector3(0.0, 1.45, 0.0))
 		world.add_child(lbl)
 
 

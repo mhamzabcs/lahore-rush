@@ -1,8 +1,9 @@
 extends SceneTree
 ## Windowed screenshot harness — lets the CLI/AI see what the game looks like.
 ## NOT headless: it needs a real renderer.
-##   godot --path godot --script res://tools/capture.gd -- [out.png] [frames] [actions] [switch_frame] [actions2]
+##   godot --path godot --script res://tools/capture.gd -- [out.png] [frames] [actions] [switch_frame] [actions2] [start_s] [mode] [map]
 ## `actions` is a comma-separated list held during the first stage ("drive" = accelerate + nitro).
+## The optional 8th argument selects the map id before the scene is built ("city" = Old City).
 ## With `switch_frame` and `actions2`, stage 1 is released at that frame and stage 2 is held instead:
 ##   ... -- drift.png 150 "accelerate,nitro" 100 "handbrake,steer_right"
 
@@ -48,6 +49,8 @@ func _run() -> void:
 	var main := packed.instantiate()
 	if args.size() > 5:
 		main.set("start_s_override", float(args[5]))
+	if args.size() > 7:
+		main.set("selected_map", args[7])
 	root.add_child(main)
 	var mode := args[6] if args.size() > 6 else ""
 	if mode == "title":

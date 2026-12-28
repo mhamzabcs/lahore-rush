@@ -38,6 +38,7 @@ var _lamp_shafts: Array[MeshInstance3D] = []
 var _refl_vp: SubViewport
 var _refl_cam: Camera3D
 var _wet_shader: ShaderMaterial
+var env_source: Environment # main WorldEnvironment, passed in by main.gd
 var _wet_time := 0.0
 var _refl_size := Vector2i.ZERO
 const MIRROR_EXCLUDED := [
@@ -166,7 +167,7 @@ func _make_materials() -> void:
 	_concrete_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_kerb_mat = _std_mat(Color(0.26, 0.31, 0.4), 0.05, 0.6)
 	_kerb_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_paint_mat = _std_mat(Color(0.74, 0.82, 0.92), 0.1, 0.45)
+	_paint_mat = _std_mat(Color(0.74, 0.82, 0.92), 0.1, 0.22) # wet lane paint
 	_paint_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_dark_metal = _std_mat(Color(0.07, 0.075, 0.09), 0.6, 0.45)
 	_wall_mat = _std_mat(Color(0.16, 0.19, 0.26), 0.05, 0.78)
@@ -416,7 +417,7 @@ func _build_edges_and_walls() -> void:
 			var o0 := Vector3(f0_out.x, bot0, f0_out.z)
 			var o1 := Vector3(f1_out.x, bot1, f1_out.z)
 			var n_out := -n_in
-			for v in [a1, o1, c1, a1, c0, o1]:
+			for v in [o0, c0, c1, o0, c1, o1]:
 				st.set_normal(n_out)
 				st.add_vertex(v)
 			k += 1
@@ -793,7 +794,7 @@ func _build_zebra_and_finish() -> void:
 		mi.mesh = st.commit()
 		var zm := StandardMaterial3D.new()
 		zm.albedo_color = Color(0.89, 0.89, 0.85, 0.78)
-		zm.roughness = 0.75
+		zm.roughness = 0.28 # wet stripes
 		zm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		zm.cull_mode = BaseMaterial3D.CULL_DISABLED
 		mi.material_override = zm
@@ -829,7 +830,7 @@ func _build_zebra_and_finish() -> void:
 			mi2.mesh = (pair[0] as SurfaceTool).commit()
 			var m2 := StandardMaterial3D.new()
 			m2.albedo_color = pair[1]
-			m2.roughness = 0.8
+			m2.roughness = 0.28
 			mi2.material_override = m2
 			mi2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			add_child(mi2)
@@ -1492,7 +1493,7 @@ func _build_lamp_shafts() -> void:
 	sh.code = """
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled, fog_disabled;
-uniform vec3 tint = vec3(1.0, 0.58, 0.27);
+uniform vec3 tint = vec3(1.0, 0.72, 0.42);
 uniform float strength = 0.3;
 varying float h;
 void vertex() {
@@ -1822,7 +1823,7 @@ func _build_lamps() -> void:
 	var lamp_mat := StandardMaterial3D.new()
 	lamp_mat.albedo_color = Color(0.05, 0.04, 0.03)
 	lamp_mat.emission_enabled = true
-	lamp_mat.emission = Color(0.72, 0.86, 1.0)
+	lamp_mat.emission = Color(1.0, 0.72, 0.42)
 	lamp_mat.emission_energy_multiplier = 7.5
 
 	var pole_mesh := CylinderMesh.new()
@@ -1877,7 +1878,7 @@ func _build_lamps() -> void:
 			heads.append([hpv2, hpv2])
 	for i in 10:
 		var l := OmniLight3D.new()
-		l.light_color = Color(0.7, 0.84, 1.0)
+		l.light_color = Color(1.0, 0.72, 0.42)
 		l.light_energy = 3.6
 		l.omni_range = 21.0
 		l.omni_attenuation = 1.3
@@ -1913,7 +1914,7 @@ func _build_glow_pools() -> void:
 			var basis := Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(6.2, 1.0, 9.0))
 			pool_mmi.multimesh.set_instance_transform(i * 2 + side, Transform3D(basis, Vector3(hp.x, y_base + 0.035, hp.z)))
 			var pool_alpha := (0.3 if side == 0 else 0.2) if route.divided else (0.26 if side == 0 else 0.0)
-			pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(0.62, 0.8, 1.0, pool_alpha))
+			pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(1.0, 0.72, 0.42, pool_alpha))
 
 	# neon spill washes along both kerbs
 	var spills: Array = []
@@ -2022,7 +2023,10 @@ func _setup_wet_reflection() -> void:
 	_refl_vp.transparent_bg = false
 	_refl_vp.msaa_3d = Viewport.MSAA_DISABLED
 	_refl_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
-	_refl_vp.use_hdr_2d = false
+	# Keep the mirror image linear HDR where the renderer supports it (Forward+/Mobile);
+	# the Compatibility (Web) renderer has no HDR 2D buffer, so the shader decodes sRGB there.
+	var linear_mirror := RenderingServer.get_current_rendering_method() != "gl_compatibility"
+	_refl_vp.use_hdr_2d = linear_mirror
 	_refl_vp.gui_disable_input = true
 	_refl_vp.handle_input_locally = false
 	add_child(_refl_vp)
@@ -2031,12 +2035,36 @@ func _setup_wet_reflection() -> void:
 	_refl_cam.cull_mask = 0xFFFFF & ~2
 	_refl_cam.keep_aspect = Camera3D.KEEP_HEIGHT
 	_refl_cam.current = true
+	var refl_env := _make_mirror_environment()
+	if refl_env != null:
+		_refl_cam.environment = refl_env
 	_refl_vp.add_child(_refl_cam)
 	_wet_shader.set_shader_parameter("refl_tex", _refl_vp.get_texture())
+	_wet_shader.set_shader_parameter("refl_linear", linear_mirror)
 	for nm in MIRROR_EXCLUDED:
 		var n := get_node_or_null(nm)
 		if n != null:
 			exclude_from_mirror(n)
+
+
+## Mirror camera gets its own copy of the main environment without post effects, linear
+## tonemap and exposure 1.0, so the road samples an untonemapped HDR image (not bloomed twice).
+func _make_mirror_environment() -> Environment:
+	var src := env_source
+	if src == null and is_inside_tree():
+		var we := get_tree().root.find_child("WorldEnvironment", true, false) as WorldEnvironment
+		if we != null:
+			src = we.environment
+	if src == null:
+		return null
+	var e := src.duplicate() as Environment
+	e.ssr_enabled = false
+	e.glow_enabled = false
+	e.volumetric_fog_enabled = false
+	e.adjustment_enabled = false
+	e.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	e.tonemap_exposure = 1.0
+	return e
 
 
 func _update_wet_reflection(delta: float) -> void:

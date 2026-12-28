@@ -71,7 +71,7 @@ static func make_beam_tex() -> ImageTexture:
 	for y in h:
 		# PlaneMesh UV: texture row y = 0 (v = 0) is the FAR edge, row h - 1 (v = 1) is the car's nose.
 		var d := clampf(1.0 - float(y) / float(h - 1), 0.0, 1.0) # 0 at the nose -> 1 at the far edge
-		var axial := smoothstep(0.0, 0.04, d) * pow(maxf(0.0, 1.0 - d), 1.8)
+		var axial := smoothstep(0.0, 0.16, d) * pow(maxf(0.0, 1.0 - d), 1.8)
 		axial *= 1.0 + 0.5 * pow(maxf(0.0, 1.0 - d * 2.6), 2.0) # extra bloom close to the car
 		var half_w := lerpf(0.44, 1.0, pow(d, 0.5)) # widens quickly to fill the lane ahead
 		var core_w := lerpf(0.22, 0.42, d)

@@ -1,0 +1,348 @@
+# Lahore Rush: graphics v3 prompt pack
+
+Target look: [darveloff's reel](https://www.instagram.com/reels/DhaRHcLN-oH/). Useful pauses:
+0:09 instancing, 0:12 PBR, 0:14 wet road, 0:19 neon, 0:22 and 0:28 final grade.
+His own 10 prompts are sent only to people who comment; these are written for this codebase instead.
+
+## How to use
+
+1. Run the prompts in order, one opencode session and one commit each.
+2. Paste **Shared rules** first, then one prompt.
+3. Look at the captures yourself before moving on. Headless tests cannot see a bad picture.
+
+## What the game has today
+
+Measured on an M1 Pro, 1280x720, Rahbar map at s=300, vsync off.
+
+| You asked for | Status | What is actually wrong |
+|---|---|---|
+| Procedural instancing | Partly there | Buildings are plain boxes. Each mesh spans the whole 8.3 km, so nothing is culled |
+| PBR textures | **Missing** | No texture files at all. The five vehicle models have no UVs |
+| Planar reflections | There, faulty | Image is tonemapped twice, and the sampling breaks lights into shards |
+| Emissive bloom | There, too hot | Signs are blank quads clipped to white. Bloom has no letters or tubes to act on |
+| Volumetric light | Faked with cones | Real fog is off. Turned on naively, the moon floods the scene blue |
+| Colour grading | Tonemap only | No contrast, saturation or palette control |
+
+| Cost | Result |
+|---|---|
+| Frame | about 10 ms (about 25 ms rendering at 1440p) |
+| Moon shadows | 1.9M of 2.55M primitives, about 1.1 ms |
+| Mirror pass | about 1.4 ms, 470 of 1,280 draw calls |
+| SSR | about 0.7 ms, and it duplicates the mirror |
+| Volumetric fog + 10 spotlights | adds about 1.2 ms |
+
+Fullscreen on a Retina display will need a lower 3D render scale, before or after this work.
+
+Before / after prototypes, no art added. The first is the target for prompt 1. The second shows
+direction only, not the target: it combines the mirror, fog, lamp, headlight and grade changes. The
+third is the prompt 0 wall fix, tested on a scratch copy.
+
+![Mirror fix](mirror-before-after.jpg)
+![Fog, grade, lamp colour](look-before-after.jpg)
+![Underpass wall fix](wall-before-after.jpg)
+
+---
+
+## Shared rules (paste before every prompt)
+
+```text
+Project: Lahore Rush, Godot 4.8, Forward+, GDScript, in godot/. Read godot/README.md first.
+The world is built in code (scripts/city_world.gd, scripts/main.gd), not in .tscn files.
+
+Rules:
+- Do only this task. Do not touch physics, AI, traffic logic, networking, scoring or HUD logic.
+- City layout comes from the seeded _rng in city_world.gd. Do not add, remove or reorder _rng calls.
+  Use a separate RandomNumberGenerator for any new detail.
+- The Web export runs the Compatibility renderer: no volumetric fog, no SSR. Gate those with
+  RenderingServer.get_current_rendering_method() == "forward_plus" and keep a working fallback.
+- Reuse existing helpers (_multimesh, _std_mat, route.frame_at, JRUtil). No new addons.
+
+Before you start, take captures. After you finish, take the same ones and compare them by eye:
+  godot --path godot --script res://tools/capture.gd -- res://captures/NAME.png 60 accelerate -1 "" S
+  with S = 300 (boulevard), 1000 (underpass), 1700 (zebra and signs), 3000 (gantry).
+Also check the Old City map: capture.gd cannot select it, so add an optional 8th argument that sets
+main.selected_map (the Old City id is "city") if it is not there yet.
+Search the output for "SHADER ERROR", "ERROR" and "WARNING".
+
+Then run smoke_test, route_test, bounds_test and race_test as listed in godot/README.md.
+Old City is only 2.2 km long: use S = 300 and 1200 there.
+
+Budget: at most 12 ms median at 1280x720 on an M1 Pro. Measure before and after, with nothing else
+using the GPU, and report both lines:
+  godot --path godot --script "$PWD/visuals/graphics-v3/perf.gd" -- 300 rahbar
+  godot --path godot --script "$PWD/visuals/graphics-v3/perf.gd" -- 300 city
+Do not commit. Finish with: files changed, captures taken, test results, anything not verified.
+```
+
+---
+
+## Prompt 0: fix visible bugs
+
+```text
+Fix these rendering bugs.
+
+1. Underpass walls show dark diagonal slashes. In city_world.gd _build_edges_and_walls(), the outer
+   face uses [a1, o1, c1, a1, c0, o1], so it cuts through the wall, and o0 is never used.
+   Use [o0, c0, c1, o0, c1, o1]. Capture at S=1000 to confirm the slashes are gone.
+2. Checkpoint gantry text has its top half cut off (capture S=3000). The label is made in main.gd
+   _build_gantry_labels() and the beam in city_world.gd _build_gantry_frames(). Find what hides it
+   and move the label clear of the beam.
+3. The HUD is unreadable when a bright sign sits behind it (top-left POSITION, top-right TIME).
+   Put a soft dark gradient behind those two panels. Change nothing else in the HUD.
+4. The headlight throw (car.gd _build_lights, "HeadlightBeam") is a blown-out white slab with a hard
+   near edge. Cut _head_beam_mat.albedo_color from (0.6, 0.83, 1.2) to about (0.15, 0.2, 0.28), fade
+   the near edge in JRUtil.make_beam_tex(), and let the existing SpotLight3D do most of the work.
+5. Lamp heads and road pools are cool white but the light shafts are orange. Make them all sodium,
+   about Color(1.0, 0.72, 0.42): lamp_mat emission, _lamp_lights, LampPools and the shaft tint.
+
+Done when: all five are visibly fixed in the captures.
+```
+
+## Prompt 1: planar reflections
+
+Biggest gain for the least work. This exact change was prototyped and costs no extra GPU time.
+
+```text
+Repair the wet-road mirror in city_world.gd (_setup_wet_reflection, _update_wet_reflection) and
+shaders/wet_asphalt.gdshader. Keep the mirror camera maths and layer exclusions as they are.
+
+1. The mirror camera inherits the main Environment, so its image is tonemapped and bloomed before the
+   road samples it, then again on screen. Give _refl_cam its own Environment: a duplicate of the main
+   one with ssr, glow, volumetric fog and adjustments off, linear tonemap, exposure 1.0.
+   CityWorld is built after the WorldEnvironment, so pass it in or fetch it safely.
+2. Set _refl_vp.use_hdr_2d = true, and remove the source_color hint from refl_tex because the texture
+   is now linear. Check the Compatibility renderer too; if it differs there, choose by render method.
+3. Replace the 9-step march (the jit / t / Q loop) with a projection of the road point itself, blurred
+   vertically. The current loop turns lights into broken shards. Tested code:
+
+     vec4 c0 = refl_vp * vec4(world_pos, 1.0);
+     vec2 u0 = vec2(c0.x / c0.w * 0.5 + 0.5, 0.5 - c0.y / c0.w * 0.5) + rip * vec2(0.35, 0.5);
+     float spread = mix(0.030, 0.008, puddle);   // damp = long streaks, puddle = sharp mirror
+     float ws = 0.0;
+     for (int k = -6; k <= 6; k++) {
+         float fk = float(k) / 6.0;
+         float w = exp(-fk * fk * 2.5);
+         vec2 u = clamp(u0 + vec2(0.0, fk * spread * 2.2), vec2(0.002), vec2(0.998));
+         refl += min(texture(refl_tex, u).rgb, vec3(8.0)) * w;
+         ws += w;
+     }
+     refl *= step(0.0, c0.w) / ws;
+
+4. Turn SSR off in main.gd _build_environment(). It duplicates the mirror and costs about 0.7 ms.
+   Check that car paint and glass still look right from the sky reflection.
+5. Zebra stripes and lane paint sit above the road and block the reflection. Lower their roughness so
+   they look wet too.
+6. The mirror plane follows the car, so check the underpass ramps and the bridge near s=5480.
+
+Done when: neon reflects as continuous vertical streaks with no isolated blobs, and frame time has
+not gone up. Compare with visuals/graphics-v3/mirror-before-after.jpg (left before, right after).
+```
+
+## Prompt 2: procedural instancing
+
+```text
+Make the city cheaper to draw, then use that room for real building detail. Two stages; show me
+timings after stage A before starting stage B.
+
+Stage A, culling (city_world.gd). Every ribbon and MultiMesh spans the full 8.3 km. Godot culls a
+MultiMesh as one object, so the whole city is redrawn for the view, each shadow split and the mirror.
+- Set cast_shadow OFF on flat things: road ribbons, pavements, kerbs, lane lines, glow quads, signs.
+- Split Buildings, NeonSigns, LampPoles/Arms/Heads, trees, carts and the road ribbons into chunks of
+  about 200 m of route. One helper should do the grouping for all of them.
+- Set visibility_range_end on small props. Distance is measured from the chunk's centre, so use the
+  wanted distance plus half the chunk length: about 350 m for props that should show to 250 m.
+  Leave buildings visible for the skyline.
+- Do not change the road collider.
+- MIRROR_EXCLUDED and other code find nodes by name. Update every lookup for the chunked nodes
+  (search for get_node and find_child), or road pieces will appear in their own reflection.
+Target: primitives per frame at S=300 from about 2.55M to under 1M.
+
+Stage B, facade kit. Buildings are one scaled box each. Add instanced modules, placed from each
+building's existing transform and size, on the road-facing side only:
+- floor ledges, a roof parapet, balconies with railings, window AC units, shop shutters, fabric
+  awnings, rooftop water tanks and satellite dishes, and a few hanging cable runs.
+- Lahore, not Miami: mixed plaster shopfronts, 3 to 5 storeys at street level, some jharokha-style
+  projecting windows on the Old City map.
+- Low-poly meshes built once in code (under 100 triangles each), one MultiMesh per module per chunk.
+- The facade shader draws windows from world position (window_w 2.2, window_h 1.75, window_bottom
+  3.9). Align balconies and AC units to that grid so they do not cover windows at random.
+- Vary per instance with colour and scale. Show modules to about 180 m: visibility_range_end about
+  280 m with 200 m chunks. Drive the route and check that nothing pops in nearby.
+
+Done when: no building near the road reads as a plain box, layout and signs have not moved, primitives
+are under 1.5M with stage B in, and the frame stays in budget.
+```
+
+## Prompt 3: neon signs and bloom
+
+```text
+Turn the blank neon rectangles into real lettered signs, then retune bloom around them.
+
+Signs (city_world.gd _build_buildings_and_signs, shaders/sign.gdshader):
+- Write a windowed tool script, godot/tools/bake_signs.gd, that draws the text and saves one atlas PNG
+  to godot/assets/textures/signs/. Import it with mipmaps, or distant letters will shimmer. The game
+  only loads the PNG, so headless tests keep working. 24 to 32 entries, horizontal and vertical. Include Urdu and English shop names. Use invented names, not real brands:
+  e.g. "KARAHI HOUSE", "CHAI 24/7", "DATA CLOTH", "ANARKALI SWEETS", "چائے", "کباب", "ہوٹل".
+  Check that the font used really contains Urdu glyphs and joins them correctly; bundle an
+  open-licence font such as Noto Nastaliq Urdu if not.
+- Turn on use_custom_data on the sign MultiMesh. Put atlas cell, style and flicker seed in it.
+  INSTANCE_CUSTOM is only available in vertex(), so pass it to fragment() through a varying.
+- Two styles: tube lettering on a dark board with a thin neon border, and a backlit box with dark
+  letters. Match the atlas cell shape to the sign shape so letters are not stretched.
+- The tube core should be nearly white and the edge saturated. About 5% of signs flicker.
+- Add thin neon trim lines along some roof edges and floor ledges.
+
+Bloom (main.gd _build_environment). Starting values that worked in a prototype:
+  glow_blend_mode = SCREEN, glow_bloom = 0.0, glow_hdr_threshold = 1.0, glow_intensity = 0.8
+  sign boost 3.4 -> 2.0, lamp head emission 7.5 -> 4.0
+- glow_bloom above 0 makes the whole picture glow, not just lights. Keep it at 0.
+- Only emissive things should bloom: signs, lamps, tail lights, nitro. Road paint must not.
+
+Done when: you can read a sign from 40 m, its colour survives the bloom, and its letters show up as a
+smeared reflection in the road.
+```
+
+## Prompt 4: PBR textures, city
+
+Free CC0 sources: [Asphalt 02](https://polyhaven.com/a/asphalt_02),
+[Asphalt 026 C](https://ambientcg.com/view?id=Asphalt026C),
+[Painted Plaster Wall](https://polyhaven.com/a/painted_plaster_wall),
+[Beige Wall 001](https://polyhaven.com/a/beige_wall_001),
+[Concrete Wall 008](https://polyhaven.com/a/concrete_wall_008).
+Licences: [Poly Haven](https://polyhaven.com/license), [ambientCG](https://docs.ambientcg.com/license/).
+
+```text
+Add real PBR texture sets to the road, buildings and concrete.
+
+I will put 1K textures in godot/assets/textures/{asphalt,plaster,concrete}/ as albedo, normal and
+roughness (and ao if present). If they are missing, stop and ask me; do not generate stand-ins.
+Use OpenGL-style normals (nor_gl / NormalGL). If only a DirectX one exists, flip its green channel.
+Import with mipmaps and VRAM compression; import normal maps as normal maps. Record each source URL
+and licence in godot/assets/README.md.
+
+The generated meshes have no tangents, so NORMAL_MAP will not work on them. Build the world-space
+normal yourself, then write NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz).
+
+- Road (wet_asphalt.gdshader): map by world_pos.xz at about 3 m per tile, and blend a second sample at
+  a different scale to hide repeats. Add cracks, tar repair strips, darker tyre tracks along the lanes
+  and oil stains. Water fills the low spots: puddles flatten the normal towards the road plane, darken
+  albedo and drop roughness to about 0.05; dry patches stay near 0.8. Use the texture normal to
+  distort the mirror lookup slightly. Set METALLIC to 0, since asphalt is not a metal.
+- Buildings (facade.gdshader): plaster, using the existing along / y coordinates at about 2.5 m per
+  tile. Add rain streaks under windows, damp and grime in the lowest 1.5 m, and paint colour per
+  building (cream, ochre, faded green, pale blue, brick). Raise base_color to about
+  (0.30, 0.27, 0.27); it is nearly black now, so no texture would be visible. Make windows recessed
+  glass with varied interiors: curtains, dim rooms, tube light, TV blue.
+- Walls, kerbs, median: concrete, world-space triplanar on _wall_mat, _concrete_mat and _kerb_mat.
+  Paint the kerbs in worn black and yellow blocks.
+
+Done when: plaster and asphalt grain show at S=300 without obvious tiling or shimmer in motion, wet
+and dry road areas look clearly different, and the frame stays in budget.
+```
+
+## Prompt 5: PBR textures, car
+
+Overlays: [Scratches 004](https://ambientcg.com/view?id=Scratches004),
+[Surface Imperfections 013](https://ambientcg.com/view?id=SurfaceImperfections013).
+
+```text
+Give the player car worn, wet, damaged paint.
+
+car.glb has 7 surfaces and no UVs, so map in object space (triplanar from VERTEX in the model's own
+space). World space would make scratches slide over the car as it moves.
+
+- New shader godot/shaders/car_paint.gdshader for the "paint" surface, replacing _paint_mat() in
+  car.gd. Keep the current colour, metallic 0.42, roughness 0.3 and clearcoat.
+- Fine scratches: use the overlay's opacity map to raise roughness, cut clearcoat and lighten albedo
+  slightly. Subtle when clean.
+- Road grime: darker and rougher towards the sills and behind the wheels.
+- Water beads on upward faces from a small procedural normal. Fade them out with distance.
+- Metal flake: very fine and only visible close up. Remove it if it shimmers in the chase view.
+- Uniform "damage" from 0 to 1. dent() raises it by impact speed; reset_at() returns it to 0, as it
+  does for dents. High damage shows deeper scratches with primer and bare metal.
+- Add a white racing number and side stripe by object-space projection, like the reel's car.
+- Rivals share the car mesh. They may use the shader with damage 0, but never the player's material.
+- The car is a dark silhouette from behind, which is the view the player always has. A
+  prototype moved BodyFill behind and above it at (0, 2.2, 4.2) with energy 3.2 and a warm colour, and
+  the rear was still mostly black. The likely cause is the "dark" material in _build_shell(), albedo
+  about 0.02, which barely reflects light. Raise it to about 0.06 to 0.08 as well as moving the light.
+  Set BodyFill's light_volumetric_fog_energy to 0.
+
+Done when: the rear panel, wing and number read clearly in the chase view at S=300, scratches stay
+fixed to the body while driving, and hitting traffic visibly scuffs the paint until restart.
+```
+
+## Prompt 6: volumetric light
+
+```text
+Add real volumetric fog on Forward+, and keep the existing cone meshes as the Web fallback.
+
+main.gd _build_environment(), values from a working prototype:
+  volumetric_fog_enabled = true          volumetric_fog_density = 0.009
+  volumetric_fog_length = 120            volumetric_fog_anisotropy = 0.35
+  volumetric_fog_ambient_inject = 0      volumetric_fog_sky_affect = 0.6
+  volumetric_fog_albedo = (0.9, 0.85, 0.85)
+  volumetric_fog_emission = (0.05, 0.045, 0.08), emission energy 0.35
+- Set the Moon's light_volumetric_fog_energy to 0. Otherwise it fills the whole street with blue.
+- Density 0.02 looked muddy and hid the shafts. Stay between 0.006 and 0.012.
+
+Lamps (city_world.gd _build_lamps, _process): replace the 10 pooled OmniLight3D with SpotLight3D
+pointing straight down: range 14, angle 52, colour (1.0, 0.66, 0.36), energy 8, fog energy 1.6, no
+shadows. The pool must follow the player exactly as today, including on the undivided Old City map.
+- Keep the cone shafts but cut their strength from 0.3 to about 0.16 on Forward+; fog adds the rest.
+- Sign lights: fog energy about 1.5, so neon colours the air near the facades.
+- Player headlight: low fog energy (about 0.3). Fog reuses past frames and fast lights leave trails.
+- Mirror camera environment: fog stays off.
+
+Rain, as in the reel: one GPUParticles3D that follows the camera, thin stretched streaks, about 1,500
+particles, brighter near lamps, none inside the underpass. Add small ripple rings to puddles in
+wet_asphalt.gdshader. Reference (MIT, keep the notice if you reuse code):
+https://godotshaders.com/shader/rain-ripples-on-a-wet-floor/
+
+Done when: distance fades into warm haze, shafts are still distinct, black areas are not washed grey,
+nothing trails at 200 km/h, and fog adds no more than 1.5 ms.
+```
+
+## Prompt 7: colour grading
+
+Do this last. Grading earlier only hides problems in the lighting.
+
+```text
+Grade the final image in main.gd _build_environment(). Allowed changes: environment and light
+values, pavement and median albedo, MSAA, and one grain / chromatic-edge pass.
+
+Palette: warm sodium haze in the distance, cool blue-violet shadows, saturated neon as the accent.
+Starting values from a prototype:
+  ambient_light_color = (0.36, 0.38, 0.52), ambient_light_energy = 0.75
+  fog_light_color = (0.09, 0.085, 0.13)
+  adjustment_enabled = true, adjustment_contrast = 1.08, adjustment_saturation = 1.1
+  Moon light_color = (0.62, 0.60, 0.90)
+- Try AgX against the current ACES, with exposure matched. Keep whichever holds neon hue better, and
+  show me both captures.
+- The pavement and median are too blue. Correct their albedo rather than grading it out.
+- Shadows should be dark but still show facade shape. Ambient too red or purple turns the street
+  maroon, which already happened in one prototype.
+- Add light film grain and a very slight chromatic edge that grows with speed and nitro. Draw this
+  pass below every HUD layer so the HUD is untouched. The vignette
+  already exists in hud_vignette.gd; do not add a second one.
+- Turn on MSAA 2x for Forward+ and check thin poles, cables and signs.
+- No LUT unless I ask. adjustment_color_correction can take one later as a Texture3D.
+
+Done when: captures at all four spots and Old City look like the same film, the car separates from the
+road, and the HUD colours have not changed.
+```
+
+---
+
+## References
+
+- Godot: [volumetric fog](https://docs.godotengine.org/en/stable/tutorials/3d/volumetric_fog.html),
+  [environment and post-processing](https://docs.godotengine.org/en/stable/tutorials/3d/environment_and_post_processing.html),
+  [MultiMesh](https://docs.godotengine.org/en/stable/tutorials/performance/using_multimesh.html),
+  [visibility ranges](https://docs.godotengine.org/en/stable/tutorials/3d/visibility_ranges.html),
+  [spatial shaders](https://docs.godotengine.org/en/stable/tutorials/shaders/shader_reference/spatial_shader.html)
+- Wet road shader, MIT: [puddles](https://godotshaders.com/shader/wet-floor-shader-with-puddles/),
+  [rain ripples](https://godotshaders.com/shader/rain-ripples-on-a-wet-floor/)
+
+Not recommended now: AreaLight3D for each sign (Godot's docs warn that one in view adds GPU cost to
+every rendered object) and SDFGI (a poor fit for a fast 8 km night route already lit by pooled lights).
