@@ -4,8 +4,10 @@ extends Camera3D
 ## height / slope following for the curved route (underpass, flyover ramps).
 
 var target: RigidBody3D # car (reads state fields from scripts/car.gd)
+var title_mode := false # title screen: slow orbit around the parked car (web updateCamera TITLE branch)
 var _cam_yaw := 0.0
 var _inited := false
+var _title_t := 0.0
 
 
 func _ready() -> void:
@@ -44,6 +46,25 @@ static func _dir(h: float) -> Vector3:
 
 func _process(delta: float) -> void:
 	if target == null:
+		return
+	if title_mode:
+		_title_t += delta
+		var car_xf: Transform3D = target.get_global_transform_interpolated()
+		var gy: float = target.road_y if target.route != null else 0.0
+		var base := Vector3(car_xf.origin.x, gy, car_xf.origin.z)
+		var a: float = target.road_angle
+		var ang := a + PI + 0.5 + sin(_title_t * 0.22) * 0.45
+		var rad := 8.6 + sin(_title_t * 0.13) * 1.0
+		var tx := base.x + sin(ang) * rad
+		var tz := base.z + cos(ang) * rad
+		var p := global_position
+		p.x = JRUtil.damp(p.x, tx, 2.5, delta)
+		p.z = JRUtil.damp(p.z, tz, 2.5, delta)
+		p.y = JRUtil.damp(p.y, gy + 2.0 + sin(_title_t * 0.1) * 0.25, 2.5, delta)
+		global_position = p
+		fov = JRUtil.damp(fov, 50.0, 3.0, delta)
+		look_at(Vector3(base.x + sin(a) * 0.6, gy + 0.95, base.z + cos(a) * 0.6), Vector3.UP)
+		_inited = true
 		return
 	if not _inited:
 		snap()

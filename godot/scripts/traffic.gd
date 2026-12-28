@@ -86,6 +86,8 @@ class Veh:
 	var height := 1.46
 	var turn := 0.0
 	var brk := false
+	var nm_cool := -9.0
+	var rel_prev := 0.0
 	var obs_has := false
 	var obs_o: Variant = null # Veh, or null with obs_player / obs_ped true
 	var obs_player := false

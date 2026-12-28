@@ -91,6 +91,8 @@ class Racer:
 	var yaw_v := 0.0
 	var prev_v := 0.0
 	var haz_t := 0.0
+	var nm_cool := -9.0
+	var rel_prev := 0.0
 	# common obstacle interface (dir 0 = racer, not traffic)
 	var dir := 0
 	var wid := CAR_WID
@@ -364,6 +366,8 @@ func reset_grid() -> void:
 		a.yaw_v = 0.0
 		a.prev_v = 0.0
 		a.haz_t = 0.0
+		a.nm_cool = -9.0
+		a.rel_prev = 0.0
 		_place_racer(a, 0.0)
 	last_rank = 1
 	last_overtake_t = -9.0
@@ -371,7 +375,7 @@ func reset_grid() -> void:
 
 func _place_racer(a: Racer, dt: float) -> void:
 	var fr := route.frame_at(a.s, a.d)
-	var yaw: float = fr.a + a.yaw_v + a.yaw_off
+	var yaw: float = fr.a + PI + a.yaw_v + a.yaw_off # rival model forward is local -Z (like the player's)
 	var slope := -atan(fr.g) * cos(yaw - fr.a)
 	var basis := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, slope)
 	a.node.global_transform = Transform3D(basis, Vector3(fr.x, fr.y, fr.z))
@@ -651,9 +655,9 @@ func _update_racer(a: Racer, dt: float, finish_s: float) -> void:
 	if a.hit_t > 0.0:
 		a.hit_t -= dt
 		v_target *= 0.9
-	if race_state == "countdown":
+	if race_state == "countdown" or race_state == "title":
 		v_target = 0.0
-	elif race_state == "finished":
+	elif race_state == "finished" or race_state == "result":
 		v_target = minf(v_target, 16.0)
 	if a.think_t <= 0.0 and racing:
 		_ai_think(a, finish_s, _player.s)
@@ -741,13 +745,14 @@ func _update_visuals(dt: float, car: RigidBody3D) -> void:
 		var ang0: float = route.road_angle(a.s)
 		var ang_a: float = route.road_angle(minf(a.s + 20.0, route.L))
 		var fr := route.frame_at(a.s, a.d)
-		var yaw: float = fr.a + a.yaw_v + a.yaw_off
+		var yaw: float = fr.a + PI + a.yaw_v + a.yaw_off
 		var slope := -atan(fr.g) * cos(yaw - fr.a)
 		a.node.global_transform = Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, slope), Vector3(fr.x, fr.y, fr.z))
 		# body lean out of bends/lane changes + squat
 		var bend: float = wrapf(ang_a - ang0, -PI, PI) / 20.0 * a.speed
 		if a.body != null:
-			a.body.rotation.z = JRUtil.damp(a.body.rotation.z, clampf(a.speed * bend * 0.0024 + a.v_lat * 0.014, -0.08, 0.08), 7.0, dt)
+			# Godot model forward = -Z: negative roll leans the body out of the turn
+			a.body.rotation.z = JRUtil.damp(a.body.rotation.z, -clampf(a.speed * bend * 0.0024 + a.v_lat * 0.014, -0.08, 0.08), 7.0, dt)
 			var accel: float = (a.speed - a.prev_v) / dt if dt > 0.0 else 0.0
 			a.body.rotation.x = JRUtil.damp(a.body.rotation.x, clampf(accel * 0.0034, -0.04, 0.05), 7.0, dt)
 		a.prev_v = a.speed
@@ -755,7 +760,7 @@ func _update_visuals(dt: float, car: RigidBody3D) -> void:
 			var sp: Node3D = w.spin
 			sp.rotation.x -= a.speed / WHEEL_R * dt
 			if w.front:
-				(w.pivot as Node3D).rotation.y = -clampf(a.v_lat * 0.09 + bend * 0.25, -0.3, 0.3)
+				(w.pivot as Node3D).rotation.y = clampf(a.v_lat * 0.09 + bend * 0.25, -0.3, 0.3)
 
 
 # ============================================================ collisions

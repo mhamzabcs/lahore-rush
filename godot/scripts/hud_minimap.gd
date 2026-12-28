@@ -16,6 +16,8 @@ var route: Route
 var car
 var rivals
 var cp := 0
+var combo := 0
+var combo_t := 0.0
 var race_state := "countdown"
 var _s := 1.0
 var _origin := Vector2.ZERO
@@ -123,6 +125,15 @@ func _draw() -> void:
 		var a0 := TAU * float(k) / 28.0
 		draw_arc(centre, R - 6.0, a0, a0 + 0.075, 4, Color(0.88, 0.94, 0.95, 0.75), 6.0, true)
 
+	# combo ring + flame icon around the map (web drawMinimap combo block; always drawn, dim at x0)
+	var on := combo > 0
+	var frac: float = clampf(combo_t / 6.0, 0.0, 1.0) if on else 1.0
+	draw_arc(centre, 178.0, PI * (0.62 + 0.36 * (1.0 - 1.0)), PI * 0.98, 48, HUD_DIM, 15.0, true)
+	if on:
+		draw_arc(centre, 178.0, PI * (0.62 + 0.36 * (1.0 - frac)), PI * 0.98, 48, HUD_CYAN, 15.0, true)
+	_draw_text_c("x%d" % combo, Vector2(44.0, 76.0), 40, HUD_CYAN if on else Color(0.667, 0.843, 0.882, 0.5))
+	_draw_flame(Vector2(44.0, 126.0), 50.0, HUD_CYAN if on else Color(0.667, 0.843, 0.882, 0.5))
+
 	# player arrow (pointing up: heading-up map)
 	var arrow := PackedVector2Array([
 		centre + Vector2(0.0, -18.0), centre + Vector2(13.0, 14.0),
@@ -142,3 +153,28 @@ func _draw_star(p: Vector2, r: float, fill: Color, outline: Color) -> void:
 	var loop := PackedVector2Array(pts)
 	loop.append(pts[0])
 	draw_polyline(loop, outline, 2.5, true)
+
+
+func _draw_text_c(text: String, center: Vector2, size: int, color: Color) -> void:
+	var sf := SystemFont.new()
+	sf.font_names = PackedStringArray(["DIN Condensed", "Arial Narrow", "Impact", "Helvetica Neue"])
+	sf.font_weight = 700
+	var w := sf.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var asc := sf.get_ascent(size)
+	var desc := sf.get_descent(size)
+	draw_string(sf, Vector2(center.x - w * 0.5, center.y + (asc - desc) * 0.5), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
+
+
+func _draw_flame(c: Vector2, size: float, color: Color) -> void:
+	# simplified web ICON.flame (24x24 path) scaled to `size`
+	var k := size / 24.0
+	var pts: Array[Vector2] = [
+		Vector2(12.5, 1), Vector2(14.5, 6), Vector2(17, 8), Vector2(19, 12), Vector2(19, 15.5),
+		Vector2(16.5, 20), Vector2(12, 22), Vector2(7.5, 20), Vector2(5, 15.5),
+		Vector2(5.8, 11.5), Vector2(8.2, 8.8), Vector2(7.5, 6), Vector2(9.5, 8), Vector2(10, 10.5),
+		Vector2(12.5, 1),
+	]
+	var poly := PackedVector2Array()
+	for p in pts:
+		poly.append(c + Vector2((p.x - 12.0) * k, (p.y - 12.0) * k))
+	draw_colored_polygon(poly, color)

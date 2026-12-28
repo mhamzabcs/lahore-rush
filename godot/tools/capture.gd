@@ -49,7 +49,14 @@ func _run() -> void:
 	if args.size() > 5:
 		main.set("start_s_override", float(args[5]))
 	root.add_child(main)
-	if args.size() <= 6 or args[6] != "countdown":
+	var mode := args[6] if args.size() > 6 else ""
+	if mode == "title":
+		pass
+	elif mode == "countdown":
+		if main.race_state == "title":
+			main.start_race()
+	elif main.race_state == "title":
+		main.start_race()
 		main.skip_countdown()
 
 	_press(stage1, true)

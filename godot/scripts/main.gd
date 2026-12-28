@@ -1,17 +1,16 @@
 extends Node3D
-## Phase 2 — real route (Gulberg -> DHA Rahbar), procedural night city, rush-hour traffic,
-## checkpoints and race flow (countdown, timer, finish, restart).
-## Scene assembly order matters for the 120 Hz physics tick: Main (inputs) -> Car (forces) ->
-## Traffic (road-coordinate sim + player collisions) -> physics step.
+## Lahore Rush v2 — main scene: real Gulberg -> DHA Rahbar route, procedural night city, rush-hour
+## traffic, AI rivals, pedestrians, effects/dents, audio and the full race flow ported from the web
+## build: title screen -> countdown -> race (checkpoints, scoring, combo, callouts) -> FINISHED ->
+## result card; pause (P), restart (R), mute (M).
 
-const MAP_ID := "rahbar"
-const START_S := 18.0 # gridSlot(0): pole position
+static var selected_map := "rahbar" # title map picker (persists across scene reloads)
+
+const START_S := 18.0 # gridSlot(0): P8, back of the grid
 const START_D := 2.3
 const JUMP_V := 8.2
 const JUMP_COOL := 0.32
 const COUNTDOWN_TIME := 3.0
-const HUD_CP_COLOR := Color(0.86, 0.95, 1.0)
-const HUD_GOLD := Color(1.0, 0.85, 0.36)
 
 var route: Route
 var car # RigidBody3D with scripts/car.gd
@@ -19,6 +18,8 @@ var world # Node3D with scripts/city_world.gd
 var camera # Camera3D with scripts/chase_camera.gd
 var hud # Control with scripts/hud_speedo.gd
 var minimap # Control with scripts/hud_minimap.gd
+var panels # Control with scripts/hud_panels.gd
+var overlays # Control with scripts/hud_overlays.gd
 var traffic # Node3D with scripts/traffic.gd
 var rivals # Node3D with scripts/rivals.gd
 var effects # Node3D with scripts/effects.gd
@@ -26,31 +27,65 @@ var peds # Node3D with scripts/peds.gd
 var audio # Node with scripts/audio.gd
 var fuel := 100.0
 var start_s_override := -1.0 # capture/debug: spawn further down the route (underpass 1063, flyover 5460)
-
-# race state
-var race_state := "countdown" # countdown | race | finished
-var count_t := COUNTDOWN_TIME
-var race_time := 0.0
-var finish_time := 0.0
-var cp := 0
 var seed_override := -1
 
+# race flow / state
+var race_state := "title" # title | countdown | race | finished | result
+var paused := false
+var count_t := 0.0
+var race_time := 0.0
+var finish_time := 0.0
+var finish_t := 0.0
+var cp := 0
+var cp_times: Array = []
+var place_next := 0
+var rank := 8
+var last_rank := 8
+var ahead: Variant = null
+var behind: Variant = null
+var finish_rank := 1
+var overtaken_call_t := -9.0
+var hint_t := 11.0
+var msg_lock := false
+var wrong_way_t := 0.0
+var wrong_way_shown := false
+
+# scoring (web P.* stats)
+var score := 0
+var combo := 0
+var comboT := 0.0
+var near_misses := 0
+var hops := 0
+var peds_count := 0
+var overtakes := 0
+var drifts_banked := 0
+var crashes := 0
+var top_speed := 0.0
+var drift_active := false
+var drift_pts := 0.0
+var drift_time := 0.0
+var hit_cool := 0.0
+var hit_pow := 0.0
+var best_time := 0.0
+var new_best := false
+
+# overlay message (web #overlay-msg / showMsg)
+var msg_active := false
+var msg_text := ""
+var msg_kind := "normal" # normal | go | warn | small
+var msg_dur := 0.0
+var msg_age := 0.0
+
+# callouts (web #callouts)
+var callouts: Array = [] # {text, sub, kind, big, age}
+var _callout_last: Dictionary = {}
+var _now := 0.0
+
+var _long := 1.0 # web LONG = min(1, 3400 / L): fuel burn/refuel scale on long routes
 var _steer := 0.0
 var _jump_cool := 0.0
-var _last_count := -1
-var _place_next := 0
-var _rank := 1
 var _was_boosting := false
-var _last_rank_shown := 1
-var _final_rank := 1
-var _hint: Label
-var _hint_t := 12.0
-var _cp_label: Label
-var _time_label: Label
-var _pos_label: Label
-var _msg_label: Label
-var _msg_t := 0.0
-var _msg_fade := false
+var _last_count := -1
 
 
 func _ready() -> void:
@@ -66,13 +101,33 @@ func _ready() -> void:
 	_build_effects()
 	_build_peds()
 	_build_gantry_labels()
+	_long = minf(1.0, 3400.0 / route.L)
+	_load_best()
 	if start_s_override >= 0.0:
-		reset_race_at(start_s_override, true)
+		reset_world(start_s_override)
+		cp = 0
+		for c in route.checkpoints:
+			if start_s_override >= float(c):
+				cp += 1
+		place_next = 0
+		for pl in route.places:
+			if start_s_override >= float(pl[0]):
+				place_next += 1
+		race_state = "race"
+		count_t = 0.0
 		_clear_msg()
 	else:
-		reset_race()
-	print("phase 2 ready — Godot ", Engine.get_version_info().string)
+		reset_world(START_S)
+		race_state = "title"
+		camera.title_mode = true
+	print("Lahore Rush v2 ready — ", route.name, " (", MAP_NAME(), ") — Godot ", Engine.get_version_info().string)
 
+
+func MAP_NAME() -> String:
+	return selected_map
+
+
+# ============================================================ scene assembly
 
 func _build_environment() -> void:
 	var env := Environment.new()
@@ -93,7 +148,6 @@ func _build_environment() -> void:
 	env.fog_light_energy = 0.65
 	env.fog_density = 0.0022
 	env.fog_sky_affect = 1.0
-	# depth fog + glow carry the night haze; volumetric froxel fog was ~2.5 ms/frame for little gain here
 	env.volumetric_fog_enabled = false
 	env.ssr_enabled = true
 	env.ssr_max_steps = 24
@@ -135,7 +189,7 @@ func _build_audio() -> void:
 
 
 func _build_city() -> void:
-	route = Route.load_map(MAP_ID)
+	route = Route.load_map(selected_map)
 	var world_node = Node3D.new()
 	world_node.name = "CityWorld"
 	world_node.set_script(load("res://scripts/city_world.gd"))
@@ -189,95 +243,6 @@ func _build_rivals() -> void:
 		minimap.rivals = rivals
 
 
-func _build_hud() -> void:
-	var layer := CanvasLayer.new()
-	layer.name = "HUD"
-	add_child(layer)
-
-	var speedo := Control.new()
-	speedo.name = "Speedo"
-	speedo.set_script(load("res://scripts/hud_speedo.gd"))
-	layer.add_child(speedo)
-	speedo.car = car
-	hud = speedo
-
-	var mapc := Control.new()
-	mapc.name = "Minimap"
-	mapc.set_script(load("res://scripts/hud_minimap.gd"))
-	layer.add_child(mapc)
-	minimap = mapc
-	minimap.route = route
-	minimap.car = car
-
-	var font := SystemFont.new()
-	font.font_names = PackedStringArray(["DIN Condensed", "Arial Narrow", "Impact", "Helvetica Neue"])
-	font.font_weight = 700
-
-	_cp_label = Label.new()
-	_cp_label.name = "CheckpointLabel"
-	_cp_label.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
-	_cp_label.offset_top = 14.0
-	_cp_label.offset_bottom = 52.0
-	_cp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_cp_label.add_theme_font_override("font", font)
-	_cp_label.add_theme_font_size_override("font_size", 26)
-	_cp_label.add_theme_color_override("font_color", HUD_CP_COLOR)
-	_cp_label.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.07, 0.9))
-	_cp_label.add_theme_constant_override("outline_size", 8)
-	_cp_label.text = "CHECKPOINT 0 / 8"
-	layer.add_child(_cp_label)
-
-	_time_label = Label.new()
-	_time_label.name = "TimeLabel"
-	_time_label.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	_time_label.offset_left = -280.0
-	_time_label.offset_top = 12.0
-	_time_label.offset_right = -22.0
-	_time_label.offset_bottom = 56.0
-	_time_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_time_label.add_theme_font_override("font", font)
-	_time_label.add_theme_font_size_override("font_size", 30)
-	_time_label.add_theme_color_override("font_color", HUD_CP_COLOR)
-	_time_label.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.07, 0.9))
-	_time_label.add_theme_constant_override("outline_size", 8)
-	_time_label.text = "00:00.00"
-	layer.add_child(_time_label)
-
-	_pos_label = Label.new()
-	_pos_label.name = "PositionLabel"
-	_pos_label.position = Vector2(18.0, 62.0)
-	_pos_label.add_theme_font_override("font", font)
-	_pos_label.add_theme_font_size_override("font_size", 26)
-	_pos_label.add_theme_color_override("font_color", HUD_GOLD)
-	_pos_label.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.07, 0.92))
-	_pos_label.add_theme_constant_override("outline_size", 8)
-	_pos_label.text = "POS 1 / 8"
-	layer.add_child(_pos_label)
-
-	_msg_label = Label.new()
-	_msg_label.name = "MessageLabel"
-	_msg_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_msg_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_msg_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_msg_label.add_theme_font_override("font", font)
-	_msg_label.add_theme_font_size_override("font_size", 78)
-	_msg_label.add_theme_color_override("font_color", Color.WHITE)
-	_msg_label.add_theme_color_override("font_outline_color", Color(0.01, 0.02, 0.05, 0.92))
-	_msg_label.add_theme_constant_override("outline_size", 18)
-	_msg_label.text = ""
-	layer.add_child(_msg_label)
-
-	_hint = Label.new()
-	_hint.name = "Hint"
-	_hint.position = Vector2(18.0, 14.0)
-	_hint.add_theme_font_size_override("font_size", 16)
-	_hint.add_theme_color_override("font_color", Color(0.82, 0.94, 1.0, 0.85))
-	_hint.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.07, 0.9))
-	_hint.add_theme_constant_override("outline_size", 6)
-	_hint.text = "LAHORE RUSH v2 — Gulberg → DHA Rahbar\nWASD / arrows drive · SHIFT nitro · C handbrake · SPACE jump · R restart"
-	layer.add_child(_hint)
-
-
 func _build_effects() -> void:
 	var en = Node3D.new()
 	en.set_script(load("res://scripts/effects.gd"))
@@ -297,31 +262,48 @@ func _build_peds() -> void:
 	peds.ped_hit.connect(_on_ped_hit)
 
 
-func _on_ped_hit(world_pos: Vector3, by_player: bool) -> void:
-	if effects != null:
-		effects.smoke_puff(world_pos, 6)
-	if audio != null:
-		var dist: float = world_pos.distance_to(car.global_position)
-		if by_player:
-			audio.ped_hit(1.0, absf(car.v_f))
-		elif dist < 44.0:
-			audio.ped_hit(pow(1.0 - dist / 44.0, 1.4), 20.0)
-	if by_player:
-		car.cam_shake = maxf(car.cam_shake, 0.15)
-		if race_state == "race" and _msg_t <= 0.6:
-			_show_msg("OOPS!  PEDESTRIAN", 1.3, Color(0.95, 0.95, 1.0))
+func _build_hud() -> void:
+	# HUD layer (like web #hud z-index 10): vignette -> panels -> minimap -> speedo
+	var layer := CanvasLayer.new()
+	layer.name = "HUD"
+	layer.layer = 10
+	add_child(layer)
 
+	var vig := Control.new()
+	vig.set_script(load("res://scripts/hud_vignette.gd"))
+	layer.add_child(vig)
 
-func _on_player_hit(world_pos: Vector3, power: float, dir: Vector3) -> void:
-	if effects == null:
-		return
-	effects.spark_burst(world_pos, clampi(int(round(power * 1.6)), 4, 40), dir)
-	if power > 4.5:
-		effects.debris_burst(world_pos, dir * power, clampi(int(round(power * 1.0)), 6, 28), randi() % 4)
-	if power > 2.5:
-		effects.smoke_puff(world_pos, clampi(int(round(power * 0.6)), 4, 16))
-	if audio != null:
-		audio.crash(clampf(power / 18.0, 0.3, 1.3))
+	var pan := Control.new()
+	pan.set_script(load("res://scripts/hud_panels.gd"))
+	layer.add_child(pan)
+	panels = pan
+	panels.main = self
+
+	var mapc := Control.new()
+	mapc.name = "Minimap"
+	mapc.set_script(load("res://scripts/hud_minimap.gd"))
+	layer.add_child(mapc)
+	minimap = mapc
+	minimap.route = route
+	minimap.car = car
+
+	var speedo := Control.new()
+	speedo.name = "Speedo"
+	speedo.set_script(load("res://scripts/hud_speedo.gd"))
+	layer.add_child(speedo)
+	speedo.car = car
+	hud = speedo
+
+	# overlay layer on top (z-index 20/30): title / result / pause cards + global key & click handling
+	var olayer := CanvasLayer.new()
+	olayer.name = "Overlays"
+	olayer.layer = 20
+	add_child(olayer)
+	var ov := Control.new()
+	ov.set_script(load("res://scripts/hud_overlays.gd"))
+	olayer.add_child(ov)
+	overlays = ov
+	overlays.main = self
 
 
 func _build_gantry_labels() -> void:
@@ -342,23 +324,79 @@ func _build_gantry_labels() -> void:
 		var A: float = info.yaw
 		var T := Vector3(sin(A), 0.0, cos(A))
 		var N := Vector3(cos(A), 0.0, -sin(A))
-		# Label3D faces +Z: point +Z back along the road (-T) so approaching cars read it
 		lbl.transform = Transform3D(Basis(-N, Vector3.UP, -T), info.pos + Vector3(0.0, 0.15, 0.0))
 		world.add_child(lbl)
 
 
-# ============================================================ race flow
+# ============================================================ flow (title / countdown / race / result / pause)
 
-func reset_race() -> void:
-	reset_race_at(START_S, false)
+func _begin_countdown() -> void:
+	race_state = "countdown"
+	count_t = COUNTDOWN_TIME
+	_last_count = -1
+	paused = false
+	get_tree().paused = false
+	if audio != null:
+		audio.set_paused(false)
+	camera.title_mode = false
+	camera.snap()
+	_clear_msg()
+	hint_t = 11.0
+	msg_lock = false
+	callouts.clear()
+	_callout_last.clear()
 
 
-func reset_race_at(s: float, racing_now: bool) -> void:
+func start_race() -> void:
+	if race_state != "title":
+		return
+	reset_world(START_S)
+	_begin_countdown()
+
+
+func restart_to_countdown() -> void:
+	if race_state == "title":
+		return
+	reset_world(START_S)
+	_begin_countdown()
+
+
+func can_pause() -> bool:
+	return race_state == "countdown" or race_state == "race" or race_state == "finished"
+
+
+func toggle_pause() -> void:
+	if not can_pause() and not paused:
+		return
+	paused = not paused
+	get_tree().paused = paused
+	if audio != null:
+		audio.set_paused(paused)
+
+
+func select_map(delta: int) -> void:
+	var opts := ["rahbar", "city"]
+	var i := opts.find(selected_map)
+	i = (i + delta + opts.size()) % opts.size()
+	select_map_id(opts[i])
+
+
+func select_map_id(map_id: String) -> void:
+	if map_id == selected_map:
+		return
+	selected_map = map_id
+	if get_tree().current_scene == self:
+		get_tree().reload_current_scene()
+
+
+func reset_world(s: float) -> void:
 	car.route = route
 	car.reset_on_route(s, START_D)
 	fuel = 100.0
 	_steer = 0.0
 	_jump_cool = 0.0
+	_was_boosting = false
+	camera.title_mode = false
 	camera.snap()
 	hud.fuel = fuel
 	var sd := seed_override if seed_override >= 0 else -1
@@ -366,110 +404,370 @@ func reset_race_at(s: float, racing_now: bool) -> void:
 	rivals.reset_grid()
 	if peds != null:
 		peds.reset()
-	_rank = 1
-	_final_rank = 1
-	_last_rank_shown = 1
 	race_time = 0.0
 	finish_time = 0.0
-	_place_next = 0
-	# starting further down the route (debug/capture): sync checkpoint counter
+	finish_t = 0.0
 	cp = 0
-	for c in route.checkpoints:
-		if s >= float(c):
-			cp += 1
-	_last_count = -1
-	if racing_now:
-		race_state = "race"
-		count_t = 0.0
-		_clear_msg()
-	else:
-		race_state = "countdown"
-		count_t = COUNTDOWN_TIME
+	cp_times.clear()
+	place_next = 0
+	rank = 8
+	last_rank = 8
+	ahead = null
+	behind = null
+	finish_rank = 1
+	overtaken_call_t = -9.0
+	hint_t = 11.0
+	msg_lock = false
+	wrong_way_t = 0.0
+	wrong_way_shown = false
+	score = 0
+	combo = 0
+	comboT = 0.0
+	near_misses = 0
+	hops = 0
+	peds_count = 0
+	overtakes = 0
+	drifts_banked = 0
+	crashes = 0
+	top_speed = 0.0
+	drift_active = false
+	drift_pts = 0.0
+	drift_time = 0.0
+	hit_cool = 0.0
+	hit_pow = 0.0
+	new_best = false
+	callouts.clear()
+	_callout_last.clear()
+	_clear_msg()
+	paused = false
+	get_tree().paused = false
+	if audio != null:
+		audio.set_paused(false)
 
 
-## Used by tests / the capture tool: skip the 3-2-1 countdown and race immediately.
+## Used by tests / the capture tool: jump straight into racing (skips countdown).
 func skip_countdown() -> void:
+	if race_state == "title":
+		start_race()
 	if race_state == "countdown":
 		race_state = "race"
 		count_t = 0.0
 		_clear_msg()
 
 
-func _fmt_time(t: float) -> String:
-	var m := int(t) / 60
-	var s := t - float(m * 60)
-	return "%02d:%05.2f" % [m, s]
+# ============================================================ formatting / storage / callouts / messages
+
+func fmt_time(t: float) -> String:
+	if t == null or not is_finite(t):
+		return "--:--.--"
+	var m := int(floor(t / 60.0))
+	var s := int(floor(fposmod(t, 60.0)))
+	var c := int(floor(fposmod(t * 100.0, 100.0)))
+	return "%02d:%02d.%02d" % [m, s, c]
+
+
+func ordinal(n: int) -> String:
+	var v: int = n % 100
+	if v >= 11 and v <= 13:
+		return "%dTH" % n
+	var suf := "TH"
+	match n % 10:
+		1: suf = "ST"
+		2: suf = "ND"
+		3: suf = "RD"
+	return "%d%s" % [n, suf]
+
+
+func _load_best() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load("user://best.cfg") == OK:
+		best_time = float(cfg.get_value("best", route.id, 0.0))
+	else:
+		best_time = 0.0
+
+
+func _save_best(v: float) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load("user://best.cfg")
+	cfg.set_value("best", route.id, v)
+	cfg.save("user://best.cfg")
+
+
+func _show_msg(text: String, kind: String = "normal", dur: float = 1.0) -> void:
+	msg_text = text
+	msg_kind = kind
+	msg_dur = dur
+	msg_age = 0.0
+	msg_active = true
 
 
 func _clear_msg() -> void:
-	_msg_t = 0.0
-	_msg_label.text = ""
-	_msg_label.modulate = Color(1, 1, 1, 1)
+	msg_active = false
+	msg_text = ""
+	msg_dur = 0.0
+	msg_age = 0.0
 
 
-func _show_msg(text: String, dur: float, color: Color) -> void:
-	_msg_label.text = text
-	_msg_label.add_theme_color_override("font_color", color)
-	_msg_label.modulate = Color(1, 1, 1, 1)
-	_msg_t = dur
-	_msg_fade = dur > 0.0
+func add_callout(text: String, sub: String = "", kind: String = "", big: bool = false) -> void:
+	if _callout_last.has(text) and _now - float(_callout_last[text]) < 1.1:
+		return
+	_callout_last[text] = _now
+	callouts.append({"text": text, "sub": sub, "kind": kind, "big": big, "age": 0.0})
+	while callouts.size() > 3:
+		callouts.pop_front()
 
+
+# ============================================================ events (collisions, ped hits)
+
+func _on_player_hit(world_pos: Vector3, power: float, dir: Vector3) -> void:
+	if effects != null:
+		effects.spark_burst(world_pos, clampi(int(round(power * 1.6)), 4, 40), dir)
+		if power > 4.5:
+			effects.debris_burst(world_pos, dir * power, clampi(int(round(power * 1.0)), 6, 28), randi() % 4)
+		if power > 2.5:
+			effects.smoke_puff(world_pos, clampi(int(round(power * 0.6)), 4, 16))
+	if audio != null:
+		audio.crash(clampf(power / 18.0, 0.3, 1.3))
+	if race_state == "race" and power > 1.8 and (hit_cool <= 0.0 or power > hit_pow + 4.0):
+		hit_cool = 0.45
+		hit_pow = power
+		combo = 0
+		comboT = 0.0
+		if power > 4.5:
+			crashes += 1
+			add_callout("CRASH!", "", "bad", false)
+			if drift_active:
+				drift_active = false
+				drift_pts = 0.0
+
+
+func _on_ped_hit(world_pos: Vector3, by_player: bool) -> void:
+	if effects != null:
+		effects.smoke_puff(world_pos, 6)
+	if audio != null:
+		var dist: float = world_pos.distance_to(car.global_position)
+		if by_player:
+			audio.ped_hit(1.0, absf(car.v_f))
+		elif dist < 44.0:
+			audio.ped_hit(pow(1.0 - dist / 44.0, 1.4), 20.0)
+	if by_player:
+		car.cam_shake = maxf(car.cam_shake, 0.15)
+		if race_state == "race":
+			peds_count += 1
+			score += 50
+			add_callout("OOPS!", "PEDESTRIAN · +50", "", false)
+
+
+# ============================================================ race logic (web updateRaceLogic / checkNearMiss / finishRace)
+
+func _check_near_miss(ent, es: float, ed: float, edir: int, ehalf_wid: float, eclear: float) -> void:
+	var rel: float = es - car.road_s
+	var was: float = ent.rel_prev
+	ent.rel_prev = rel
+	if was > 0.0 and rel <= 0.0 and race_time - float(ent.nm_cool) > 1.5 and car.v_f > 12.0:
+		var gap: float = absf(car.road_d - ed) - (1.04 + ehalf_wid + 0.25)
+		var jump_h: float = maxf(0.0, car.global_position.y - 0.5115 - car.road_y)
+		if gap <= 0.25 and jump_h > eclear:
+			ent.nm_cool = race_time
+			combo = mini(20, combo + 1)
+			comboT = 6.0
+			var pts := 150 + 25 * (combo - 1)
+			score += pts
+			hops += 1
+			add_callout("HOPPED IT!", "OVER TRAFFIC · +%d" % pts, "good", false)
+			car.cam_shake = maxf(car.cam_shake, 0.06)
+		elif gap > -0.05 and gap < 1.15:
+			ent.nm_cool = race_time
+			var cm := int(round(gap * 100.0))
+			var oncoming: bool = edir < 0
+			combo = mini(20, combo + 1)
+			comboT = 6.0
+			var pts: int = int(round((80.0 + 20.0 * float(combo - 1)) * (1.5 if oncoming else 1.0)))
+			score += pts
+			near_misses += 1
+			fuel = minf(100.0, fuel + 2.0 * _long)
+			add_callout("ONCOMING DODGE!" if oncoming else "CLOSE CALL!", "%d cm · +%d · +FUEL" % [cm, pts], "good", false)
+			car.cam_shake = maxf(car.cam_shake, 0.1)
+
+
+func _update_race_logic(dt: float) -> void:
+	if hit_cool > 0.0:
+		hit_cool -= dt
+	var s: float = car.road_s
+	# near misses / hops against traffic and rivals
+	for e in traffic.vehicles:
+		if absf(e.s - s) < 40.0:
+			_check_near_miss(e, e.s, e.d, e.dir, e.half_wid, e.height - 0.04)
+		elif absf(e.s - s) > 12.0 and e.rel_prev != 0.0:
+			e.rel_prev = e.s - s
+	for a in rivals.rivals:
+		if absf(a.s - s) < 30.0:
+			_check_near_miss(a, a.s, a.d, 0, a.half_wid, 1.18)
+		elif absf(a.s - s) > 12.0 and a.rel_prev != 0.0:
+			a.rel_prev = a.s - s
+
+	# announce each road as the player reaches it
+	if place_next < route.places.size() and s >= float(route.places[place_next][0]):
+		var pl: Array = route.places[place_next]
+		place_next += 1
+		add_callout(pl[1], pl[2], "", false)
+
+	# checkpoints
+	while cp < Route.NCP and s >= float(route.checkpoints[cp]):
+		cp += 1
+		cp_times.append(race_time)
+		if cp < Route.NCP:
+			add_callout("CHECKPOINT %d/%d" % [cp, Route.NCP], "%s · +100" % fmt_time(race_time), "", true)
+			score += 100
+	if cp >= Route.NCP:
+		finish_race()
+		return
+
+	# ranking (solo: against the 7 AI rivals)
+	var rank_n := 1
+	var ah = null
+	var bh = null
+	for a in rivals.rivals:
+		if a.s > s:
+			rank_n += 1
+			if ah == null or a.s < ah.s:
+				ah = a
+		else:
+			if bh == null or a.s > bh.s:
+				bh = a
+	rank = rank_n
+	ahead = {"name": ah.name, "s": ah.s, "fin": ah.finish >= 0.0} if ah != null else null
+	behind = {"name": bh.name, "s": bh.s, "fin": bh.finish >= 0.0} if bh != null else null
+	if rank_n != last_rank:
+		if rank_n < last_rank:
+			add_callout("OVERTAKE!", "POSITION %d OF %d" % [rank_n, 8], "good", false)
+			overtakes += 1
+		elif race_time - overtaken_call_t > 3.0 and race_time > 3.0:
+			add_callout("OVERTAKEN!", "POSITION %d OF %d" % [rank_n, 8], "bad", false)
+			overtaken_call_t = race_time
+		last_rank = rank_n
+
+	# combo decay
+	if comboT > 0.0:
+		comboT -= dt
+		if comboT <= 0.0:
+			combo = 0
+
+	# drift
+	var slip: float = absf(car.v_lat_left)
+	var spd: float = absf(car.v_f)
+	var hb: bool = car.in_handbrake
+	var drifting: bool = spd > 12.0 and slip > 3.0 and (hb or slip > 4.6)
+	if drifting:
+		if not drift_active:
+			drift_active = true
+			drift_pts = 0.0
+			drift_time = 0.0
+		drift_pts += slip * 9.0 * dt * (1.2 if hb else 1.0)
+		drift_time += dt
+	elif drift_active:
+		drift_active = false
+		if drift_pts > 30.0:
+			var pts := int(round(drift_pts))
+			score += pts
+			drifts_banked += 1
+			combo = mini(20, combo + 1)
+			comboT = 6.0
+			var refuel: float = minf(8.0, ceilf(float(pts) / 60.0))
+			fuel = minf(100.0, fuel + refuel * _long)
+			add_callout("DRIFT!", "+%d · +FUEL" % pts, "drift", false)
+		drift_pts = 0.0
+
+	# wrong way
+	var i: int = clampi(car.road_i, 0, route.N - 2)
+	var hw: float = car.heading + PI
+	var dot: float = sin(hw) * route.TX[i] + cos(hw) * route.TZ[i]
+	var wrong: bool = dot < -0.3 and car.v_f > 5.0
+	wrong_way_t = (wrong_way_t + dt) if wrong else maxf(0.0, wrong_way_t - dt * 2.0)
+	var show_wrong: bool = wrong_way_t > 0.6
+	if show_wrong != wrong_way_shown:
+		wrong_way_shown = show_wrong
+		if show_wrong:
+			_show_msg("WRONG WAY!", "warn", 0.0)
+		elif not msg_lock:
+			_clear_msg()
+
+	top_speed = maxf(top_speed, spd * 3.6)
+
+
+func finish_race() -> void:
+	finish_time = race_time
+	var rank_n := 1
+	for a in rivals.rivals:
+		if a.s > car.road_s:
+			rank_n += 1
+	finish_rank = rank_n
+	rank = rank_n
+	# estimate finish times for AI still on course (web finishRace)
+	for a in rivals.rivals:
+		if a.finish < 0.0:
+			a.finish = race_time + maxf(0.0, route.finish_s - a.s) / maxf(a.speed, 9.0)
+	new_best = best_time <= 0.0 or race_time < best_time
+	if new_best:
+		best_time = race_time
+		_save_best(race_time)
+	finish_t = 0.0
+	race_state = "finished"
+	combo = 0
+	comboT = 0.0
+	if drift_active:
+		drift_active = false
+		drift_pts = 0.0
+	if audio != null:
+		audio.finish()
+	msg_lock = true
+	wrong_way_shown = false
+	_show_msg("%s PLACE" % ordinal(finish_rank), "go" if finish_rank <= 3 else "normal", 1.9)
+
+
+# ============================================================ physics (120 Hz): inputs + race logic
 
 func _physics_process(delta: float) -> void:
-	if Input.is_action_just_pressed("restart"):
-		reset_race()
-	elif race_state == "finished" and Input.is_action_just_pressed("start"):
-		reset_race()
-
-	# ---- state machine
+	var live := race_state == "race"
 	if race_state == "countdown":
 		count_t -= delta
 		var num := ceili(count_t)
 		if num != _last_count and num >= 1 and num <= 3:
 			_last_count = num
-			_show_msg(str(num), 0.9, Color(1, 1, 1))
+			_show_msg(str(num), "normal", 0.95)
 			if audio != null:
 				audio.countdown(num)
 		if count_t <= 0.0:
 			race_state = "race"
 			race_time = 0.0
 			_last_count = -1
-			_show_msg("GO!", 0.9, Color(0.55, 0.95, 1.0))
+			_show_msg("GO!", "go", 0.9)
 			if audio != null:
 				audio.go()
+			live = true
 	elif race_state == "race":
 		race_time += delta
-		while cp < Route.NCP and car.road_s >= float(route.checkpoints[cp]):
-			cp += 1
-			if cp < Route.NCP:
-				_show_msg("CHECKPOINT %d / %d\n%s" % [cp, Route.NCP, _fmt_time(race_time)], 1.5, HUD_GOLD)
-				if audio != null:
-					audio.chime()
-		if _place_next < route.places.size() and car.road_s >= float(route.places[_place_next][0]):
-			if _msg_t <= 0.0:
-				var pl: Array = route.places[_place_next]
-				_show_msg("%s — %s" % [pl[1], pl[2]], 2.2, Color(0.72, 0.9, 1.0))
-			_place_next += 1
-		if cp >= Route.NCP:
-			_final_rank = rivals.player_rank(car.road_s, 0.0, false)
-			race_state = "finished"
-			finish_time = race_time
-			_show_msg("FINISH!\n%s   ·   POS %d / 8\nENTER / R — RACE AGAIN" % [_fmt_time(finish_time), _final_rank], -1.0, HUD_GOLD)
-			if audio != null:
-				audio.finish()
+		if hint_t > 0.0:
+			hint_t -= delta
+		_update_race_logic(delta)
+		if race_state != "race":
+			live = false
+	elif race_state == "finished" or race_state == "result":
+		finish_t += delta
+		if race_state == "finished" and finish_t > 1.9:
+			race_state = "result"
 
-	# ---- inputs (locked during countdown; auto-brake after the finish)
-	var live := race_state == "race"
-	var thr := 1.0 if (live and Input.is_action_pressed("accelerate") and not Input.is_action_just_pressed("restart")) else 0.0
+	# inputs (locked on title/countdown; auto-brake after the finish)
+	var thr := 1.0 if (live and Input.is_action_pressed("accelerate")) else 0.0
 	var brk := 0.0
-	if race_state == "finished":
+	if race_state == "finished" or race_state == "result":
 		brk = 0.8 if car.v_f > 0.6 else 0.0
 	elif live and Input.is_action_pressed("brake"):
 		brk = 1.0
 	var steer_in := 0.0
 	if live:
 		steer_in = (1.0 if Input.is_action_pressed("steer_right") else 0.0) - (1.0 if Input.is_action_pressed("steer_left") else 0.0)
-	var hb := race_state == "countdown" or (live and Input.is_action_pressed("handbrake"))
+	var hb: bool = race_state == "countdown" or race_state == "title" or (live and Input.is_action_pressed("handbrake"))
 	var want_nitro := live and Input.is_action_pressed("nitro")
 
 	_steer = JRUtil.damp(_steer, steer_in, 12.0, delta)
@@ -481,16 +779,15 @@ func _physics_process(delta: float) -> void:
 		_jump_cool = JUMP_COOL
 		if audio != null:
 			audio.jump()
-	if Input.is_action_just_pressed("mute") and audio != null:
-		audio.toggle_mute()
 	if boosting and not _was_boosting and audio != null:
 		audio.nitro_on()
 	_was_boosting = boosting
 
+	# fuel: drains slowly while driving, very fast while boosting (web: * LONG so a tank lasts the race)
 	if thr > 0.0:
-		fuel = maxf(0.0, fuel - (0.12 + thr * 0.26 + (5.2 if boosting else 0.0)) * delta)
+		fuel = maxf(0.0, fuel - (0.12 + thr * 0.26 + (5.2 if boosting else 0.0)) * _long * delta)
 
-	# car one-tick events -> dust / sparks
+	# car one-tick kerb/landing events -> particles
 	if car.land_event > 0.0:
 		if effects != null:
 			effects.smoke_puff(Vector3(car.global_position.x, car.road_y + 0.25, car.global_position.z), clampi(6 + int(car.land_event), 6, 16))
@@ -505,55 +802,39 @@ func _physics_process(delta: float) -> void:
 	car.in_steer = _steer
 	car.in_handbrake = hb
 	car.in_boost = boosting
-
 	hud.fuel = fuel
 	hud.boosting = boosting
 
 
+# ============================================================ per-frame (render rate): sim ticks + audio + HUD refs
+
 func _process(delta: float) -> void:
-	# AI rivals + pedestrians run at render rate, before HUD readouts
+	_now += delta
+	# HUD hidden on the title screen (web #hud.hidden)
+	var show_hud: bool = race_state != "title"
+	if hud != null and hud.visible != show_hud:
+		hud.visible = show_hud
+		minimap.visible = show_hud
+		panels.visible = show_hud
+
 	if peds != null and peds.active:
 		peds.tick(delta, car, rivals, race_state)
 	if rivals != null and rivals.active:
 		rivals.tick(delta, race_state, race_time, car)
-		if race_state == "finished":
-			_rank = _final_rank
-		elif race_state == "race":
-			_rank = rivals.player_rank(car.road_s, 0.0, false)
-		elif race_state == "countdown":
-			_rank = 8
-	# centre message fade (dur < 0 = persistent)
-	if _msg_t > 0.0:
-		_msg_t -= delta
-		if _msg_t <= 0.0:
-			if _msg_fade:
-				_msg_label.text = ""
-		elif _msg_t < 0.3 and _msg_fade:
-			_msg_label.modulate = Color(1, 1, 1, _msg_t / 0.3)
 
-	# audio: V8 banks, rival bank, ambience layers
-	if audio != null and car != null:
-		audio.update(delta, car, Input.is_action_pressed("accelerate") if race_state == "race" else 0.0, car.in_boost, rivals, race_state)
+	if minimap != null:
+		minimap.cp = cp
+		minimap.race_state = race_state
+		minimap.combo = combo
+		minimap.combo_t = comboT
+
+	# audio: V8 banks, rival bank, ambience layers (silent on the title screen like the web build)
+	if audio != null and car != null and race_state != "title":
+		var thr_audio := 1.0 if (race_state == "race" and Input.is_action_pressed("accelerate")) else 0.0
+		audio.update(delta, car, thr_audio, car.in_boost, rivals, race_state)
 
 	# rear-tyre drift smoke
 	if effects != null and car != null:
 		var drifting: bool = car.grounded and absf(car.v_f) > 6.0 and ((car.in_handbrake and absf(car.v_f) > 5.0) or absf(car.v_lat_left) > 3.2)
-		var rear_pos: Vector3 = car.get_global_transform_interpolated() * Vector3(0.0, -0.15, 1.5)
+		var rear_pos: Vector3 = car.get_global_transform_interpolated() * Vector3(0.0, -0.12, 1.5)
 		effects.set_drift_smoke(drifting, rear_pos)
-
-	# HUD readouts
-	_cp_label.text = "CHECKPOINT %d / %d" % [cp, Route.NCP]
-	_pos_label.text = "POS %d / %d" % [_rank, Route.NCP]
-	if minimap != null:
-		minimap.cp = cp
-		minimap.race_state = race_state
-	var shown_time := finish_time if race_state == "finished" else race_time
-	_time_label.text = _fmt_time(shown_time)
-
-	# fade the controls hint after a few seconds
-	if _hint_t > 0.0:
-		_hint_t -= delta
-		if _hint_t < 2.0:
-			_hint.modulate.a = clampf(_hint_t / 2.0, 0.0, 1.0)
-			if _hint_t <= 0.0:
-				_hint.visible = false

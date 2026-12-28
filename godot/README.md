@@ -68,9 +68,24 @@ Captures go to `godot/captures/` (git-ignored).
   dents (repaired on reset), audio buses (recorded V8 loops + rival bank, 3-2-1-GO voice, recorded
   scream, synthesised ambience layers and SFX), painted-night-sky reflections + clearcoat on the
   car, heading-up minimap and POS readout.
-- **Phase 4 — next**: Old City map picker (already exported to maps.json), online rooms (reuse
-  `../server.js` relay), exports, best-time persistence, remaining web-build tuning (score/combo,
-  slipstream FX ribbons, underpass wall lamps, cross-street arms).
+- **Phase 3 extras — HUD/flow parity pass**: the entire HUD and overlay flow is now rebuilt 1:1
+  from the web build's HTML/CSS (`hud_panels.gd`, `hud_overlays.gd`, `hud_vignette.gd`): title
+  screen (ONE NIGHT IN LAHORE card, kbd control grid, route-outline map picker for Rahbar / Old
+  City, blinking PRESS ENTER TO START, best time), POSITION panel (italic rank + gap/name ahead &
+  behind), next-checkpoint box (turn arrow, distance, sat-nav turn/finish labels), TIME panel
+  (time + CHECKPOINT n/8), skewed callout strips (place names, CHECKPOINT n/8 · time · +100,
+  OVERTAKE!/OVERTAKEN!, CLOSE CALL!/ONCOMING DODGE!, HOPPED IT!, DRIFT!, CRASH!, OOPS!), big italic
+  centre overlay messages with pop animation (3-2-1, GO!, NTH PLACE, WRONG WAY!), bottom key-hint
+  pill, minimap combo ring + flame, result card (finish position, time/best/score, stats, standings
+  table) and pause card. Scoring/combo/near-miss/hop/drift/overtake/wrong-way logic ported from
+  web updateRaceLogic/checkNearMiss/finishRace; best time saved in `user://best.cfg`. Old City is
+  selectable from the title picker (city_world handles single-carriageway roads, kerb-side lamps,
+  full-width gantries). Rivals now face the right way (their car model forward is -Z like the
+  player's) and the crash FX were rebuilt with procedural soft-sprite particles (spark streaks
+  aligned to velocity, billboard smoke clouds, tumbling glass shards, impact flash, drift smoke).
+- **Phase 4 — next**: online rooms (reuse `../server.js` relay — title "Online Race with friends"
+  bar skipped until then), exports, remaining web-build extras (slipstream wind ribbons/skids,
+  underpass wall lamps, cross-street arms, score/combo tuning).
 
 ## Feel parity (Phase 1)
 
@@ -145,7 +160,10 @@ godot/
 │   │                    countdown voice, scream, synthesised loops + SFX
 │   ├── chase_camera.gd  chase camera with road-height / slope following, shift kick, shake, roll
 │   ├── hud_speedo.gd    speed cluster (nitro bar, rev arc, gear + cog, 7-seg speed)
-│   ├── hud_minimap.gd   heading-up circular minimap (route, side streets, checkpoints, rivals, player)
+│   ├── hud_minimap.gd   heading-up circular minimap (route, side streets, checkpoints, rivals, player, combo ring)
+│   ├── hud_panels.gd    web-parity in-race HUD (POSITION / next-CP / TIME panels, callouts, overlay message, drift live, hint pill)
+│   ├── hud_overlays.gd  title / pause / result cards + global keys & clicks (Enter, P, R, M, Left/Right)
+│   ├── hud_vignette.gd  soft lens vignette over the 3D view
 │   └── util.gd          JRUtil: damp/damp_angle + procedural radial/beam/flame textures + night env panorama
 ├── shaders/             facade / sign / glow_quad (see Phase 1 notes)
 ├── assets/
@@ -156,7 +174,7 @@ godot/
 │   ├── smoke_test.gd    input map, main scene boots, 120 Hz, route + traffic + 8 gantries
 │   ├── route_test.gd    exported maps, centreline, road_at<->world_to_road round-trip, underpass/bridge heights
 │   ├── bounds_test.gd   route kerb clamp on the real road: stays on carriageway, straightens, keeps driving
-│   ├── race_test.gd     countdown lock, GO, checkpoints -> finish, frozen time, R restart
+│   ├── race_test.gd     title -> Enter -> countdown lock -> GO -> checkpoints/callouts/score -> FINISHED -> result -> Enter restart -> P pause
 │   ├── traffic_test.gd  fleet spawn/movement, wrap-around, player momentum collision
 │   ├── ai_test.gd       grid start, rivals launch & race 12 s, rank, player-rival momentum collision
 │   ├── peds_test.gd     pedestrian kinds, audio wiring, OOPS knock-over + recovery, dent + repair

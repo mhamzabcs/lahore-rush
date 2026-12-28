@@ -195,16 +195,20 @@ func _build_road() -> void:
 	var rh := route.road_half
 	var rt := route.right
 	var nd := -route.med
-	# asphalt: race carriageway + median strip + oncoming (ring-aware frames on the oncoming side)
-	var mi := _add_ribbon(-rt, nd, 0.0, 2.0, _asphalt_mat, "AsphaltOncoming")
-	mi.mesh.surface_set_material(0, _asphalt_mat)
-	mi = _add_ribbon(nd, 0.0, 0.0, 2.0, _asphalt_mat, "AsphaltMedian")
-	mi = _add_ribbon(0.0, rh, 0.0, 2.0, _asphalt_mat, "AsphaltRace")
-
-	# median (skipped through the underpass trench) + kerbs
-	_add_ribbon(-route.med, 0.0, 0.2, 2.0, _concrete_mat, "Median", true)
-	_add_ribbon(-0.28, 0.0, 0.24, 2.0, _kerb_mat, "MedianKerbL", true)
-	_add_ribbon(-route.med, -route.med + 0.28, 0.24, 2.0, _kerb_mat, "MedianKerbR", true)
+	if route.divided:
+		# asphalt: race carriageway + median strip + oncoming (ring-aware frames on the oncoming side)
+		var mi := _add_ribbon(-rt, nd, 0.0, 2.0, _asphalt_mat, "AsphaltOncoming")
+		mi.mesh.surface_set_material(0, _asphalt_mat)
+		mi = _add_ribbon(nd, 0.0, 0.0, 2.0, _asphalt_mat, "AsphaltMedian")
+		mi = _add_ribbon(0.0, rh, 0.0, 2.0, _asphalt_mat, "AsphaltRace")
+		# median (skipped through the underpass trench) + kerbs
+		_add_ribbon(-route.med, 0.0, 0.2, 2.0, _concrete_mat, "Median", true)
+		_add_ribbon(-0.28, 0.0, 0.24, 2.0, _kerb_mat, "MedianKerbL", true)
+		_add_ribbon(-route.med, -route.med + 0.28, 0.24, 2.0, _kerb_mat, "MedianKerbR", true)
+	else:
+		# Old City: single carriageway with oncoming lanes on the same road
+		var mi := _add_ribbon(-rt, rh, 0.0, 2.0, _asphalt_mat, "AsphaltRoad")
+		mi.mesh.surface_set_material(0, _asphalt_mat)
 	# pavements + kerbs (beside an underpass frame_at keeps them at ground level)
 	_add_ribbon(rh, rh + route.sidewalk, 0.2, 2.0, _concrete_mat, "PavementLeft")
 	_add_ribbon(rh, rh + 0.3, 0.24, 2.0, _kerb_mat, "KerbLeft")
@@ -220,9 +224,10 @@ func _build_collider() -> void:
 	var prev_a := Vector3.ZERO
 	var prev_b := Vector3.ZERO
 	var prev_valid := false
+	var d_a := 0.0 if route.divided else -route.road_half
 	for k in n + 1:
 		var s := minf(route.L, float(k) * step)
-		var fa := route.frame_at(s, 0.0)
+		var fa := route.frame_at(s, d_a)
 		var fb := route.frame_at(s, route.road_half)
 		var va := Vector3(fa.x, fa.y, fa.z)
 		var vb := Vector3(fb.x, fb.y, fb.z)
@@ -249,16 +254,19 @@ func _build_markings() -> void:
 	var rt := route.right
 	var nd := -route.med
 	# solid edge lines follow the road as thin ribbons
-	for spec in [
+	var line_specs: Array = [
 		[0.27, 0.41, "LineMedianEdge"], [rh - 0.41, rh - 0.27, "LineKerbEdge"],
 		[nd + 0.27, nd + 0.41, "LineOncomingMedianEdge"], [-rt + 0.27, -rt + 0.41, "LineOncomingKerbEdge"],
-	]:
+	]
+	if not route.divided:
+		line_specs = [[rh - 0.41, rh - 0.27, "LineKerbEdge"], [-rh + 0.27, -rh + 0.41, "LineOncomingKerbEdge"]]
+	for spec in line_specs:
 		_add_ribbon(spec[0], spec[1], 0.015, 2.0, _paint_mat, spec[2]).mesh.surface_set_material(0, _paint_mat)
 
 	# dashed lane dividers: one merged mesh of short quads hugging the road
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var lines := [3.8, 7.4, -6.8, -10.4]
+	var lines: Array = [3.8, 7.4, -6.8, -10.4] if route.divided else [3.8, 7.4, -4.1, -7.7]
 	var dash_len := 2.8
 	var period := 9.0
 	for ld in lines:
@@ -298,8 +306,9 @@ func _build_edges_and_walls() -> void:
 	var edges := [
 		{"d_in": rh, "d_out": rh + 0.32, "side": 1.0},
 		{"d_in": -rt, "d_out": -rt - 0.32, "side": -1.0},
-		{"d_in": 0.0, "d_out": -0.32, "side": -1.0},
 	]
+	if route.divided:
+		edges.append({"d_in": 0.0, "d_out": -0.32, "side": -1.0})
 	var step := 2.0
 	var k := 0
 	var total := int(ceil(route.L / step))
@@ -509,19 +518,33 @@ func _build_lamps() -> void:
 	for i in _lamps.size():
 		var s: float = _lamps[i]
 		var base_y := route.height_at(s) + 0.2
-		var fc := route.frame_at(s, LAMP_MEDIAN_D)
-		var A: float = fc.a
-		var up_basis := Basis(Vector3.UP, A)
-		pole_mmi.multimesh.set_instance_transform(i, Transform3D(up_basis, Vector3(fc.x, base_y + 4.4, fc.z)))
-		arm_mmi.multimesh.set_instance_transform(i, Transform3D(up_basis, Vector3(fc.x, base_y + 8.73, fc.z)))
-		var hp: Array = []
-		for side in 2:
-			var hd: float = LAMP_MEDIAN_D + (LAMP_HEAD_OFFSET if side == 0 else -LAMP_HEAD_OFFSET)
-			var fh := route.frame_at(s, hd)
-			var hpv := Vector3(fh.x, base_y + 8.65, fh.z)
-			hp.append(hpv)
-			head_mmi.multimesh.set_instance_transform(i * 2 + side, Transform3D(up_basis, hpv))
-		heads.append(hp)
+		if route.divided:
+			var fc := route.frame_at(s, LAMP_MEDIAN_D)
+			var A: float = fc.a
+			var up_basis := Basis(Vector3.UP, A)
+			pole_mmi.multimesh.set_instance_transform(i, Transform3D(up_basis, Vector3(fc.x, base_y + 4.4, fc.z)))
+			arm_mmi.multimesh.set_instance_transform(i, Transform3D(up_basis, Vector3(fc.x, base_y + 8.73, fc.z)))
+			var hp: Array = []
+			for side in 2:
+				var hd: float = LAMP_MEDIAN_D + (LAMP_HEAD_OFFSET if side == 0 else -LAMP_HEAD_OFFSET)
+				var fh := route.frame_at(s, hd)
+				var hpv := Vector3(fh.x, base_y + 8.65, fh.z)
+				hp.append(hpv)
+				head_mmi.multimesh.set_instance_transform(i * 2 + side, Transform3D(up_basis, hpv))
+			heads.append(hp)
+		else:
+			# Old City (single carriageway): one kerb-side lamp per post, alternating sides
+			var side_sign := 1.0 if (i % 2 == 0) else -1.0
+			var d_pole: float = side_sign * (route.road_half + 1.3)
+			var fc2 := route.frame_at(s, d_pole)
+			var up_basis2 := Basis(Vector3.UP, fc2.a)
+			pole_mmi.multimesh.set_instance_transform(i, Transform3D(up_basis2, Vector3(fc2.x, base_y + 4.4, fc2.z)))
+			arm_mmi.multimesh.set_instance_transform(i, Transform3D(up_basis2, Vector3(fc2.x, base_y + 8.73, fc2.z)))
+			var fh2 := route.frame_at(s, d_pole - side_sign * LAMP_HEAD_OFFSET)
+			var hpv2 := Vector3(fh2.x, base_y + 8.65, fh2.z)
+			head_mmi.multimesh.set_instance_transform(i * 2, Transform3D(up_basis2, hpv2))
+			head_mmi.multimesh.set_instance_transform(i * 2 + 1, Transform3D(up_basis2, hpv2))
+			heads.append([hpv2, hpv2])
 	for i in 10:
 		var l := OmniLight3D.new()
 		l.light_color = Color(0.7, 0.84, 1.0)
@@ -559,7 +582,8 @@ func _build_glow_pools() -> void:
 			var y_base := route.height_at(s)
 			var basis := Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(6.2, 1.0, 9.0))
 			pool_mmi.multimesh.set_instance_transform(i * 2 + side, Transform3D(basis, Vector3(hp.x, y_base + 0.035, hp.z)))
-			pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(0.62, 0.8, 1.0, 0.3 if side == 0 else 0.2))
+			var pool_alpha := (0.3 if side == 0 else 0.2) if route.divided else (0.26 if side == 0 else 0.0)
+			pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(0.62, 0.8, 1.0, pool_alpha))
 
 	# neon spill washes along both kerbs
 	var spills: Array = []
@@ -569,11 +593,11 @@ func _build_glow_pools() -> void:
 			var fr := route.frame_at(s, 0.0)
 			var y := route.height_at(s) + 0.04
 			var c1: Color = SPILL_COLORS[_rng.randi() % SPILL_COLORS.size()]
-			var p1 := route.frame_at(s, 10.2)
+			var p1 := route.frame_at(s, route.road_half - 0.8)
 			spills.append([Vector3(p1.x, y, p1.z), Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(_rng.randf_range(4.6, 6.6), 1.0, _rng.randf_range(4.6, 6.8))), Color(c1.r, c1.g, c1.b, 0.34)])
 			if _rng.randf() < 0.7:
 				var c2: Color = SPILL_COLORS[_rng.randi() % SPILL_COLORS.size()]
-				var p2 := route.frame_at(s - 9.0, -14.4)
+				var p2 := route.frame_at(s - 9.0, -route.right + 0.4)
 				spills.append([Vector3(p2.x, y, p2.z), Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(_rng.randf_range(4.6, 6.6), 1.0, _rng.randf_range(4.6, 6.8))), Color(c2.r, c2.g, c2.b, 0.2)])
 		s += 22.0
 	var spill_mmi := _multimesh(quad, spills.size(), true)
@@ -589,12 +613,14 @@ func _build_gantry_frames() -> void:
 	for i in route.checkpoints.size():
 		var s: float = route.checkpoints[i]
 		var y := route.height_at(s)
-		var cfr := route.frame_at(s, 5.5)
+		var cfr := route.frame_at(s, 5.5 if route.divided else 0.0)
 		var A: float = cfr.a
 		var T := Vector3(sin(A), 0.0, cos(A))
 		var N := Vector3(cos(A), 0.0, -sin(A))
 		var yaw_basis := Basis(Vector3.UP, A)
-		for d in [-0.35, 11.35]:
+		var g_lo := -0.35 if route.divided else -route.right - 0.35
+		var g_hi := 11.35 if route.divided else route.road_half + 0.35
+		for d in [g_lo, g_hi]:
 			var fr := route.frame_at(s, d)
 			var post := MeshInstance3D.new()
 			var bm := BoxMesh.new()
@@ -605,7 +631,7 @@ func _build_gantry_frames() -> void:
 			add_child(post)
 		var bar := MeshInstance3D.new()
 		var barm := BoxMesh.new()
-		barm.size = Vector3(10.9, 0.62, 0.3)
+		barm.size = Vector3(g_hi - g_lo + 1.3, 0.62, 0.3)
 		barm.material = _dark_metal
 		bar.mesh = barm
 		bar.transform = Transform3D(yaw_basis, Vector3(cfr.x, y + 6.85, cfr.z))

@@ -26,6 +26,7 @@ func _run() -> void:
 	var main = load("res://scenes/main.tscn").instantiate()
 	root.add_child(main)
 	await _frames(3)
+	main.start_race()
 	main.skip_countdown()
 	var traffic = main.get_node("Traffic")
 	var car = main.get_node("Car")

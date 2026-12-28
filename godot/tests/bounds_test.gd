@@ -36,6 +36,7 @@ func _run() -> void:
 	root.add_child(main)
 	for i in 10:
 		await physics_frame
+	main.start_race()
 	main.skip_countdown()
 	main.traffic.active = false
 	main.traffic.clear()

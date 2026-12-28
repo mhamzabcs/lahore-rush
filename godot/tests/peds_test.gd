@@ -22,6 +22,7 @@ func _run() -> void:
 	root.add_child(main)
 	for i in 5:
 		await physics_frame
+	main.start_race()
 	main.skip_countdown()
 	var car = main.get_node("Car")
 	var peds = main.get_node("Peds")
@@ -73,7 +74,12 @@ func _run() -> void:
 		await physics_frame
 		await process_frame
 	_check(target.state == "fly" or target.state == "down", "pedestrian knocked flying on contact (state=%s)" % target.state)
-	_check(main._msg_label.text.contains("OOPS"), "OOPS callout shown (%s)" % main._msg_label.text.replace("\n", " "))
+	var has_oops := false
+	for c in main.callouts:
+		if c.text == "OOPS!":
+			has_oops = true
+	_check(has_oops, "OOPS! callout shown")
+	_check(main.peds_count == 1 and main.score >= 50, "pedestrian counted & +50 score (count=%d score=%d)" % [main.peds_count, main.score])
 	_check(audio._t - audio._ped_last_t < 1.0, "pedestrian scream triggered")
 	for i in 360:
 		await physics_frame

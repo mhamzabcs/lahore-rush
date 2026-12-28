@@ -23,6 +23,7 @@ func _run() -> void:
 	root.add_child(main)
 	for i in 5:
 		await physics_frame
+	main.start_race()
 	main.skip_countdown()
 	var rivals = main.get_node("Rivals")
 	var car = main.get_node("Car")

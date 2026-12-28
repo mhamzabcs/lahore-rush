@@ -1,5 +1,6 @@
 extends SceneTree
-## Headless race-flow test: countdown lock, GO, checkpoint progression, finish, restart.
+## Headless race-flow test: title -> Enter -> countdown lock -> GO -> checkpoints/callouts/score ->
+## FINISHED -> result card state -> Enter restart.
 ##   godot --headless --path godot --fixed-fps 120 --script res://tests/race_test.gd
 
 var _failed := false
@@ -22,13 +23,34 @@ func _frames(n: int) -> void:
 		await physics_frame
 
 
+func _key(code: int) -> void:
+	var ev := InputEventKey.new()
+	ev.physical_keycode = code
+	ev.keycode = code
+	ev.pressed = true
+	Input.parse_input_event(ev)
+	await process_frame
+	var up := InputEventKey.new()
+	up.physical_keycode = code
+	up.keycode = code
+	up.pressed = false
+	Input.parse_input_event(up)
+	await process_frame
+
+
 func _run() -> void:
 	var main = load("res://scenes/main.tscn").instantiate()
 	root.add_child(main)
 	await _frames(5)
+	await process_frame
 	var car = main.get_node("Car")
+	_check(main.race_state == "title", "boots to the title screen")
+	_check(not main.hud.visible, "HUD hidden on the title screen")
 
-	_check(main.race_state == "countdown", "starts in countdown")
+	await _key(KEY_ENTER)
+	await _frames(2)
+	_check(main.race_state == "countdown", "Enter on the title starts the countdown")
+	_check(main.hud.visible, "HUD shown once the race starts")
 	Input.action_press("accelerate")
 	await _frames(60) # 0.5 s of held throttle during countdown
 	_check(car.road_s < 19.0 and absf(car.v_f) < 0.5, "throttle locked during countdown (s=%.2f v=%.2f)" % [car.road_s, car.v_f])
@@ -38,26 +60,42 @@ func _run() -> void:
 	_check(main.race_state == "race", "race starts after countdown (state=%s)" % main.race_state)
 	_check(main.cp == 0 and main.race_time > 0.0, "timer running, no checkpoints yet (t=%.2f)" % main.race_time)
 
-	# teleport just past each checkpoint in turn; race logic should advance cp and finally finish
+	# teleport just past each checkpoint in turn; race logic advances cp, awards +100 and emits callouts
 	var cps: Array = main.route.checkpoints
 	for i in cps.size():
 		car.reset_on_route(float(cps[i]) + 2.0, 5.6)
 		await _frames(3)
+		if i == 0:
+			var has_cp_callout := false
+			for c in main.callouts:
+				if String(c.text).begins_with("CHECKPOINT 1/8"):
+					has_cp_callout = true
+			_check(has_cp_callout, "CHECKPOINT 1/8 callout emitted")
+			_check(main.score >= 100, "checkpoint awards +100 (score=%d)" % main.score)
 		if i < cps.size() - 1:
 			_check(main.cp == i + 1 and main.race_state == "race", "checkpoint %d/%d counted" % [main.cp, cps.size()])
 	_check(main.race_state == "finished", "finished after last checkpoint (state=%s cp=%d)" % [main.race_state, main.cp])
-	_check(main.finish_time > 0.0, "finish time recorded (%.2f s)" % main.finish_time)
+	_check(main.finish_time > 0.0 and main.finish_rank >= 1 and main.finish_rank <= 8, "finish time & rank recorded (%.2f s, P%d)" % [main.finish_time, main.finish_rank])
+	_check(main.best_time > 0.0, "best time stored (%.2f s)" % main.best_time)
+	_check(main.msg_active and main.msg_text.ends_with("PLACE"), "place overlay message shown (%s)" % main.msg_text)
 	var frozen: float = main.finish_time
-	await _frames(30)
-	_check(is_equal_approx(main.finish_time, frozen), "finish time frozen")
+	await _frames(60)
+	_check(main.race_state == "finished" and is_equal_approx(main.finish_time, frozen), "FINISHED state holds 1.9 s with frozen time")
+	await _frames(200) # pass 1.9 s -> RESULT card
+	_check(main.race_state == "result", "result card state after the finish pause (state=%s)" % main.race_state)
 
-	# R restarts: back to countdown at the start line, timer & checkpoints reset
-	Input.action_press("restart")
+	# Enter on the result card restarts to the countdown at the start line
+	await _key(KEY_ENTER)
 	await _frames(2)
-	Input.action_release("restart")
-	_check(main.race_state == "countdown" and main.cp == 0 and main.race_time == 0.0, "R resets to countdown")
+	_check(main.race_state == "countdown" and main.cp == 0 and main.race_time == 0.0, "Enter on result resets to countdown")
 	_check(car.road_s < 22.0, "car back at the start line (s=%.1f)" % car.road_s)
 	_check(main.traffic.vehicles.size() > 100, "traffic respawned (%d vehicles)" % main.traffic.vehicles.size())
+
+	# P pauses and pauses the tree; P again resumes
+	await _key(KEY_P)
+	_check(main.paused and paused, "P pauses the race")
+	await _key(KEY_P)
+	_check(not main.paused and not paused, "P resumes the race")
 
 	main.queue_free()
 	await process_frame

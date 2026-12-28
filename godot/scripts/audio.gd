@@ -15,6 +15,7 @@ const GEAR_TOPS := [30.0, 56.0, 85.0, 117.0, 153.0, 240.0]
 const SR := 22050
 
 var muted := false
+var _paused := false
 var _v8_loops: Array = [] # [{player, rpm}]
 var _v8_gain_db := 0.0
 var _rival_loops: Array = []
@@ -356,7 +357,12 @@ func ped_hit(vol: float = 1.0, speed: float = 20.0) -> void:
 
 func toggle_mute() -> void:
 	muted = not muted
-	AudioServer.set_bus_mute(_master_idx, muted)
+	AudioServer.set_bus_mute(_master_idx, muted or _paused)
+
+
+func set_paused(p: bool) -> void:
+	_paused = p
+	AudioServer.set_bus_mute(_master_idx, muted or _paused)
 
 
 func _set_layer(key: String, gain: float, pitch: float = 1.0) -> void:
