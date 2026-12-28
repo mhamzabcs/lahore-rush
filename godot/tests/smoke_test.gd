@@ -6,7 +6,7 @@ const EXPECTED_ACTIONS: Array[String] = [
 	"accelerate", "brake", "steer_left", "steer_right", "jump", "handbrake",
 	"nitro", "start", "pause", "restart", "mute", "online",
 ]
-const REQUIRED_NODES: Array[String] = ["Camera3D", "WorldEnvironment", "Ground", "PlaceholderCar", "HUD"]
+const REQUIRED_NODES: Array[String] = ["WorldEnvironment", "NightRoad", "Car", "Camera3D", "HUD"]
 
 var _failed := false
 
@@ -35,10 +35,11 @@ func _run() -> void:
 	if packed != null:
 		var main := packed.instantiate()
 		root.add_child(main)
-		await process_frame
-		await process_frame
+		for i in 4:
+			await process_frame
 		for node_name: String in REQUIRED_NODES:
 			_check(main.get_node_or_null(node_name) != null, "node '%s' built" % node_name)
+		_check(Engine.physics_ticks_per_second == 120, "physics ticks = 120 Hz (got %d)" % Engine.physics_ticks_per_second)
 		main.queue_free()
 		await process_frame
 

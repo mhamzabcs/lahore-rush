@@ -1,9 +1,32 @@
 extends SceneTree
 ## Windowed screenshot harness — lets the CLI/AI see what the game looks like.
 ## NOT headless: it needs a real renderer.
-##   godot --path godot --script res://tools/capture.gd -- [output.png] [warmup_frames]
-## Defaults: res://captures/boot.png and 24 warmup frames. With a 3rd arg "drive" it holds
-## accelerate+nitro for the warmup so motion-dependent visuals can be captured.
+##   godot --path godot --script res://tools/capture.gd -- [out.png] [frames] [actions] [switch_frame] [actions2]
+## `actions` is a comma-separated list held during the first stage ("drive" = accelerate + nitro).
+## With `switch_frame` and `actions2`, stage 1 is released at that frame and stage 2 is held instead:
+##   ... -- drift.png 150 "accelerate,nitro" 100 "handbrake,steer_right"
+
+func _parse_actions(arg: String) -> Array[String]:
+	var out: Array[String] = []
+	if arg == "":
+		return out
+	if arg == "drive":
+		return ["accelerate", "nitro"]
+	for a in arg.split(","):
+		out.append(a.strip_edges())
+	return out
+
+
+func _press(actions: Array[String], down: bool) -> void:
+	for a in actions:
+		if not InputMap.has_action(a):
+			printerr("capture: unknown input action '%s'" % a)
+			continue
+		if down:
+			Input.action_press(a)
+		else:
+			Input.action_release(a)
+
 
 func _init() -> void:
 	call_deferred("_run")
@@ -13,7 +36,9 @@ func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	var out := args[0] if args.size() > 0 else "res://captures/boot.png"
 	var frames := int(args[1]) if args.size() > 1 else 24
-	var hold_drive := args.size() > 2 and args[2] == "drive"
+	var stage1 := _parse_actions(args[2] if args.size() > 2 else "drive")
+	var switch_frame := int(args[3]) if args.size() > 3 else -1
+	var stage2 := _parse_actions(args[4] if args.size() > 4 else "")
 
 	var packed := load("res://scenes/main.tscn") as PackedScene
 	if packed == null:
@@ -23,14 +48,14 @@ func _run() -> void:
 	var main := packed.instantiate()
 	root.add_child(main)
 
-	if hold_drive:
-		Input.action_press("accelerate")
-		Input.action_press("nitro")
+	_press(stage1, true)
 	for i in frames:
+		if i == switch_frame:
+			_press(stage1, false)
+			_press(stage2, true)
 		await process_frame
-	if hold_drive:
-		Input.action_release("accelerate")
-		Input.action_release("nitro")
+	_press(stage1, false)
+	_press(stage2, false)
 
 	await RenderingServer.frame_post_draw
 	var img := root.get_texture().get_image()
