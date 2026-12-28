@@ -63,3 +63,64 @@ static func make_flame_tex() -> ImageTexture:
 			var a := clampf(body * taper * wisp, 0.0, 1.0)
 			img.set_pixel(x, y, Color(1, 1, 1, a))
 	return ImageTexture.create_from_image(img)
+
+
+
+static func make_night_env_tex() -> ImageTexture:
+	# Painted night-street environment (equirect panorama) for glossy paint/glass/chrome reflections —
+	# the Godot equivalent of the web build's makeEnvTex(): navy sky, neon city band on the horizon,
+	# wet street below with coloured light streaks.
+	var w := 512
+	var h := 256
+	var img := Image.create(w, h, false, Image.FORMAT_RGB8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4242
+	for y in h:
+		var v := float(y) / float(h - 1)
+		var elev := (0.5 - v) * PI
+		var c := Color(0.012, 0.022, 0.05)
+		if elev >= 0.0:
+			var t := clampf(1.0 - elev / (PI * 0.5), 0.0, 1.0)
+			c = Color(0.012, 0.022, 0.05).lerp(Color(0.06, 0.1, 0.2), t * t)
+		else:
+			var t := clampf(-elev / (PI * 0.5), 0.0, 1.0)
+			c = Color(0.035, 0.055, 0.1).lerp(Color(0.015, 0.022, 0.04), t)
+		for x in w:
+			img.set_pixel(x, y, c)
+
+	var palette: Array[Color] = [
+		Color(0.15, 0.8, 1.0), Color(0.2, 0.45, 1.0), Color(1.0, 0.22, 0.62),
+		Color(1.0, 0.62, 0.18), Color(0.9, 0.95, 1.0), Color(0.2, 1.0, 0.75),
+	]
+	var add_rect := func(x0: int, y0: int, x1: int, y1: int, col: Color, intensity: float) -> void:
+		x0 = clampi(x0, 0, w - 1); x1 = clampi(x1, 0, w - 1)
+		y0 = clampi(y0, 0, h - 1); y1 = clampi(y1, 0, h - 1)
+		for yy in range(y0, y1 + 1):
+			for xx in range(x0, x1 + 1):
+				var base := img.get_pixel(xx, yy)
+				base.r = minf(1.0, base.r + col.r * intensity)
+				base.g = minf(1.0, base.g + col.g * intensity)
+				base.b = minf(1.0, base.b + col.b * intensity)
+				img.set_pixel(xx, yy, base)
+	for i in 110:
+		var cx := rng.randi_range(0, w - 1)
+		var cy := int(h * 0.5) + rng.randi_range(-20, 10)
+		var rw := rng.randi_range(3, 16)
+		var rh := rng.randi_range(2, 9)
+		var col: Color = palette[rng.randi() % palette.size()]
+		add_rect.call(cx - rw, cy - rh, cx + rw, cy + rh, col, rng.randf_range(0.25, 0.85))
+	for y in range(int(h * 0.5) - 26, int(h * 0.5) + 8):
+		for x in w:
+			var base := img.get_pixel(x, y)
+			base.r = minf(1.0, base.r + 0.035)
+			base.g = minf(1.0, base.g + 0.055)
+			base.b = minf(1.0, base.b + 0.10)
+			img.set_pixel(x, y, base)
+	for i in 60:
+		var cx := rng.randi_range(0, w - 1)
+		var cy := int(h * 0.5) + rng.randi_range(8, 70)
+		var rw := rng.randi_range(4, 22)
+		var rh := rng.randi_range(1, 3)
+		var col: Color = palette[rng.randi() % palette.size()]
+		add_rect.call(cx - rw, cy - rh, cx + rw, cy + rh, col, rng.randf_range(0.12, 0.4))
+	return ImageTexture.create_from_image(img)

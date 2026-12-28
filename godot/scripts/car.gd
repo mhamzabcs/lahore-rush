@@ -83,6 +83,11 @@ const WHEELS := [
 	{"x": TRACK, "z": -REAR_Z, "front": false},
 ]
 
+signal shift_cut(up: bool)
+signal shift_engaged(up: bool, gear: int)
+signal landed(impact: float)
+signal scraped(speed: float)
+
 const CAR_COLOR_PAINT := Color(0.62, 0.025, 0.035)
 const HUD_CYAN := Color("5fe3f0")
 
@@ -127,6 +132,8 @@ var steer: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var wheel_rot: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var on_ground: Array[bool] = [true, true, true, true]
 var braking := false
+var land_event := 0.0 # one-tick events consumed by Main (dust / audio): landing impact speed
+var scrape_event := 0.0 # kerb scrape speed
 
 # ============================ internals ============================
 var _steer_angle := 0.0
@@ -146,6 +153,9 @@ var _visual: Node3D
 var _body_pivot: Node3D
 var _wheel_pivots: Array[Node3D] = []
 var _wheel_spins: Array[Node3D] = []
+var _shell_mi: MeshInstance3D
+var _orig_shell_mesh: ArrayMesh
+var _dent_count := 0
 var _led_rear_mat: StandardMaterial3D
 var _tail_glow_mat: StandardMaterial3D
 var _head_beam_mat: StandardMaterial3D
@@ -209,6 +219,11 @@ func reset_at(ground_pos: Vector3, yaw: float) -> void:
 	_shift_pitch = 0.0
 	_prev_vf = 0.0
 	_boost_glow = 0.0
+	land_event = 0.0
+	scrape_event = 0.0
+	if _dent_count > 0 and _shell_mi != null and _orig_shell_mesh != null:
+		_shell_mi.mesh = _orig_shell_mesh.duplicate()
+		_dent_count = 0
 	in_throttle = 0.0
 	in_brake = 0.0
 	in_steer = 0.0
@@ -323,6 +338,10 @@ func _read_state(delta: float) -> void:
 				lin.z -= nz * sgn * vn * 1.08
 				if absf(vn) > 3.5 and grounded0:
 					cam_shake = maxf(cam_shake, 0.18)
+					scrape_event = maxf(scrape_event, absf(vn))
+					scraped.emit(absf(vn))
+					if absf(vn) > 6.0:
+						dent(0.0, 0.5 * sgn, 0.0, sgn, absf(vn) * 0.45)
 			# stay on the boundary while the nose still points into it (keeps turning it every tick);
 			# once parallel or pointing away, step 5 cm onto the road so the car peels off cleanly
 			var extra := 0.0 if into > 0.0 else 0.05
@@ -347,6 +366,8 @@ func _read_state(delta: float) -> void:
 		var impact := -_prev_vy_before_step
 		if impact > 3.5:
 			cam_shake = maxf(cam_shake, clampf(0.08 + impact * 0.014, 0.0, 0.3))
+			land_event = maxf(land_event, impact)
+			landed.emit(impact)
 		air_time = 0.0
 	_was_grounded = grounded
 	if not grounded:
@@ -386,6 +407,7 @@ func _start_shift(dir: int, dur: float) -> void:
 	_shift_t = dur
 	_surge_t = 0.0
 	shift_start = dir
+	shift_cut.emit(dir > 0)
 
 
 func _engage_shift() -> void:
@@ -401,6 +423,7 @@ func _engage_shift() -> void:
 	if up:
 		_surge_t = SHIFT_SURGE_T
 	shift_engage = dir
+	shift_engaged.emit(up, _gear)
 	# feel events for camera / HUD (web: updatePlayer on S.shiftEngage)
 	var gi := clampf(float(_gear - 2) / 4.0, 0.0, 1.0)
 	shift_kick = (0.35 if up else 0.12)
@@ -646,8 +669,8 @@ func _build_shell() -> Node3D:
 	holder.add_child(model)
 
 	var mats := {
-		"paint": _std_mat(CAR_COLOR_PAINT, 0.38, 0.34),
-		"glass": _std_mat(Color(0.06, 0.08, 0.1), 0.9, 0.06),
+		"paint": _paint_mat(),
+		"glass": _std_mat(Color(0.04, 0.06, 0.1), 0.75, 0.05),
 		"dark": _std_mat(Color(0.02, 0.02, 0.026), 0.0, 0.6),
 		"chrome": _std_mat(Color(0.8, 0.82, 0.86), 1.0, 0.15),
 		"ledF": _emit_mat(Color(0.76, 0.9, 1.0), 4.6),
@@ -656,6 +679,13 @@ func _build_shell() -> Node3D:
 	}
 	_led_rear_mat = mats["ledR"]
 	for mi in _find_meshes(model):
+		# give the player's shell its own mesh copy so dents never touch the shared GLB used by rivals
+		for s in range(mi.mesh.get_surface_count()):
+			pass
+		if _shell_mi == null:
+			_shell_mi = mi
+			mi.mesh = mi.mesh.duplicate()
+			_orig_shell_mesh = (mi.mesh as ArrayMesh).duplicate() if mi.mesh is ArrayMesh else null
 		for s in mi.mesh.get_surface_count():
 			var mat := mi.mesh.surface_get_material(s)
 			if mat != null and mats.has(mat.resource_name):
@@ -683,6 +713,14 @@ func _std_mat(albedo: Color, metallic: float, roughness: float) -> StandardMater
 	m.albedo_color = albedo
 	m.metallic = metallic
 	m.roughness = roughness
+	return m
+
+
+func _paint_mat() -> StandardMaterial3D:
+	var m := _std_mat(CAR_COLOR_PAINT, 0.42, 0.3)
+	m.clearcoat_enabled = true
+	m.clearcoat = 1.0
+	m.clearcoat_roughness = 0.08
 	return m
 
 
@@ -857,6 +895,17 @@ func _build_lights() -> void:
 	fill.shadow_enabled = false
 	_visual.add_child(fill)
 
+	# subtle cool ground bounce just ahead of the nose (sells the headlight wash lighting the car)
+	var bounce := OmniLight3D.new()
+	bounce.name = "GroundBounce"
+	bounce.position = Vector3(0.0, 0.38, -3.0)
+	bounce.light_color = Color(0.6, 0.8, 1.0)
+	bounce.light_energy = 0.8
+	bounce.omni_range = 5.5
+	bounce.omni_attenuation = 1.3
+	bounce.shadow_enabled = false
+	_visual.add_child(bounce)
+
 
 func _build_flames() -> void:
 	var flame_tex := JRUtil.make_flame_tex()
@@ -903,6 +952,37 @@ func _build_flames() -> void:
 			mi.transform = Transform3D(flat_basis if which == 0 else vert_basis, Vector3(0.0, 0.0, qlen * 0.5))
 			fg.add_child(mi)
 		_flames.append(fg)
+
+
+## Crumple the shell around a road-coordinate impact: (ds, dd) = contact offset from the car centre
+## (along the road / to the left), (push_s, push_d) = push direction on the car, hit = closing speed m/s.
+func dent(ds: float, dd: float, push_s: float, push_d: float, hit: float) -> void:
+	if _shell_mi == null or not (_shell_mi.mesh is ArrayMesh) or hit < 2.0:
+		return
+	var mesh := _shell_mi.mesh as ArrayMesh
+	var impact := Vector3(ds, 0.52, -dd) # shell/model frame: +X forward, +Y up, +Z = right (-dd)
+	var push := Vector3(push_s, 0.0, -push_d)
+	if push.length() < 0.01:
+		return
+	push = push.normalized()
+	var radius := 0.62
+	var depth := clampf(hit * 0.011, 0.02, 0.13)
+	var new_mesh := ArrayMesh.new()
+	for si in mesh.get_surface_count():
+		var arr := mesh.surface_get_arrays(si)
+		if arr.size() == 0 or arr[Mesh.ARRAY_VERTEX] == null:
+			continue
+		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		for vi in verts.size():
+			var dist := (verts[vi] - impact).length()
+			if dist < radius:
+				var w := 1.0 - dist / radius
+				verts[vi] += push * depth * w * w
+		arr[Mesh.ARRAY_VERTEX] = verts
+		new_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		new_mesh.surface_set_material(si, mesh.surface_get_material(si))
+	_shell_mi.mesh = new_mesh
+	_dent_count += 1
 
 
 func _process(delta: float) -> void:

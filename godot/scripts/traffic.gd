@@ -32,8 +32,11 @@ const TRAFFIC_DEFS := {
 		]},
 }
 
+signal player_hit(world_pos: Vector3, power: float, dir: Vector3)
+
 var route: Route
 var player: RigidBody3D
+var peds = null # peds.gd: crossers brake traffic
 var vehicles: Array[Veh] = []
 var active := false
 var last_player_hit := 0.0 # 0..1 strength of the last player impact (for HUD / audio hooks later)
@@ -84,8 +87,9 @@ class Veh:
 	var turn := 0.0
 	var brk := false
 	var obs_has := false
-	var obs_o: Variant = null # Veh, or null with obs_player = true
+	var obs_o: Variant = null # Veh, or null with obs_player / obs_ped true
 	var obs_player := false
+	var obs_ped := false
 	var obs_gap := 0.0
 	var node: Node3D
 	var visible := true
@@ -311,6 +315,8 @@ func _d_hi(dir: int) -> float:
 
 
 func _obs_speed(e: Veh) -> float:
+	if e.obs_ped:
+		return 0.4
 	if e.obs_player:
 		return maxf(0.0, player.v_f) if player != null else 0.0
 	var o: Veh = e.obs_o
@@ -324,6 +330,7 @@ func _scan_obstacle(e: Veh, max_look: float) -> void:
 	var has := false
 	var best_o: Variant = null
 	var best_player := false
+	var best_ped := false
 	var arr := _sorted
 	var n := arr.size()
 	var reach := max_look + (e.len + _max_len) * 0.5
@@ -376,9 +383,25 @@ func _scan_obstacle(e: Veh, max_look: float) -> void:
 					has = true
 					best_o = null
 					best_player = true
+	# yielding to jaywalkers on the carriageway
+	if peds != null and not peds.crossers.is_empty():
+		for pd in peds.crossers:
+			var ds: float = (pd.s - e.s) * e.dir
+			if ds <= 0.0 or ds - e.len * 0.5 > best_gap:
+				continue
+			if absf(pd.d - e.d) > 1.9:
+				continue
+			var gap: float = ds - e.len * 0.5 - 0.35
+			if gap < best_gap:
+				best_gap = gap
+				has = true
+				best_o = null
+				best_player = false
+				best_ped = true
 	e.obs_has = has
 	e.obs_o = best_o
 	e.obs_player = best_player
+	e.obs_ped = best_ped
 	e.obs_gap = maxf(0.25, best_gap) if has else best_gap
 
 
@@ -551,7 +574,7 @@ func _update_vehicle(e: Veh, dt: float) -> void:
 	e.lc_cool -= dt
 	var blocked: bool = has_obs and e.obs_gap < 10.0 and e.speed < v0 * 0.75
 	var wreck := false
-	if has_obs and not e.obs_player and e.pull <= 0.0 and e.obs_gap < 50.0:
+	if has_obs and not e.obs_player and not e.obs_ped and e.obs_o != null and e.pull <= 0.0 and e.obs_gap < 50.0:
 		var oo: Veh = e.obs_o
 		wreck = (oo.knock_t > 0.0 or oo.pull > 0.0) and absf(oo.d - e.lane_d) < 2.3
 	if wreck:
@@ -767,6 +790,14 @@ func _collide_with_player(e: Veh) -> void:
 	var hit := maxf(0.0, -vn)
 	var rub := absf((lin.x - evx) * -n_z + (lin.z - evz) * n_x)
 	if vn < 0.0:
+		# contact point (overlap middle) for dents / sparks / audio
+		var cp_s := (maxf(car.road_s - PLAYER_HALF_LEN, e.s - e.half_len) + minf(car.road_s + PLAYER_HALF_LEN, e.s + e.half_len)) * 0.5
+		var cp_d := (maxf(car.road_d - PLAYER_HALF_WID, e.d - e.half_wid) + minf(car.road_d + PLAYER_HALF_WID, e.d + e.half_wid)) * 0.5
+		var pow_dent := hit + minf(2.5, rub * 0.1)
+		if pow_dent > 1.8:
+			car.dent(cp_s - car.road_s, cp_d - car.road_d, push_s, push_d, hit)
+			var wpos := route.point_at(cp_s, cp_d, 0.6)
+			player_hit.emit(wpos, pow_dent, Vector3(n_x, 0.25, n_z))
 		var e_rest := 0.08
 		var m_eff := 1.0 / (1.0 / m_p + 1.0 / m_e)
 		var j := -(1.0 + e_rest) * vn * m_eff

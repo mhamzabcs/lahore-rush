@@ -6,7 +6,7 @@ const EXPECTED_ACTIONS: Array[String] = [
 	"accelerate", "brake", "steer_left", "steer_right", "jump", "handbrake",
 	"nitro", "start", "pause", "restart", "mute", "online",
 ]
-const REQUIRED_NODES: Array[String] = ["WorldEnvironment", "CityWorld", "Car", "Camera3D", "HUD"]
+const REQUIRED_NODES: Array[String] = ["WorldEnvironment", "CityWorld", "Car", "Camera3D", "HUD", "Traffic", "Rivals", "Peds", "Effects", "Audio"]
 
 var _failed := false
 
@@ -44,6 +44,10 @@ func _run() -> void:
 		_check(main.traffic != null and main.traffic.vehicles.size() > 150, "traffic fleet spawned (%d vehicles)" % (main.traffic.vehicles.size() if main.traffic != null else 0))
 		_check(main.world.gantry_posts().size() == 8, "8 checkpoint gantries built")
 		_check(main.race_state == "countdown", "race starts in countdown")
+		_check(main.rivals != null and main.rivals.rivals.size() == 7, "7 AI rivals on the grid")
+		_check(main.peds != null and main.peds.peds.size() > 100, "pedestrians spawned (%d)" % (main.peds.peds.size() if main.peds != null else 0))
+		_check(main.minimap != null, "minimap built")
+		_check(main.audio != null, "audio manager built")
 		main.queue_free()
 		await process_frame
 

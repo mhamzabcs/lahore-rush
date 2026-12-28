@@ -1,0 +1,444 @@
+extends Node
+## Audio manager (port of the web build's layered audio, simplified to Godot buses):
+##   Master (compressor) <- Engine (5 recorded V8 loops cross-faded by revs/load, plus a rival bank)
+##                       <- SFX (reverb: countdown voice 3-2-1-GO, recorded pedestrian scream,
+##                               synthesised crash / scrape / jump / land / gear-shift / nitro / chime)
+##                       <- Ambience (synthesised wind, road rumble, tyre squeal, nitro jet loops)
+## Loops/SFX are generated into AudioStreamWAV at startup — no extra asset files needed.
+
+const ENGINE_LOOPS := [["idle", 715.0], ["low", 1546.0], ["mid", 2735.0], ["high", 5355.0], ["top", 6475.0]]
+const V8_IDLE := 740.0
+const V8_REDLINE := 6400.0
+const V8_GAIN := 0.46
+const V8_RIVAL_GAIN := 1.1
+const GEAR_TOPS := [30.0, 56.0, 85.0, 117.0, 153.0, 240.0]
+const SR := 22050
+
+var muted := false
+var _v8_loops: Array = [] # [{player, rpm}]
+var _v8_gain_db := 0.0
+var _rival_loops: Array = []
+var _layers := {} # name -> {player, cur}
+var _sfx_pool: Array[AudioStreamPlayer] = []
+var _voice_streams := {}
+var _voice: AudioStreamPlayer
+var _sfx := {} # name -> AudioStream
+var _ped_stream: AudioStream
+var _ped_last_t := -9.0
+var _t := 0.0
+var _master_idx := 0
+var _engine_idx := 0
+var _sfx_idx := 0
+var _amb_idx := 0
+
+
+func _ready() -> void:
+	name = "Audio"
+	_setup_buses()
+	_load_recordings()
+	_build_v8_banks()
+	_build_layers()
+	_build_sfx()
+	_voice = AudioStreamPlayer.new()
+	_voice.bus = "SFX"
+	add_child(_voice)
+	for i in 10:
+		var p := AudioStreamPlayer.new()
+		p.bus = "SFX"
+		add_child(p)
+		_sfx_pool.append(p)
+
+
+func _exit_tree() -> void:
+	for c in get_children():
+		if c is AudioStreamPlayer:
+			(c as AudioStreamPlayer).stop()
+			(c as AudioStreamPlayer).stream = null
+
+
+func _setup_buses() -> void:
+	_master_idx = AudioServer.get_bus_index("Master")
+	var comp := AudioEffectCompressor.new()
+	comp.threshold = -14.0
+	comp.ratio = 4.5
+	comp.attack_us = 5000.0
+	comp.release_ms = 220.0
+	AudioServer.add_bus_effect(_master_idx, comp)
+	var names := ["Engine", "SFX", "Ambience"]
+	for nm in names:
+		var idx := AudioServer.get_bus_index(nm)
+		if idx < 0:
+			AudioServer.add_bus()
+			idx = AudioServer.bus_count - 1
+			AudioServer.set_bus_name(idx, nm)
+		AudioServer.set_bus_send(idx, "Master")
+		if nm == "Engine":
+			_engine_idx = idx
+		elif nm == "SFX":
+			_sfx_idx = idx
+			var rev := AudioEffectReverb.new()
+			rev.room_size = 0.35
+			rev.damping = 0.6
+			rev.wet = 0.09
+			rev.dry = 1.0
+			rev.spread = 0.8
+			AudioServer.add_bus_effect(idx, rev)
+		else:
+			_amb_idx = idx
+
+
+func _load_music(path: String, loop: bool) -> AudioStream:
+	var st := load(path) as AudioStream
+	if st == null:
+		return null
+	if loop:
+		if st is AudioStreamMP3:
+			(st as AudioStreamMP3).loop = true
+		elif st is AudioStreamOggVorbis:
+			(st as AudioStreamOggVorbis).loop = true
+	return st
+
+
+func _load_recordings() -> void:
+	for pair in ENGINE_LOOPS:
+		var st := _load_music("res://assets/audio/engine/%s.mp3" % pair[0], true)
+		_v8_loops.append({"stream": st, "rpm": pair[1]})
+	for clip in ["three", "two", "one", "go"]:
+		var st := _load_music("res://assets/audio/voice/%s.mp3" % clip, false)
+		if st != null:
+			_voice_streams[clip] = st
+	_ped_stream = _load_music("res://assets/audio/sfx/infantry_dying.mp3", false)
+
+
+func _build_v8_banks() -> void:
+	for bank in 2:
+		var bus := "Engine"
+		for i in _v8_loops.size():
+			var lp: Dictionary = _v8_loops[i]
+			var p := AudioStreamPlayer.new()
+			p.bus = bus
+			p.stream = lp.stream
+			p.volume_db = -80.0
+			add_child(p)
+			if bank == 0:
+				_v8_loops[i]["player"] = p
+			else:
+				_rival_loops.append({"player": p, "rpm": lp.rpm})
+	# start all loops (silent) so crossfades only touch volume/pitch
+	for lp in _v8_loops:
+		if lp.player.stream != null:
+			(lp.player as AudioStreamPlayer).play()
+	for lp in _rival_loops:
+		if lp.player.stream != null:
+			(lp.player as AudioStreamPlayer).play()
+
+
+func _build_layers() -> void:
+	_layers["wind"] = _make_layer(_gen_noise_loop(1.4, "bandpass", 420.0, 1400.0, 0.7))
+	_layers["road"] = _make_layer(_gen_noise_loop(1.2, "lowpass", 150.0, 0.0, 0.9))
+	_layers["skid"] = _make_layer(_gen_noise_loop(1.0, "bandpass", 850.0, 1500.0, 0.6))
+	_layers["nitro"] = _make_layer(_gen_noise_loop(1.0, "bandpass", 600.0, 3600.0, 0.4))
+	_layers["amb"] = _make_layer(_gen_noise_loop(1.6, "lowpass", 260.0, 0.0, 0.8))
+
+
+func _make_layer(stream: AudioStream) -> Dictionary:
+	var p := AudioStreamPlayer.new()
+	p.bus = "Ambience"
+	p.stream = stream
+	p.volume_db = -80.0
+	add_child(p)
+	p.play()
+	return {"player": p, "cur": 0.0}
+
+
+# ============================================================ PCM synthesis
+
+func _to_wav(samples: PackedFloat32Array, loop: bool) -> AudioStreamWAV:
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = SR
+	wav.stereo = false
+	var data := PackedByteArray()
+	data.resize(samples.size() * 2)
+	for i in samples.size():
+		var v := clampi(int(samples[i] * 32767.0), -32768, 32767)
+		data.encode_s16(i * 2, v)
+	wav.data = data
+	if loop:
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		wav.loop_begin = 0
+		wav.loop_end = samples.size()
+	return wav
+
+
+func _gen_noise_loop(seconds: float, mode: String, f1: float, f2: float, smooth: float) -> AudioStreamWAV:
+	var n := int(seconds * SR)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	# filters: one-pole LP/HP; bandpass = HP then LP
+	var lp_a := 1.0 - exp(-TAU * minf(f2 if mode == "bandpass" else f1, SR * 0.45) / SR) if (mode == "lowpass" or mode == "bandpass") else 0.0
+	var hp_a := 1.0 - exp(-TAU * f1 / SR) if (mode == "bandpass" or mode == "highpass") else 0.0
+	var lp_y := 0.0
+	var hp_y := 0.0
+	var peak := 0.0
+	for i in n:
+		var x := randf_range(-1.0, 1.0)
+		if mode == "bandpass" or mode == "highpass":
+			hp_y += hp_a * (x - hp_y)
+			x = x - hp_y
+		if mode == "lowpass" or mode == "bandpass":
+			lp_y += lp_a * (x - lp_y)
+			x = lp_y
+		out[i] = x
+		peak = maxf(peak, absf(x))
+	if peak > 0.0001:
+		for i in n:
+			out[i] = clampf(out[i] / peak * 0.7, -1.0, 1.0)
+	# crossfade the ends so the loop seam is inaudible
+	var fade := int(0.06 * SR)
+	for i in fade:
+		var w := float(i) / float(fade)
+		out[i] = out[i] * w + out[n - fade + i] * (1.0 - w)
+	return _to_wav(out, true)
+
+
+func _gen_sfx(seconds: float, kind: String) -> AudioStreamWAV:
+	var n := int(seconds * SR)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var lp1 := 0.0
+	var lp2 := 0.0
+	var lp_a1 := 1.0 - exp(-TAU * 450.0 / SR)
+	var lp_a2 := 1.0 - exp(-TAU * 2400.0 / SR)
+	for i in n:
+		var t := float(i) / float(SR)
+		var u := float(i) / float(n)
+		var x := randf_range(-1.0, 1.0)
+		var v := 0.0
+		match kind:
+			"crash":
+				lp1 += lp_a1 * (x - lp1)
+				lp2 += lp_a2 * (x - lp2)
+				v = lp1 * 1.4 * exp(-t * 9.0) + (x - lp2) * 0.35 * exp(-t * 16.0) + sin(TAU * 62.0 * t) * 0.75 * exp(-t * 11.0) + sin(TAU * 1300.0 * t) * 0.14 * exp(-t * 18.0)
+			"scrape":
+				v = (x - lp2) * 0.65 * sin(PI * u) * (0.7 + 0.3 * sin(TAU * 37.0 * t))
+			"land":
+				lp1 += lp_a1 * (x - lp1)
+				v = lp1 * 1.6 * exp(-t * 16.0) + sin(TAU * 72.0 * t) * 0.6 * exp(-t * 15.0)
+			"jump":
+				var a := 1.0 - exp(-TAU * (450.0 + 1300.0 * u) / SR)
+				lp2 += a * (x - lp2)
+				v = lp2 * 1.1 * sin(PI * u)
+			"shift_cut":
+				lp2 += (1.0 - exp(-TAU * (900.0 + 900.0 * u) / SR)) * (x - lp2)
+				v = lp2 * 1.2 * (1.0 - u) * (1.0 - u)
+			"shift_engage":
+				lp2 += (1.0 - exp(-TAU * 1800.0 / SR)) * (x - lp2)
+				v = (x - lp2) * 0.5 * exp(-t * 60.0) + sin(TAU * 135.0 * t) * 0.55 * exp(-t * 26.0) + lp2 * 0.8 * exp(-t * 24.0)
+			"nitro":
+				lp2 += (1.0 - exp(-TAU * (700.0 + 2200.0 * u) / SR)) * (x - lp2)
+				v = lp2 * 1.3 * pow(sin(PI * clampf(u + 0.08, 0.0, 1.0)), 0.7) * (1.0 - 0.3 * u)
+			"chime":
+				v = sin(TAU * 880.0 * t) * 0.5 * exp(-t * 7.0) + sin(TAU * 1320.0 * t) * 0.35 * exp(-t * 9.0) + sin(TAU * 1760.0 * t) * 0.2 * exp(-t * 12.0)
+			"beep":
+				v = sin(TAU * 520.0 * t) * 0.5 * (1.0 - u) * (1.0 - u)
+			"finish":
+				var chord := [261.6, 329.6, 392.0, 523.3]
+				v = 0.0
+				for c in chord:
+					v += sin(TAU * c * t) * 0.22 * exp(-t * 2.6)
+				v += sin(TAU * 1046.5 * t) * 0.18 * exp(-t * 3.4)
+			_:
+				v = x * exp(-t * 10.0)
+		out[i] = clampf(v * 0.8, -1.0, 1.0)
+	return _to_wav(out, false)
+
+
+func _build_sfx() -> void:
+	_sfx["crash"] = _gen_sfx(0.5, "crash")
+	_sfx["scrape"] = _gen_sfx(0.22, "scrape")
+	_sfx["land"] = _gen_sfx(0.24, "land")
+	_sfx["jump"] = _gen_sfx(0.26, "jump")
+	_sfx["shift_cut"] = _gen_sfx(0.13, "shift_cut")
+	_sfx["shift_engage"] = _gen_sfx(0.2, "shift_engage")
+	_sfx["nitro"] = _gen_sfx(0.55, "nitro")
+	_sfx["chime"] = _gen_sfx(0.5, "chime")
+	_sfx["beep"] = _gen_sfx(0.25, "beep")
+	_sfx["finish"] = _gen_sfx(1.4, "finish")
+
+
+# ============================================================ playback helpers
+
+func _play_stream(st: AudioStream, db: float, pitch: float = 1.0, bus := "SFX") -> void:
+	if st == null:
+		return
+	for p in _sfx_pool:
+		if not p.playing:
+			p.bus = bus
+			p.stream = st
+			p.volume_db = db
+			p.pitch_scale = pitch
+			p.play()
+			return
+	var p0 := _sfx_pool[0]
+	p0.bus = bus
+	p0.stream = st
+	p0.volume_db = db
+	p0.pitch_scale = pitch
+	p0.play()
+
+
+func _play_voice(clip: String, fallback: String, db: float) -> void:
+	if _voice_streams.has(clip):
+		_voice.stream = _voice_streams[clip]
+		_voice.volume_db = db
+		_voice.pitch_scale = 1.0
+		_voice.play()
+	elif _sfx.has(fallback):
+		_play_stream(_sfx[fallback], db, 1.0)
+
+
+func countdown(n: int) -> void:
+	var clip := "three" if n >= 3 else ("two" if n == 2 else "one")
+	_play_voice(clip, "beep", -3.0)
+
+
+func go() -> void:
+	_play_voice("go", "chime", -1.0)
+
+
+func jump() -> void:
+	_play_stream(_sfx["jump"], -8.0, randf_range(0.95, 1.05))
+
+
+func land(impact: float) -> void:
+	var k := clampf(impact / 12.0, 0.3, 1.2)
+	_play_stream(_sfx["land"], linear_to_db(clampf(0.35 + 0.55 * k, 0.05, 1.0)), randf_range(0.92, 1.05))
+
+
+func shift_cut(up: bool) -> void:
+	_play_stream(_sfx["shift_cut"], -11.0, 1.0 if up else 0.82)
+
+
+func shift_engage(up: bool, gear: int) -> void:
+	_play_stream(_sfx["shift_engage"], linear_to_db(0.32 + 0.03 * float(clampi(gear, 2, 6))), 1.0 if up else 0.85)
+
+
+func crash(power: float) -> void:
+	_play_stream(_sfx["crash"], linear_to_db(clampf(0.18 + 0.8 * power, 0.05, 1.1)), randf_range(0.9, 1.12))
+
+
+func scrape(speed: float) -> void:
+	_play_stream(_sfx["scrape"], linear_to_db(clampf(0.15 + 0.06 * speed, 0.05, 0.75)), randf_range(0.92, 1.08))
+
+
+func nitro_on() -> void:
+	_play_stream(_sfx["nitro"], -5.0, 1.0)
+
+
+func chime() -> void:
+	_play_stream(_sfx["chime"], -9.0, 1.0)
+
+
+func finish() -> void:
+	_play_stream(_sfx["finish"], -5.0, 1.0)
+
+
+func ped_hit(vol: float = 1.0, speed: float = 20.0) -> void:
+	if _ped_stream != null:
+		if _t - _ped_last_t < 0.1:
+			return
+		_ped_last_t = _t
+		_play_stream(_ped_stream, linear_to_db(clampf((0.55 + 0.25 * clampf(speed / 28.0, 0.0, 1.0)) * vol, 0.05, 1.0)), randf_range(0.94, 1.06))
+	else:
+		_play_stream(_sfx["land"], -8.0, 1.3)
+
+
+func toggle_mute() -> void:
+	muted = not muted
+	AudioServer.set_bus_mute(_master_idx, muted)
+
+
+func _set_layer(key: String, gain: float, pitch: float = 1.0) -> void:
+	var L: Dictionary = _layers[key]
+	var cur: float = L.cur
+	if absf(cur - gain) > 0.002:
+		cur = cur + (gain - cur) * 0.18
+		L.cur = cur
+	var p: AudioStreamPlayer = L.player
+	if cur > 0.004:
+		p.volume_db = linear_to_db(clampf(cur, 0.0005, 1.5))
+		p.pitch_scale = pitch
+	elif p.volume_db > -70.0:
+		p.volume_db = -80.0
+
+
+# ============================================================ per-frame update
+
+func update(dt: float, car: RigidBody3D, throttle: float, boosting: bool, rivals, race_state: String) -> void:
+	_t += dt
+	var kmh := absf(car.v_f) * 3.6
+	var load: float = 0.06 if car.shifting else (1.0 if (throttle > 0.0 or boosting) else 0.25)
+	# the rev counter falls to idle on every upshift; a real engine only drops to the next gear's revs
+	var gear := maxi(car.gear, 1)
+	var rev: float = 0.95 * kmh / GEAR_TOPS[clampi(gear, 1, 6) - 1] + (0.12 if (kmh < 8.0 and load >= 0.99) else 0.0)
+	rev = clampf(rev, 0.0, 1.05)
+	_drive_bank(_v8_loops, rev, load, V8_GAIN, true)
+	# rival bank: nearest rival within ~38 m
+	var rival_rev := 0.0
+	var rival_load := 0.25
+	var rival_gain := 0.0
+	if rivals != null and rivals.active and race_state != "countdown":
+		var best_d := 1.0e9
+		for a in rivals.rivals:
+			var ds: float = absf(a.s - car.road_s)
+			if ds < best_d:
+				best_d = ds
+				var g := maxi(a.gear, 1)
+				rival_rev = clampf(0.95 * a.speed * 3.6 / GEAR_TOPS[clampi(g, 1, 6) - 1], 0.0, 1.05)
+				rival_load = clampf(a.load, 0.1, 1.0)
+				rival_gain = V8_GAIN * V8_RIVAL_GAIN * pow(clampf(1.0 - best_d / 38.0, 0.0, 1.0), 1.4)
+	if rival_gain > 0.002:
+		_drive_bank(_rival_loops, rival_rev, rival_load, rival_gain, false)
+	else:
+		for lp in _rival_loops:
+			if (lp.player as AudioStreamPlayer).volume_db > -70.0:
+				(lp.player as AudioStreamPlayer).volume_db = -80.0
+	# continuous layers
+	var sp := clampf(kmh / 190.0, 0.0, 1.2)
+	_set_layer("wind", 0.16 * pow(sp, 2.1), 1.0 + 0.6 * sp)
+	_set_layer("road", 0.1 * minf(1.0, sp * 2.0), 1.0 + 0.3 * sp)
+	var slip: float = absf(car.v_lat_left)
+	var skid: float = 0.0
+	if car.grounded:
+		skid = clampf((slip - 2.0) / 8.0, 0.2, 1.0) if (car.in_handbrake and kmh > 10.0) or slip > 3.0 else 0.0
+		if car.in_handbrake and kmh > 10.0 and slip <= 3.0:
+			skid = 0.35
+	_set_layer("skid", skid * 0.5, 0.9 + 0.25 * clampf(slip / 8.0, 0.0, 1.0))
+	_set_layer("nitro", 0.5 if boosting else 0.0, 1.0)
+	_set_layer("amb", 0.22 if race_state != "countdown" else 0.12, 1.0)
+
+
+func _drive_bank(loops: Array, rev: float, load: float, gain: float, _is_player: bool) -> void:
+	var rpm := V8_IDLE + (V8_REDLINE - V8_IDLE) * rev
+	var sum_gain: float = (0.45 + 0.55 * load) * (0.8 + 0.4 * rev) * gain
+	var n := loops.size()
+	for i in n:
+		var lp: Dictionary = loops[i]
+		var rec: float = lp.rpm
+		var nb_rpm := 0.0
+		if rpm < rec:
+			if i > 0:
+				nb_rpm = float(loops[i - 1].rpm)
+		else:
+			if i < n - 1:
+				nb_rpm = float(loops[i + 1].rpm)
+		var w := 1.0
+		if nb_rpm > 0.0:
+			w = clampf((log(rpm / nb_rpm) / log(rec / nb_rpm) - 0.3) / 0.4, 0.0, 1.0)
+		var vol: float = sin(w * PI * 0.5) * sum_gain
+		var p: AudioStreamPlayer = lp.player
+		if p.stream == null:
+			continue
+		p.volume_db = linear_to_db(clampf(vol, 0.0005, 1.2)) if vol > 0.001 else -80.0
+		p.pitch_scale = clampf(rpm / rec, 0.5, 2.2)

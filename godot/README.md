@@ -28,6 +28,8 @@ godot --headless --path godot --script res://tests/route_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/bounds_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/race_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/traffic_test.gd
+godot --headless --path godot --fixed-fps 120 --script res://tests/ai_test.gd
+godot --headless --path godot --fixed-fps 120 --script res://tests/peds_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/physics_probe.gd
 
 # feel-parity reference from the web build's Rapier controller (Node, no browser)
@@ -60,9 +62,15 @@ Captures go to `godot/captures/` (git-ignored).
   real lights, light pools/spills, checkpoint gantries), rush-hour traffic (297 vehicles, IDM, lane
   changes, wall breaker, knock/pull, traffic-traffic + player momentum collisions), race flow
   (3-2-1-GO countdown, timer, 8 checkpoints, place banners, FINISH, R/Enter restart), HUD additions.
-- **Phase 3 — next**: AI rivals, pedestrians, damage/particles/dents, audio buses, glossy car
-  reflections + neon light washes (the reference-style light on the car), minimap.
-- **Phase 4**: Old City map (already exported to maps.json), online (reuse `../server.js` relay), exports.
+- **Phase 3 — done**: 7 AI rivals (grid start P8, planner, nitro, slipstream, knock dynamics, rank),
+  190 pedestrians (pavement strollers, kerb-lane walkers, jaywalkers; traffic brakes for crossers;
+  cartoon knock-over with OOPS + scream), crash/scrape/drift particle effects + player-shell vertex
+  dents (repaired on reset), audio buses (recorded V8 loops + rival bank, 3-2-1-GO voice, recorded
+  scream, synthesised ambience layers and SFX), painted-night-sky reflections + clearcoat on the
+  car, heading-up minimap and POS readout.
+- **Phase 4 — next**: Old City map picker (already exported to maps.json), online rooms (reuse
+  `../server.js` relay), exports, best-time persistence, remaining web-build tuning (score/combo,
+  slipstream FX ribbons, underpass wall lamps, cross-street arms).
 
 ## Feel parity (Phase 1)
 
@@ -130,19 +138,28 @@ godot/
 │   │                    lamps + pooled lights, glow pools, gantry frames
 │   ├── car.gd           RigidBody3D raycast-wheel car: physics, gearbox, route kerb clamp, slope push, visuals
 │   ├── traffic.gd       road-coordinate traffic sim (Veh class): IDM, lane changes, wall breaker, collisions, visuals
+│   ├── rivals.gd        AI rivals (Racer class): grid, aiPlan planner, nitro/draft/gearbox, collisions, rank, GLB visuals
+│   ├── peds.gd          190 pedestrians: walkers / kerb-lane walkers / jaywalkers, knock-over, scream callout
+│   ├── effects.gd       pooled GPU particle bursts (sparks, debris, smoke) + continuous drift smoke
+│   ├── audio.gd         audio buses (Engine/SFX reverb/Ambience, Master compressor), V8 crossfade banks,
+│   │                    countdown voice, scream, synthesised loops + SFX
 │   ├── chase_camera.gd  chase camera with road-height / slope following, shift kick, shake, roll
 │   ├── hud_speedo.gd    speed cluster (nitro bar, rev arc, gear + cog, 7-seg speed)
-│   └── util.gd          JRUtil: damp/damp_angle + procedural radial/beam/flame textures
+│   ├── hud_minimap.gd   heading-up circular minimap (route, side streets, checkpoints, rivals, player)
+│   └── util.gd          JRUtil: damp/damp_angle + procedural radial/beam/flame textures + night env panorama
 ├── shaders/             facade / sign / glow_quad (see Phase 1 notes)
 ├── assets/
 │   ├── data/maps.json   exported from ../src/05_maps.js by tools/export_map.mjs (+ checkpoints, finishS, L, N)
-│   └── models/          car.glb + traffic hatch/rickshaw/truck/bus.glb (copied from ../assets)
+│   ├── models/          car.glb + traffic hatch/rickshaw/truck/bus.glb (copied from ../assets)
+│   └── audio/           engine/*.mp3 (V8 loops), voice/*.mp3 (3-2-1-GO), sfx/infantry_dying.mp3 (scream)
 ├── tests/
 │   ├── smoke_test.gd    input map, main scene boots, 120 Hz, route + traffic + 8 gantries
 │   ├── route_test.gd    exported maps, centreline, road_at<->world_to_road round-trip, underpass/bridge heights
 │   ├── bounds_test.gd   route kerb clamp on the real road: stays on carriageway, straightens, keeps driving
 │   ├── race_test.gd     countdown lock, GO, checkpoints -> finish, frozen time, R restart
 │   ├── traffic_test.gd  fleet spawn/movement, wrap-around, player momentum collision
+│   ├── ai_test.gd       grid start, rivals launch & race 12 s, rank, player-rival momentum collision
+│   ├── peds_test.gd     pedestrian kinds, audio wiring, OOPS knock-over + recovery, dent + repair
 │   └── physics_probe.gd feel metrics vs tools/web_physics_reference.mjs (flat plane, route == null)
 ├── tools/
 │   ├── setup_input.gd   input-map generator
@@ -178,9 +195,48 @@ godot/
   (timer, checkpoints at `route.checkpoints`, place banners, `CHECKPOINT n/8` messages) → `finished`
   (auto-brake, frozen time, FINISH panel, Enter/R restarts). HUD: top-centre `CHECKPOINT n / 8`,
   top-right `mm:ss.cc`, centre message label, plus the Phase 1 speed cluster.
-- **Performance** (M1 Pro, 1280×720): ~149 fps uncapped with the full scene + 297 traffic vehicles
-  (≈6.7 ms/frame); 60 fps with vsync. Volumetric froxel fog disabled (~2.5 ms for little gain), SSR
-  24 steps, depth fog + glow carry the haze. Physics scripts ~0.9 ms/tick at 120 Hz.
+- **Performance** (M1 Pro, 1280×720): Phase 2 measured ~149 fps uncapped with the full scene + 297
+  traffic vehicles; with Phase 3 (7 rivals, 190 peds, effects, audio, reflections) ~120 fps idle /
+  ~117 fps driving uncapped (≈8.5 ms/frame) — 60 fps with vsync. Volumetric froxel fog disabled,
+  SSR 24 steps, depth fog + glow carry the haze; rival obstacle scans use the traffic sorted window
+  and far walkers are frozen.
+
+### Phase 3 notes
+
+- **AI rivals** (`rivals.gd`): 7 rivals (TEJA, GILANG, RIZKY, BAGAS, DIMAS, FARHAN, YOGA) in the same
+  roadster with their own liveries and the player's motor/gearbox/nitro. Grid: the player takes
+  `gridSlot(0)` = P8 at the back; rivals fill slots 7..1. Ported from `src/30_game.js`: bend-speed
+  table `AI_V`, rolling 14×~21 sideways-grid planner (`aiPlan`) with "boxed in → wait for a gap"
+  retries, `aiClearSpeed` braking, nitro on clear straights (saved for late / used early near the
+  player), slipstream tow + close-call fuel, 6-speed shift cut, gear/grade push, knock/spin
+  dynamics and rejoin, collisions with the player (same momentum model as traffic, dents both) and
+  with traffic (`collideTrafficRacer` rules). Rank (`POS n / 8`) uses finish times once rivals
+  cross the line. Traffic/rival obstacle scans use the traffic `_sorted` window (only neighbours).
+- **Pedestrians** (`peds.gd`): ~190 people built from primitives — 96 pavement strollers, 47
+  kerb-lane walkers (hittable if you hug the kerb) and 47 jaywalkers crossing the road (traffic
+  brakes for them via `traffic.peds.crossers`). Far walkers (>240 m) are frozen for CPU. Getting
+  hit (player or rival) flings them with a tumble, a lie-down pause and a walk-off; player hits
+  show **OOPS! PEDESTRIAN** and play the recorded scream at most once per 0.1 s.
+- **Effects & dents** (`effects.gd`, `car.gd`): pooled one-shot `GPUParticles3D` bursts — sparks on
+  every hit/scrape, debris chunks above ~4.5 power, smoke puffs on hard landings/big hits, plus a
+  continuous rear-tyre drift smoke emitter. Collisions and hard kerb scrapes crumple the player's
+  car shell: vertices within 0.62 m of the impact point are pushed inward (up to 0.13 m) on the
+  player's own duplicated `car.glb` mesh; `reset_on_route` restores the clean shell.
+- **Audio** (`audio.gd`): buses `Master` (compressor threshold −14 dB, ratio 4.5) ← `Engine`,
+  `SFX` (light reverb), `Ambience`. The 5 recorded V8 loops (idle/low/mid/high/top at 715–6475 rpm)
+  cross-fade by `log(rpm/neighbour)` weights exactly like the web `updateV8`; a second silent bank
+  voices the nearest rival within 38 m. Countdown/GO use the recorded voice clips (3-2-1-GO), the
+  pedestrian scream is the recorded clip, and the rest is synthesised at startup into
+  `AudioStreamWAV`: wind / road rumble / tyre squeal / nitro jet / city ambience loops plus crash,
+  scrape, land, jump, shift-cut, shift-engage, nitro-on, checkpoint chime and finish chord SFX.
+  `M` toggles mute.
+- **Light on the car**: a painted night-street equirect panorama (`JRUtil.make_night_env_tex`)
+  drives sky reflections (`reflected_light_source = SKY`, background stays `BG_COLOR`), with
+  clearcoat paint, glossier glass and a cool ground-bounce light ahead of the nose; pooled neon
+  sign lights (Phase 2) still wash over the car as you pass.
+- **Minimap** (`hud_minimap.gd`): bottom-left 402×360 logical heading-up circle (radius 250 m):
+  route ribbon, exported side-street arms, checkpoint stars (next one pinned to the rim), rival
+  dots in livery colours and the player arrow.
 
 ## Conventions (AI-first, code-first)
 

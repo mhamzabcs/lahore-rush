@@ -1,0 +1,939 @@
+extends Node3D
+## AI rivals — road-coordinate racers ported from src/30_game.js (AI_DEFS, aiPlan/aiThink/AI_V/
+## aiClearSpeed/updateAI): 7 rivals in the same roadster with the player's motor, 6-speed gearbox,
+## nitro, slipstream and momentum/knock dynamics. The player starts P1 on the grid; rivals fill the
+## 7 slots behind (gridSlot(7 - i)). Rivals render with car.glb in their own livery + simple wheels.
+
+signal player_hit(world_pos: Vector3, power: float, dir: Vector3)
+
+const CAR_LEN := 4.28
+const CAR_WID := 2.08
+const CAR_HALF_LEN := 2.14
+const CAR_HALF_WID := 1.04
+const WHEEL_R := 0.31
+const TRACK := 0.91
+const FRONT_Z := 1.28
+const REAR_Z := -1.22
+const AI_BRAKE := 18.0
+const AI_GRIP := 36.0
+const PLAN_DT := 0.3
+const PLAN_N := 14
+const PLAN_W := 0.4
+const KNOCK_TIME := 2.2
+const AI_LO_DIVIDED := 1.5
+const AI_DEFS := [
+	{"name": "TEJA", "color": Color(0.95, 0.76, 0.11), "plate": "LEB 1412"},
+	{"name": "GILANG", "color": Color(0.18, 0.49, 0.88), "plate": "LHR 2251"},
+	{"name": "RIZKY", "color": Color(0.18, 0.67, 0.36), "plate": "LEA 3190"},
+	{"name": "BAGAS", "color": Color(0.93, 0.93, 0.93), "plate": "LEB 4726"},
+	{"name": "DIMAS", "color": Color(0.14, 0.16, 0.18), "plate": "LHR 5327"},
+	{"name": "FARHAN", "color": Color(0.89, 0.45, 0.12), "plate": "LEA 6841"},
+	{"name": "YOGA", "color": Color(0.55, 0.33, 0.78), "plate": "LEB 7520"},
+]
+
+var route: Route
+var traffic # traffic.gd node
+var player: RigidBody3D
+var rivals: Array[Racer] = []
+var num_racers := 8
+var active := true
+var last_hit := 0.0
+var last_rank := 1
+var last_overtake_t := -9.0
+var race_time := 0.0
+var race_state := "countdown"
+
+var _AI_V: PackedFloat32Array
+var _plan_c := 0
+var _plan_busy: PackedByteArray
+var _plan_cost: PackedFloat32Array
+var _plan_from: PackedInt32Array
+var _ai_lo := AI_LO_DIVIDED
+var _ai_vmax := 52.0
+var _ai_vmax_boost := 68.0
+var _car_mesh: Mesh
+var _car_mats_cache: Dictionary = {}
+var _shadow_mat: StandardMaterial3D
+var _t := 0.0
+var _rng := RandomNumberGenerator.new()
+
+
+class Racer:
+	var idx := 0
+	var name := ""
+	var color := Color.WHITE
+	var plate := ""
+	var s := 0.0
+	var d := 0.0
+	var target_d := 0.0
+	var speed := 0.0
+	var vmax := 52.0
+	var gear := 1
+	var shift_t := 0.0
+	var load := 0.0
+	var draft := 0.0
+	var finish := -1.0
+	var hit_t := 0.0
+	var think_t := 0.0
+	var home := 2.0
+	var path: PackedFloat32Array = PackedFloat32Array()
+	var open := 0.0
+	var cap := 99.0
+	var v_lat := 0.0
+	var fuel := 100.0
+	var boost_t := 0.0
+	var boost_cool := 0.0
+	var vs := 0.0
+	var vd := 0.0
+	var yaw_off := 0.0
+	var yaw_rate := 0.0
+	var knock_t := 0.0
+	var yaw_v := 0.0
+	var prev_v := 0.0
+	var haz_t := 0.0
+	# common obstacle interface (dir 0 = racer, not traffic)
+	var dir := 0
+	var wid := CAR_WID
+	var len := CAR_LEN
+	var half_len := CAR_HALF_LEN
+	var half_wid := CAR_HALF_WID
+	var node: Node3D
+	var body: Node3D
+	var wheels: Array = [] # [{pivot, spin, front}]
+	var visible := true
+
+
+class PlayerProxy:
+	var s := 0.0
+	var d := 0.0
+	var target_d := 0.0
+	var speed := 0.0
+	var vs := 0.0
+	var dir := 0
+	var wid := CAR_WID
+	var len := CAR_LEN
+	var half_len := CAR_HALF_LEN
+	var half_wid := CAR_HALF_WID
+	var lane_d := 0.0
+
+
+var _player := PlayerProxy.new()
+
+
+func _ready() -> void:
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_rng.seed = 424242
+	_shadow_mat = StandardMaterial3D.new()
+	_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_shadow_mat.albedo_texture = JRUtil.make_radial_tex(32, 1.6)
+	_shadow_mat.albedo_color = Color(0.0, 0.0, 0.0, 0.55)
+	_shadow_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+
+func setup(p_route: Route, p_traffic, p_player: RigidBody3D) -> void:
+	route = p_route
+	traffic = p_traffic
+	player = p_player
+	_ai_lo = AI_LO_DIVIDED if route.divided else (1.25 - route.road_half)
+	_plan_c = int(floor((route.road_half - 1.3 - _ai_lo - 0.1) / PLAN_W)) + 1
+	_plan_busy = PackedByteArray()
+	_plan_busy.resize(PLAN_N * _plan_c)
+	_plan_cost = PackedFloat32Array()
+	_plan_cost.resize((PLAN_N + 1) * _plan_c)
+	_plan_from = PackedInt32Array()
+	_plan_from.resize((PLAN_N + 1) * _plan_c)
+	_ai_vmax = _top_speed(false)
+	_ai_vmax_boost = _top_speed(true)
+	_build_ai_v()
+	_build_racers()
+
+
+func _motor(v: float, boost: bool, g: int) -> float:
+	var vmax := 57.0 if boost else 46.5
+	var pull: float = [1.30, 1.24, 1.18, 1.13, 1.08, 1.0][clampi(g, 1, 6) - 1]
+	return (23.0 if boost else 14.5) * (1.0 - 0.72 * minf(1.0, v / vmax)) * pull - (0.018 + 0.0011 * v) * v
+
+
+func _top_speed(boost: bool) -> float:
+	var v := 40.0
+	while _motor(v, boost, 6) > 0.0:
+		v += 0.1
+	return v
+
+
+func _build_ai_v() -> void:
+	_AI_V = PackedFloat32Array()
+	_AI_V.resize(route.N)
+	_AI_V.fill(99.0)
+	for i in range(5, route.N - 5):
+		_AI_V[i] = minf(99.0, sqrt(AI_GRIP / maxf(1.0e-4, absf(route.A[i + 5] - route.A[i - 5]) / 10.0)))
+	for i in range(route.N - 2, -1, -1):
+		_AI_V[i] = minf(_AI_V[i], sqrt(_AI_V[i + 1] * _AI_V[i + 1] + 1.6 * AI_BRAKE))
+
+
+func _ai_bend_v(s: float) -> float:
+	return _AI_V[clampi(roundi(s), 0, route.N - 1)]
+
+
+func _grid_slot(i: int) -> Dictionary:
+	var row := int(floor(float(i) / 2.0))
+	var col := i % 2
+	return {"s": 18.0 + float(row) * 7.0, "d": 2.3 if col == 0 else 5.7}
+
+
+func _build_racers() -> void:
+	if not rivals.is_empty():
+		return
+	var scene := load("res://assets/models/car.glb") as PackedScene
+	var inst := scene.instantiate()
+	var mi := _find_mesh(inst)
+	_car_mesh = mi.mesh if mi != null else null
+	inst.free()
+	for i in AI_DEFS.size():
+		var def: Dictionary = AI_DEFS[i]
+		var r := Racer.new()
+		r.idx = i
+		r.name = def.name
+		r.color = def.color
+		r.plate = def.plate
+		r.vmax = _ai_vmax
+		r.home = [2.0, 5.6, 9.2][i % 3] + float(i % 3 - 1) * 0.3
+		r.path = PackedFloat32Array()
+		r.path.resize(PLAN_N + 1)
+		r.node = _make_racer_visual(r)
+		add_child(r.node)
+		rivals.append(r)
+
+
+func _find_mesh(node: Node) -> MeshInstance3D:
+	if node is MeshInstance3D and (node as MeshInstance3D).mesh != null:
+		return node as MeshInstance3D
+	for c in node.get_children():
+		var r := _find_mesh(c)
+		if r != null:
+			return r
+	return null
+
+
+func _variant_mats(color: Color) -> Array:
+	var key := color.to_html()
+	if _car_mats_cache.has(key):
+		return _car_mats_cache[key]
+	var by_name := {}
+	var paint := StandardMaterial3D.new()
+	paint.albedo_color = color
+	paint.metallic = 0.42
+	paint.roughness = 0.3
+	paint.clearcoat_enabled = true
+	paint.clearcoat = 1.0
+	paint.clearcoat_roughness = 0.08
+	by_name["paint"] = paint
+	by_name["glass"] = _tm(Color(0.04, 0.06, 0.1), 0.75, 0.05)
+	by_name["dark"] = _tm(Color(0.02, 0.02, 0.026), 0.0, 0.6)
+	by_name["chrome"] = _tm(Color(0.8, 0.82, 0.86), 1.0, 0.15)
+	by_name["ledF"] = _te(Color(0.82, 0.92, 1.0), 4.2)
+	by_name["ledR"] = _te(Color(1.0, 0.07, 0.035), 2.2)
+	by_name["amber"] = _te(Color(1.0, 0.5, 0.06), 1.8)
+	var out: Array = []
+	for si in _car_mesh.get_surface_count():
+		var src := _car_mesh.surface_get_material(si)
+		var nm := src.resource_name if src != null else ""
+		if by_name.has(nm):
+			out.append(by_name[nm])
+		else:
+			out.append(src)
+	_car_mats_cache[key] = out
+	return out
+
+
+func _tm(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = albedo
+	m.metallic = metallic
+	m.roughness = roughness
+	return m
+
+
+func _te(color: Color, energy: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(0.02, 0.02, 0.02)
+	m.roughness = 0.4
+	m.emission_enabled = true
+	m.emission = color
+	m.emission_energy_multiplier = energy
+	return m
+
+
+func _make_racer_visual(r: Racer) -> Node3D:
+	var root := Node3D.new()
+	root.name = "Rival_" + r.name
+	var body := Node3D.new()
+	body.position = Vector3(0.0, 0.42, 0.0)
+	root.add_child(body)
+	r.body = body
+	var holder := Node3D.new()
+	holder.position = Vector3(0.0, -0.42, 0.0)
+	holder.rotation.y = PI * 0.5 # car.glb +X forward -> Godot -Z forward
+	body.add_child(holder)
+	var mi := MeshInstance3D.new()
+	mi.mesh = _car_mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mats := _variant_mats(r.color)
+	for si in mats.size():
+		mi.set_surface_override_material(si, mats[si])
+	holder.add_child(mi)
+	# wheels (front pivots steer, spins roll)
+	var tyre_mat := _tm(Color(0.075, 0.08, 0.09), 0.0, 0.9)
+	var rim_mat := _tm(Color(0.68, 0.7, 0.74), 0.85, 0.3)
+	for wi in 4:
+		var front := wi < 2
+		var side := 1.0 if (wi % 2 == 0) else -1.0
+		var pivot := Node3D.new()
+		# visual root sits at road level; wheel pivots are children of root
+		pivot.position = Vector3(side * TRACK, WHEEL_R, -FRONT_Z if front else -REAR_Z)
+		root.add_child(pivot)
+		var spin := Node3D.new()
+		pivot.add_child(spin)
+		var tm := CylinderMesh.new()
+		tm.top_radius = WHEEL_R
+		tm.bottom_radius = WHEEL_R
+		tm.height = 0.2
+		tm.radial_segments = 16
+		tm.rings = 1
+		tm.material = tyre_mat
+		var tyre := MeshInstance3D.new()
+		tyre.mesh = tm
+		tyre.rotation.z = PI * 0.5
+		tyre.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		spin.add_child(tyre)
+		var rm := CylinderMesh.new()
+		rm.top_radius = 0.2
+		rm.bottom_radius = 0.2
+		rm.height = 0.21
+		rm.radial_segments = 16
+		rm.material = rim_mat
+		var rim := MeshInstance3D.new()
+		rim.mesh = rm
+		rim.rotation.z = PI * 0.5
+		rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		spin.add_child(rim)
+		r.wheels.append({"pivot": pivot, "spin": spin, "front": front})
+	# contact shadow on the road
+	var sh := MeshInstance3D.new()
+	var pm := PlaneMesh.new()
+	pm.size = Vector2(2.6, 4.8)
+	pm.material = _shadow_mat
+	sh.mesh = pm
+	sh.position = Vector3(0.0, 0.035, 0.0)
+	sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(sh)
+	root.visible = false
+	return root
+
+
+# ============================================================ race reset
+
+func reset_grid() -> void:
+	for i in rivals.size():
+		var a: Racer = rivals[i]
+		var g := _grid_slot(7 - i) # rivals take slots 7..1; the player takes slot 0
+		a.s = g.s
+		a.d = g.d
+		a.target_d = g.d
+		a.speed = 0.0
+		a.finish = -1.0
+		a.hit_t = 0.0
+		a.think_t = 0.0
+		a.path.fill(g.d)
+		a.open = 0.0
+		a.cap = 99.0
+		a.v_lat = 0.0
+		a.fuel = 100.0
+		a.boost_t = 0.0
+		a.boost_cool = _rng.randf_range(1.5, 5.0)
+		a.gear = 1
+		a.shift_t = 0.0
+		a.load = 0.0
+		a.draft = 0.0
+		a.vs = 0.0
+		a.vd = 0.0
+		a.yaw_off = 0.0
+		a.yaw_rate = 0.0
+		a.knock_t = 0.0
+		a.yaw_v = 0.0
+		a.prev_v = 0.0
+		a.haz_t = 0.0
+		_place_racer(a, 0.0)
+	last_rank = 1
+	last_overtake_t = -9.0
+
+
+func _place_racer(a: Racer, dt: float) -> void:
+	var fr := route.frame_at(a.s, a.d)
+	var yaw: float = fr.a + a.yaw_v + a.yaw_off
+	var slope := -atan(fr.g) * cos(yaw - fr.a)
+	var basis := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, slope)
+	a.node.global_transform = Transform3D(basis, Vector3(fr.x, fr.y, fr.z))
+
+
+# ============================================================ planning (port of aiPlan/aiThink)
+
+func _heading_d(o) -> float:
+	if o is Racer:
+		return (o as Racer).target_d
+	if o is PlayerProxy:
+		return (o as PlayerProxy).target_d
+	return o.lane_d
+
+
+func _obs_speed(o) -> float:
+	var dir_mul: float = -1.0 if o.dir < 0 else 1.0
+	var mult: float = float(o.dir) if o.dir != 0 else 1.0
+	return dir_mul * maxf(0.0, float(o.speed) + mult * float(o.vs))
+
+
+func _collect_obstacles(a: Racer, look: float) -> Array:
+	var out: Array = []
+	# traffic: only the s-sorted window around this racer (traffic._sorted is kept sorted by traffic.gd)
+	if traffic != null and traffic.active and traffic._sorted.size() > 0:
+		var arr: Array = traffic._sorted
+		var n: int = arr.size()
+		var i: int = traffic._lower_bound_s(arr, a.s - 25.0)
+		while i < n:
+			var o = arr[i]
+			var ds: float = o.s - a.s
+			if ds >= look:
+				break
+			if ds > -25.0 and not (route.divided and o.dir < 0 and o.d < 0.0):
+				out.append([o, ds, (a.wid + o.wid) * 0.5 + 0.12])
+			i += 1
+	for o in rivals:
+		if o == a:
+			continue
+		var ds: float = o.s - a.s
+		if ds > -25.0 and ds < look:
+			out.append([o, ds, (a.wid + o.wid) * 0.5 + 0.12])
+	var pds: float = _player.s - a.s
+	if pds > -25.0 and pds < look:
+		out.append([_player, pds, (a.wid + _player.wid) * 0.5 + 0.12])
+	return out
+
+
+func _plan_d(c: int) -> float:
+	return _ai_lo + 0.1 + float(c) * PLAN_W
+
+
+func _ai_plan(a: Racer, hold: float, wait: int) -> Dictionary:
+	var run: Array = [0.0]
+	var v: float = hold if wait > 0 else a.speed
+	for k in PLAN_N:
+		run.append(float(run[k]) + v * PLAN_DT)
+		if k >= wait:
+			v = maxf(v, minf(a.vmax, v + 9.0 * PLAN_DT))
+	_plan_busy.fill(0)
+	_plan_cost.fill(1.0e9)
+	var look: float = 40.0 + float(run[PLAN_N]) * (1.0 if route.divided else 1.5)
+	for ob in _collect_obstacles(a, look):
+		var o = ob[0]
+		var ds: float = ob[1]
+		var need: float = ob[2]
+		var ov := _obs_speed(o)
+		var sum_len: float = (a.len + float(o.len)) * 0.5
+		var half: float = minf(sum_len + 0.5, maxf(sum_len * 0.9, absf(ds) - 0.05))
+		var od: float = o.d
+		var ohd := _heading_d(o)
+		var d0 := _plan_d(0)
+		var c0: int = maxi(0, int(ceil((minf(od, ohd) - need - d0) / PLAN_W)))
+		var c1: int = mini(_plan_c - 1, int(floor((maxf(od, ohd) + need - d0) / PLAN_W)))
+		for k in PLAN_N:
+			var x: float = ds + ov * float(k) * PLAN_DT - float(run[k])
+			var y: float = ds + ov * float(k + 1) * PLAN_DT - float(run[k + 1])
+			if minf(x, y) < half and maxf(x, y) > -half:
+				for c in range(c0, c1 + 1):
+					_plan_busy[k * _plan_c + c] = 1
+	var start := clampi(roundi((a.d - _plan_d(0)) / PLAN_W), 0, _plan_c - 1)
+	var reach: int = maxi(1, int(floor(minf(6.5, 1.2 + a.speed * 0.2) * PLAN_DT * 0.9 / PLAN_W)))
+	_plan_cost[start] = 0.0
+	var end := 0
+	var end_c := start
+	var gain := -1.0e9
+	for k in PLAN_N:
+		var alive := false
+		for c in _plan_c:
+			var was: float = _plan_cost[k * _plan_c + c]
+			if was > 1.0e8 or (k > 0 and _plan_busy[k * _plan_c + c] != 0):
+				continue
+			var n_lo: int = maxi(0, c - reach)
+			var n_hi: int = mini(_plan_c - 1, c + reach)
+			for n in range(n_lo, n_hi + 1):
+				if _plan_busy[k * _plan_c + n] != 0:
+					continue
+				var to: int = (k + 1) * _plan_c + n
+				var d := _plan_d(n)
+				var cost: float = was + float(absf(float(n - c))) * (0.2 + 0.02 * float(k)) + (0.2 if d < 0.0 else 0.0) + absf(d - a.home) * 0.02
+				if cost < _plan_cost[to]:
+					_plan_cost[to] = cost
+					_plan_from[to] = c
+					alive = true
+		if not alive:
+			break
+		for n in _plan_c:
+			var cost: float = _plan_cost[(k + 1) * _plan_c + n]
+			if cost > 1.0e8:
+				continue
+			var left: float = float(PLAN_N - 1 - k) * PLAN_DT
+			var bonus: float = left * 10.0 if (_plan_d(n) > 1.0 or route.divided) else (-25.0 if left > 0.0 else 0.0)
+			var g: float = float(run[k + 1]) - cost + bonus
+			if g > gain:
+				gain = g
+				end = k + 1
+				end_c = n
+	var path := PackedFloat32Array()
+	path.resize(PLAN_N + 1)
+	path.fill(_plan_d(end_c))
+	var cc := end_c
+	for k in range(end, 0, -1):
+		path[k] = _plan_d(cc)
+		cc = _plan_from[k * _plan_c + cc]
+	path[0] = a.d
+	return {"path": path, "open": float(end) * PLAN_DT, "gain": gain, "cap": (maxf(hold, 1.0) if wait > 0 else 99.0)}
+
+
+func _ai_think(a: Racer, finish_s: float, player_s: float) -> void:
+	var plan := _ai_plan(a, 0.0, 0)
+	if plan.open < 4.0:
+		var tries: Array = [[0.0, 4], [0.0, 8]] if a.speed < 5.0 else [[1.0, 3], [1.0, 6], [0.7, 4], [0.4, 6]]
+		for tr in tries:
+			var k: float = tr[0]
+			var wait: int = tr[1]
+			var p := _ai_plan(a, minf(a.speed, maxf(a.speed * k, 8.0 if k > 0.0 else k)), wait)
+			if p.gain > plan.gain + 1.0:
+				plan = p
+	a.path = plan.path
+	a.open = plan.open
+	a.cap = plan.cap
+	a.target_d = a.path[1]
+	# nitro on a clear straight, saved to last to the line, thrown early when the player is near
+	var left: float = 1.0 - a.s / finish_s
+	var near: bool = absf(player_s - a.s) < 60.0
+	var straight: bool = minf(_ai_bend_v(a.s + 40.0), _ai_bend_v(a.s + 90.0)) > a.vmax * (_ai_vmax_boost / _ai_vmax) * 0.9
+	if a.boost_t <= 0.0 and a.boost_cool <= 0.0 and a.hit_t <= 0.0 and a.speed > 12.0 and straight and a.open > 2.6 and a.fuel > maxf(8.0, left * 100.0 - (30.0 if near else 8.0)):
+		a.boost_t = _rng.randf_range(1.8, 3.4)
+	elif a.boost_t > 0.0 and (a.open < 1.0 or not straight):
+		a.boost_t = 0.0
+
+
+func _clear_from(a: Racer, v: float, o, ds: float) -> float:
+	var need: float = (a.wid + o.wid) * 0.5 + 0.12
+	var vo := _obs_speed(o)
+	var gap: float = maxf(0.0, ds - (a.len + float(o.len)) * 0.5 - 1.2)
+	var k: int = mini(PLAN_N, int(floor(gap / maxf(a.speed - vo, 0.1) / PLAN_DT)))
+	var planned_d: float = a.d if (k == 0 or a.path.size() == 0) else a.path[k]
+	if absf(float(o.d) - planned_d) >= need:
+		return v
+	if gap < 1.0 and ds > (a.len + float(o.len)) * 0.5 + 0.3:
+		return minf(v, maxf(vo, 2.5))
+	return minf(v, sqrt(maxf(0.0, vo) * maxf(0.0, vo) + 2.0 * AI_BRAKE * 0.7 * gap * (0.5 if vo < 0.0 else 1.0)))
+
+
+func _ai_clear_speed(a: Racer) -> float:
+	var v: float = a.cap
+	var max_ds: float = 30.0 + a.speed * 2.0
+	if traffic != null and traffic.active and traffic._sorted.size() > 0:
+		var arr: Array = traffic._sorted
+		var n: int = arr.size()
+		var i: int = traffic._lower_bound_s(arr, a.s)
+		while i < n:
+			var o = arr[i]
+			var ds: float = o.s - a.s
+			if ds > max_ds:
+				break
+			if ds > 0.0 and not (route.divided and o.dir < 0 and o.d < 0.0):
+				v = _clear_from(a, v, o, ds)
+			i += 1
+	for o in rivals:
+		if o == a:
+			continue
+		var ds: float = o.s - a.s
+		if ds > 0.0 and ds < max_ds:
+			v = _clear_from(a, v, o, ds)
+	var pds: float = _player.s - a.s
+	if pds > 0.0 and pds < max_ds:
+		v = _clear_from(a, v, _player, pds)
+	return v
+
+
+# ============================================================ per-frame tick
+
+func set_player_proxy(car: RigidBody3D) -> void:
+	_player.s = car.road_s
+	_player.d = car.road_d
+	_player.target_d = car.road_d
+	_player.speed = maxf(0.0, car.v_f)
+	_player.vs = 0.0
+
+
+func tick(dt: float, state: String, p_race_time: float, car: RigidBody3D) -> void:
+	if not active or route == null or rivals.is_empty():
+		return
+	last_hit = 0.0
+	race_state = state
+	race_time = p_race_time
+	_t += dt
+	set_player_proxy(car)
+	var finish_s := route.finish_s
+	for a in rivals:
+		_update_racer(a, dt, finish_s)
+	# player <-> rivals (momentum model)
+	for a in rivals:
+		if absf(a.s - _player.s) < 30.0:
+			_collide_player_racer(a, car)
+	# rivals <-> traffic (traffic edges: traffic vehicles bounce off racers so nothing phases)
+	if traffic != null:
+		_collide_racers_traffic()
+	_update_visuals(dt, car)
+
+
+func _update_racer(a: Racer, dt: float, finish_s: float) -> void:
+	if a.haz_t > 0.0:
+		a.haz_t -= dt
+	if a.knock_t > 0.0:
+		a.knock_t -= dt
+		a.boost_t = 0.0
+		a.load = 0.0
+		a.s += (a.speed + a.vs) * dt
+		a.d += a.vd * dt
+		a.vs *= exp(-1.75 * dt)
+		a.vd *= exp(-2.3 * dt)
+		a.speed = maxf(0.0, a.speed - (5.5 + absf(a.yaw_off) * 7.0) * dt)
+		a.yaw_off += a.yaw_rate * dt
+		a.yaw_rate += (-a.yaw_off * 2.7 - a.yaw_rate * 1.45) * dt
+		var d_lim: float = route.road_half - 1.2
+		var d_low: float = 1.2 if route.divided else -d_lim
+		if a.d > d_lim:
+			a.d = d_lim
+			if a.vd > 0.0:
+				a.vd *= -0.3
+			a.vs *= 0.75
+		elif a.d < d_low:
+			a.d = d_low
+			if a.vd < 0.0:
+				a.vd *= -0.3
+			a.vs *= 0.75
+		if a.knock_t <= 0.0:
+			a.speed = maxf(0.0, a.speed + a.vs)
+			a.vs = 0.0
+			a.vd = 0.0
+			a.yaw_rate = 0.0
+			a.think_t = 0.0
+			a.v_lat = 0.0
+			a.boost_t = 0.0
+			a.target_d = clampf(a.d, _ai_lo + 0.1, route.road_half - 1.3)
+			a.path.fill(a.target_d)
+		if a.finish < 0.0 and a.s >= finish_s:
+			a.finish = race_time
+		a.yaw_v = JRUtil.damp(a.yaw_v, 0.0, 4.0, dt)
+		a.prev_v = a.speed
+		return
+	a.think_t -= dt
+	var racing := race_state == "race"
+	a.boost_cool -= dt
+	if racing:
+		a.fuel = maxf(0.0, a.fuel - (0.38 + (5.2 if a.boost_t > 0.0 else 0.0)) * dt)
+	if a.boost_t > 0.0:
+		a.boost_t -= dt
+		if a.boost_t <= 0.0 or a.fuel <= 0.0 or not racing:
+			a.boost_t = 0.0
+			a.boost_cool = _rng.randf_range(1.5, 4.0)
+	var boosting := a.boost_t > 0.0
+	var v_target: float = minf(a.vmax * 1.5, _ai_bend_v(a.s))
+	if a.hit_t > 0.0:
+		a.hit_t -= dt
+		v_target *= 0.9
+	if race_state == "countdown":
+		v_target = 0.0
+	elif race_state == "finished":
+		v_target = minf(v_target, 16.0)
+	if a.think_t <= 0.0 and racing:
+		_ai_think(a, finish_s, _player.s)
+		a.think_t = 0.12 + _rng.randf_range(0.0, 0.06)
+	v_target = minf(v_target, _ai_clear_speed(a))
+	a.load = 0.0 if (a.shift_t > 0.0 or a.speed > v_target + 0.3 or not racing) else 1.0
+	# the player's gearbox and motor: drive cut for each shift, hills push 2.4x
+	var kmh := a.speed * 3.6
+	a.shift_t = maxf(0.0, a.shift_t - dt)
+	if a.gear < 6 and kmh >= [30.0, 56.0, 85.0, 117.0, 153.0, 240.0][a.gear - 1] - 0.3:
+		a.gear += 1
+		a.shift_t = 0.20 * (0.82 + 0.18 * float(a.gear - 2) / 4.0)
+	elif a.gear > 1 and kmh <= [30.0, 56.0, 85.0, 117.0, 153.0, 240.0][a.gear - 2] * 0.82:
+		a.gear -= 1
+	# slipstream / close-call fuel
+	var tow := 0.0
+	if racing:
+		tow = _scan_tow(a, dt)
+	a.draft = JRUtil.damp(a.draft, tow, 1.6 if tow > 0.0 else 2.5, dt)
+	if a.speed < v_target:
+		var acc: float = (-1.2 - (0.018 + 0.0011 * a.speed) * a.speed if a.shift_t > 0.0 else _motor(a.speed, boosting, a.gear)) - 17.0 * route.grade_at(a.s) * 2.4 + a.draft * 3.2
+		a.speed = clampf(a.speed + acc * dt, 0.0, v_target)
+	else:
+		a.speed = maxf(v_target, a.speed - AI_BRAKE * dt)
+	# steer laterally
+	var m_lat: float = minf(6.5, 1.2 + a.speed * 0.2)
+	a.v_lat = JRUtil.damp(a.v_lat, clampf((a.target_d - a.d) * 3.2, -m_lat, m_lat), 11.0, dt)
+	a.d += a.v_lat * dt
+	a.d = clampf(a.d, _ai_lo, route.road_half - 1.25)
+	if a.speed > 0.01:
+		a.s += a.speed * dt
+	if a.finish < 0.0 and a.s >= finish_s:
+		a.finish = race_time
+	# nose follows the lane change; body leans
+	a.yaw_v = JRUtil.damp(a.yaw_v, atan2(a.v_lat, a.speed + 6.0) if a.speed > 4.0 else 0.0, 6.0, dt)
+	a.yaw_off = JRUtil.damp(a.yaw_off, 0.0, 3.0, dt)
+
+
+func _tow_from(a: Racer, o, ds: float, dt: float, tow: float) -> float:
+	if o.dir < 0:
+		return tow
+	var side: float = absf(o.d - a.d)
+	var m: float = ds - float(o.half_len) - a.half_len
+	if a.speed > 20.0 and m > 0.0 and m < 22.0 and side < float(o.half_wid) + 0.5:
+		tow = 1.0
+	var gap: float = side - float(o.half_wid) - a.half_wid - 0.25
+	if a.speed > 12.0 and ds <= 0.0 and ds + (a.speed - _obs_speed(o)) * dt > 0.0 and gap > -0.05 and gap < 1.15:
+		a.fuel = minf(100.0, a.fuel + 2.0 * dt)
+	return tow
+
+
+func _scan_tow(a: Racer, dt: float) -> float:
+	var tow := 0.0
+	if traffic != null and traffic.active and traffic._sorted.size() > 0:
+		var arr: Array = traffic._sorted
+		var n: int = arr.size()
+		var i: int = traffic._lower_bound_s(arr, a.s - 30.0)
+		while i < n:
+			var o = arr[i]
+			var ds: float = o.s - a.s
+			if ds >= 40.0:
+				break
+			tow = _tow_from(a, o, ds, dt, tow)
+			i += 1
+	for o in rivals:
+		if o == a:
+			continue
+		var ds: float = o.s - a.s
+		if ds > -30.0 and ds < 40.0:
+			tow = _tow_from(a, o, ds, dt, tow)
+	var pds: float = _player.s - a.s
+	if pds > -30.0 and pds < 40.0:
+		tow = _tow_from(a, _player, pds, dt, tow)
+	return tow
+
+
+func _update_visuals(dt: float, car: RigidBody3D) -> void:
+	var ps: float = car.road_s
+	for a in rivals:
+		var vis: bool = absf(a.s - ps) < 360.0
+		if a.node.visible != vis:
+			a.node.visible = vis
+		if not vis:
+			continue
+		var ang0: float = route.road_angle(a.s)
+		var ang_a: float = route.road_angle(minf(a.s + 20.0, route.L))
+		var fr := route.frame_at(a.s, a.d)
+		var yaw: float = fr.a + a.yaw_v + a.yaw_off
+		var slope := -atan(fr.g) * cos(yaw - fr.a)
+		a.node.global_transform = Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, slope), Vector3(fr.x, fr.y, fr.z))
+		# body lean out of bends/lane changes + squat
+		var bend: float = wrapf(ang_a - ang0, -PI, PI) / 20.0 * a.speed
+		if a.body != null:
+			a.body.rotation.z = JRUtil.damp(a.body.rotation.z, clampf(a.speed * bend * 0.0024 + a.v_lat * 0.014, -0.08, 0.08), 7.0, dt)
+			var accel: float = (a.speed - a.prev_v) / dt if dt > 0.0 else 0.0
+			a.body.rotation.x = JRUtil.damp(a.body.rotation.x, clampf(accel * 0.0034, -0.04, 0.05), 7.0, dt)
+		a.prev_v = a.speed
+		for w in a.wheels:
+			var sp: Node3D = w.spin
+			sp.rotation.x -= a.speed / WHEEL_R * dt
+			if w.front:
+				(w.pivot as Node3D).rotation.y = -clampf(a.v_lat * 0.09 + bend * 0.25, -0.3, 0.3)
+
+
+# ============================================================ collisions
+
+## player <-> rival (web collideWith for a racer: same momentum model as traffic)
+func _collide_player_racer(a: Racer, car: RigidBody3D) -> void:
+	var jump_h: float = maxf(0.0, car.global_position.y - 0.5115 - car.road_y)
+	if jump_h > 1.18:
+		return
+	var ds: float = a.s - car.road_s
+	var dd: float = a.d - car.road_d
+	var o_s: float = (CAR_HALF_LEN + a.half_len) * 0.94 - absf(ds)
+	var o_d: float = (CAR_HALF_WID + a.half_wid) * 0.92 - absf(dd)
+	if o_s <= 0.0 or o_d <= 0.0:
+		return
+	var i := clampi(car.road_i, 0, route.N - 2)
+	var tx: float = route.TX[i]
+	var tz: float = route.TZ[i]
+	var nx: float = route.NX[i]
+	var nz: float = route.NZ[i]
+	var lin: Vector3 = car.linear_velocity
+	var push_s := 0.0
+	var push_d := 0.0
+	var c_s: float = absf(lin.x * tx + lin.z * tz - a.speed - a.vs)
+	var c_d: float = absf(lin.x * nx + lin.z * nz - a.vd)
+	if o_s < o_d or (o_d > 0.35 and o_s / maxf(c_s, 1.0) < o_d / maxf(c_d, 1.0)):
+		push_s = -(1.0 if ds >= 0.0 else -1.0) * (o_s + 0.03)
+	else:
+		push_d = -(1.0 if dd >= 0.0 else -1.0) * (o_d + 0.03)
+	var wpx: float = tx * push_s + nx * push_d
+	var wpz: float = tz * push_s + nz * push_d
+	var pl: float = sqrt(wpx * wpx + wpz * wpz)
+	if pl < 1e-6:
+		pl = 1.0
+	var n_x := wpx / pl
+	var n_z := wpz / pl
+	var cpos: Vector3 = car.global_position
+	cpos.x += wpx * 0.55
+	cpos.z += wpz * 0.55
+	car.global_position = cpos
+	a.s -= push_s * 0.55
+	a.d = clampf(a.d - push_d * 0.55, 1.2, route.road_half - 1.2)
+	var m_p := 1400.0
+	var m_e := 1400.0
+	var ang: float = route.road_angle(a.s)
+	var e_tx := sin(ang)
+	var e_tz := cos(ang)
+	var e_nx := e_tz
+	var e_nz := -e_tx
+	var evs: float = a.speed + a.vs
+	var evx: float = e_tx * evs + e_nx * a.vd
+	var evz: float = e_tz * evs + e_nz * a.vd
+	var vn: float = (lin.x - evx) * n_x + (lin.z - evz) * n_z
+	var hit: float = maxf(0.0, -vn)
+	if vn < 0.0:
+		var cp_s: float = (maxf(car.road_s - CAR_HALF_LEN, a.s - a.half_len) + minf(car.road_s + CAR_HALF_LEN, a.s + a.half_len)) * 0.5
+		var cp_d: float = (maxf(car.road_d - CAR_HALF_WID, a.d - a.half_wid) + minf(car.road_d + CAR_HALF_WID, a.d + a.half_wid)) * 0.5
+		if hit > 1.8:
+			car.dent(cp_s - car.road_s, cp_d - car.road_d, push_s, push_d, hit)
+			player_hit.emit(route.point_at(cp_s, cp_d, 0.6), hit, Vector3(n_x, 0.25, n_z))
+		var m_eff: float = 1.0 / (1.0 / m_p + 1.0 / m_e)
+		var j: float = -(1.0 + 0.08) * vn * m_eff
+		lin.x += n_x * (j / m_p)
+		lin.z += n_z * (j / m_p)
+		var dvx: float = -n_x * (j / m_e)
+		var dvz: float = -n_z * (j / m_e)
+		var vn_after: float = lin.x * n_x + lin.z * n_z
+		var max_away: float = 0.8 + minf(2.2, absf(vn) * 0.12)
+		if vn_after > max_away:
+			var excess: float = vn_after - max_away
+			lin.x -= n_x * excess
+			lin.z -= n_z * excess
+			var extra_j: float = excess * m_p
+			dvx -= n_x * (extra_j / m_e)
+			dvz -= n_z * (extra_j / m_e)
+			j += extra_j
+		var t_x: float = -n_z
+		var t_z: float = n_x
+		var vt: float = (lin.x - evx) * t_x + (lin.z - evz) * t_z
+		var jt: float = clampf(vt * m_eff, -0.18 * j, 0.18 * j)
+		lin.x -= t_x * (jt / m_p)
+		lin.z -= t_z * (jt / m_p)
+		dvx += t_x * (jt / m_e)
+		dvz += t_z * (jt / m_e)
+		var e_side: float = signf(dd) if dd != 0.0 else 1.0
+		var ahead: float = 1.0 if ds > 0.0 else -1.0
+		var yaw_kick: float = -e_side * ahead * (j / m_p) * 0.055
+		car.add_yaw_kick(yaw_kick)
+		var p_side: float = signf(car.road_d - a.d) if car.road_d != a.d else 1.0
+		var p_ahead: float = 1.0 if car.road_s - a.s > 0.0 else -1.0
+		var yaw_kick_e: float = clampf(p_side * p_ahead * (j / m_e) * 0.085, -3.4, 3.4)
+		var dv_f: float = dvx * e_tx + dvz * e_tz
+		var dv_l: float = dvx * e_nx + dvz * e_nz
+		var shaken: bool = a.knock_t > 0.0 or absf(a.yaw_off) > 0.1
+		if hit > (6.0 if shaken else 3.0):
+			a.knock_t = maxf(a.knock_t, KNOCK_TIME * (0.82 + minf(0.45, absf(dv_f) * 0.014)))
+		if a.knock_t > 0.0:
+			a.vs = clampf(a.vs + dv_f, -32.0, 28.0)
+			a.vd = clampf(a.vd + dv_l, -13.0, 13.0)
+			a.yaw_rate = clampf(a.yaw_rate + yaw_kick_e, -5.2, 5.2)
+		else:
+			a.speed = clampf(a.speed + dv_f, 0.0, maxf(a.speed, a.vmax))
+		a.hit_t = 0.9
+		a.think_t = 0.0
+		a.haz_t = 6.0 if hit > 8.0 else a.haz_t
+		var pow: float = hit
+		car.cam_shake = maxf(car.cam_shake, clampf(pow * 0.055 - 0.05, 0.04, 1.5))
+		last_hit = maxf(last_hit, clampf(pow / 18.0, 0.0, 1.3))
+	car.linear_velocity = Vector3(lin.x, car.linear_velocity.y, lin.z)
+
+
+## traffic <-> rival physical collisions (web collideTrafficRacer)
+func _collide_racers_traffic() -> void:
+	if traffic == null or not traffic.active or traffic._sorted.size() == 0:
+		return
+	var arr: Array = traffic._sorted
+	var n: int = arr.size()
+	for a in rivals:
+		var i: int = traffic._lower_bound_s(arr, a.s - 15.0)
+		while i < n:
+			var e = arr[i]
+			if e.s - a.s > 15.0:
+				break
+			i += 1
+			if absf(e.s - a.s) > 15.0 or absf(e.d - a.d) > 2.8:
+				continue
+			var ds: float = a.s - e.s
+			var dd: float = a.d - e.d
+			var o_s: float = (e.len + a.len) * 0.5 * 0.9 - absf(ds)
+			var o_d: float = (e.wid + a.wid) * 0.5 * 0.9 - absf(dd)
+			if o_s <= 0.0 or o_d <= 0.0:
+				continue
+			if o_s < o_d * 1.3:
+				var sgn: float = signf(ds) if ds != 0.0 else 1.0
+				a.s += sgn * o_s * 0.6
+				e.s -= sgn * o_s * 0.5
+				if e.dir > 0:
+					if ds > 0.0:
+						# rival ahead: traffic rams it -> traffic backs off, rival gets a shove
+						e.speed = minf(e.speed, maxf(0.0, a.speed * 0.88))
+						a.speed = minf(a.vmax * 1.03, a.speed + maxf(0.0, e.speed * 0.2))
+					else:
+						# rival rear-ends traffic -> rival slows, traffic is shunted
+						a.speed = minf(a.speed, maxf(e.speed * 0.95, a.speed * 0.72))
+						e.speed = minf(e.base_speed + 3.5, maxf(e.speed, a.speed * 0.98 + 0.5))
+				else:
+					# head-on with oncoming traffic
+					a.speed *= 0.5
+					e.speed *= 0.5
+			else:
+				var sgn: float = signf(dd) if dd != 0.0 else 1.0
+				a.d += sgn * o_d * 0.6
+				e.d -= sgn * o_d * 0.45
+				if a.hit_t <= 0.0:
+					a.speed *= 0.95
+					e.speed *= 0.96
+			a.d = clampf(a.d, _ai_lo, route.road_half - 1.2)
+			a.think_t = 0.0
+			a.hit_t = maxf(a.hit_t, 0.5)
+
+
+# ============================================================ standings
+
+## live rank of the player (1 = leading) & rival closest ahead/behind
+func player_rank(player_s: float, player_finish: float, player_finished: bool) -> int:
+	var rank := 1
+	for a in rivals:
+		if a.finish >= 0.0:
+			if not player_finished or player_finish < 0.0 or a.finish < player_finish:
+				rank += 1
+		elif not player_finished and a.s > player_s:
+			rank += 1
+	return rank
+
+
+func finish_rank(player_finish: float) -> int:
+	var rank := 1
+	for a in rivals:
+		if a.finish >= 0.0 and a.finish < player_finish:
+			rank += 1
+	return rank

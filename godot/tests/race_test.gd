@@ -31,7 +31,7 @@ func _run() -> void:
 	_check(main.race_state == "countdown", "starts in countdown")
 	Input.action_press("accelerate")
 	await _frames(60) # 0.5 s of held throttle during countdown
-	_check(car.road_s < 9.0 and absf(car.v_f) < 0.5, "throttle locked during countdown (s=%.2f v=%.2f)" % [car.road_s, car.v_f])
+	_check(car.road_s < 19.0 and absf(car.v_f) < 0.5, "throttle locked during countdown (s=%.2f v=%.2f)" % [car.road_s, car.v_f])
 	Input.action_release("accelerate")
 
 	await _frames(330) # finish the 3 s countdown
@@ -56,10 +56,11 @@ func _run() -> void:
 	await _frames(2)
 	Input.action_release("restart")
 	_check(main.race_state == "countdown" and main.cp == 0 and main.race_time == 0.0, "R resets to countdown")
-	_check(car.road_s < 12.0, "car back at the start line (s=%.1f)" % car.road_s)
+	_check(car.road_s < 22.0, "car back at the start line (s=%.1f)" % car.road_s)
 	_check(main.traffic.vehicles.size() > 100, "traffic respawned (%d vehicles)" % main.traffic.vehicles.size())
 
 	main.queue_free()
+	await process_frame
 	await process_frame
 	print("RACE TEST: ", "FAILED" if _failed else "PASSED")
 	quit(1 if _failed else 0)

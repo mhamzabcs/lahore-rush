@@ -39,6 +39,8 @@ func _run() -> void:
 	main.skip_countdown()
 	main.traffic.active = false
 	main.traffic.clear()
+	main.rivals.active = false
+	main.rivals.visible = false
 	_car = main.get_node("Car")
 
 	# 1) hard right into the kerb, then release and let the clamp straighten the car

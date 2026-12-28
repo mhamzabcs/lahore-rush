@@ -34,6 +34,7 @@ var places: Array = []
 var signs: Array = []
 var lights: Array = []
 var zebra: Array = []
+var arms: Array = []
 var slopes: Array = []
 var checkpoints: Array = []
 var finish_s := 0.0
@@ -85,6 +86,7 @@ func _init(m: Dictionary) -> void:
 	signs = m.get("signs", [])
 	lights = m.get("lights", [])
 	zebra = m.get("zebra", [])
+	arms = m.get("arms", [])
 	slopes = []
 	for b in bridges:
 		slopes.append(b)

@@ -5,8 +5,8 @@ extends Node3D
 ## Traffic (road-coordinate sim + player collisions) -> physics step.
 
 const MAP_ID := "rahbar"
-const START_S := 8.0
-const START_D := 5.6 # middle race lane
+const START_S := 18.0 # gridSlot(0): pole position
+const START_D := 2.3
 const JUMP_V := 8.2
 const JUMP_COOL := 0.32
 const COUNTDOWN_TIME := 3.0
@@ -18,7 +18,12 @@ var car # RigidBody3D with scripts/car.gd
 var world # Node3D with scripts/city_world.gd
 var camera # Camera3D with scripts/chase_camera.gd
 var hud # Control with scripts/hud_speedo.gd
+var minimap # Control with scripts/hud_minimap.gd
 var traffic # Node3D with scripts/traffic.gd
+var rivals # Node3D with scripts/rivals.gd
+var effects # Node3D with scripts/effects.gd
+var peds # Node3D with scripts/peds.gd
+var audio # Node with scripts/audio.gd
 var fuel := 100.0
 var start_s_override := -1.0 # capture/debug: spawn further down the route (underpass 1063, flyover 5460)
 
@@ -34,10 +39,15 @@ var _steer := 0.0
 var _jump_cool := 0.0
 var _last_count := -1
 var _place_next := 0
+var _rank := 1
+var _was_boosting := false
+var _last_rank_shown := 1
+var _final_rank := 1
 var _hint: Label
 var _hint_t := 12.0
 var _cp_label: Label
 var _time_label: Label
+var _pos_label: Label
 var _msg_label: Label
 var _msg_t := 0.0
 var _msg_fade := false
@@ -47,10 +57,14 @@ func _ready() -> void:
 	_build_environment()
 	_build_moon()
 	_build_city()
+	_build_audio()
 	_build_car()
 	_build_camera()
 	_build_hud()
 	_build_traffic()
+	_build_rivals()
+	_build_effects()
+	_build_peds()
 	_build_gantry_labels()
 	if start_s_override >= 0.0:
 		reset_race_at(start_s_override, true)
@@ -86,6 +100,16 @@ func _build_environment() -> void:
 	env.ssr_fade_in = 0.15
 	env.ssr_fade_out = 2.0
 	env.ssr_depth_tolerance = 0.3
+	# painted night-street panorama: reflections on glossy paint/glass/chrome (web makeEnvTex equivalent)
+	var sky := Sky.new()
+	var sky_mat := PanoramaSkyMaterial.new()
+	sky_mat.panorama = JRUtil.make_night_env_tex()
+	sky_mat.filter = true
+	if "energy_multiplier" in sky_mat:
+		sky_mat.set("energy_multiplier", 2.4)
+	sky.sky_material = sky_mat
+	env.sky = sky
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
 	world_env.environment = env
@@ -101,6 +125,13 @@ func _build_moon() -> void:
 	moon.shadow_enabled = true
 	moon.directional_shadow_max_distance = 70.0
 	add_child(moon)
+
+
+func _build_audio() -> void:
+	var an = Node.new()
+	an.set_script(load("res://scripts/audio.gd"))
+	add_child(an)
+	audio = an
 
 
 func _build_city() -> void:
@@ -122,6 +153,10 @@ func _build_car() -> void:
 	car.route = route
 	car.reset_on_route(START_S, START_D)
 	world.target = car
+	car.shift_cut.connect(func(up: bool) -> void: audio.shift_cut(up))
+	car.shift_engaged.connect(func(up: bool, gear: int) -> void: audio.shift_engage(up, gear))
+	car.landed.connect(func(impact: float) -> void: audio.land(impact))
+	car.scraped.connect(func(speed: float) -> void: audio.scrape(speed))
 
 
 func _build_camera() -> void:
@@ -143,6 +178,17 @@ func _build_traffic() -> void:
 	traffic.player = car
 
 
+func _build_rivals() -> void:
+	var rn = Node3D.new()
+	rn.name = "Rivals"
+	rn.set_script(load("res://scripts/rivals.gd"))
+	add_child(rn)
+	rivals = rn
+	rivals.setup(route, traffic, car)
+	if minimap != null:
+		minimap.rivals = rivals
+
+
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
 	layer.name = "HUD"
@@ -154,6 +200,14 @@ func _build_hud() -> void:
 	layer.add_child(speedo)
 	speedo.car = car
 	hud = speedo
+
+	var mapc := Control.new()
+	mapc.name = "Minimap"
+	mapc.set_script(load("res://scripts/hud_minimap.gd"))
+	layer.add_child(mapc)
+	minimap = mapc
+	minimap.route = route
+	minimap.car = car
 
 	var font := SystemFont.new()
 	font.font_names = PackedStringArray(["DIN Condensed", "Arial Narrow", "Impact", "Helvetica Neue"])
@@ -189,6 +243,17 @@ func _build_hud() -> void:
 	_time_label.text = "00:00.00"
 	layer.add_child(_time_label)
 
+	_pos_label = Label.new()
+	_pos_label.name = "PositionLabel"
+	_pos_label.position = Vector2(18.0, 62.0)
+	_pos_label.add_theme_font_override("font", font)
+	_pos_label.add_theme_font_size_override("font_size", 26)
+	_pos_label.add_theme_color_override("font_color", HUD_GOLD)
+	_pos_label.add_theme_color_override("font_outline_color", Color(0.02, 0.04, 0.07, 0.92))
+	_pos_label.add_theme_constant_override("outline_size", 8)
+	_pos_label.text = "POS 1 / 8"
+	layer.add_child(_pos_label)
+
 	_msg_label = Label.new()
 	_msg_label.name = "MessageLabel"
 	_msg_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -211,6 +276,52 @@ func _build_hud() -> void:
 	_hint.add_theme_constant_override("outline_size", 6)
 	_hint.text = "LAHORE RUSH v2 — Gulberg → DHA Rahbar\nWASD / arrows drive · SHIFT nitro · C handbrake · SPACE jump · R restart"
 	layer.add_child(_hint)
+
+
+func _build_effects() -> void:
+	var en = Node3D.new()
+	en.set_script(load("res://scripts/effects.gd"))
+	add_child(en)
+	effects = en
+	traffic.player_hit.connect(_on_player_hit)
+	rivals.player_hit.connect(_on_player_hit)
+
+
+func _build_peds() -> void:
+	var pn = Node3D.new()
+	pn.set_script(load("res://scripts/peds.gd"))
+	pn.route = route
+	add_child(pn)
+	peds = pn
+	traffic.peds = peds
+	peds.ped_hit.connect(_on_ped_hit)
+
+
+func _on_ped_hit(world_pos: Vector3, by_player: bool) -> void:
+	if effects != null:
+		effects.smoke_puff(world_pos, 6)
+	if audio != null:
+		var dist: float = world_pos.distance_to(car.global_position)
+		if by_player:
+			audio.ped_hit(1.0, absf(car.v_f))
+		elif dist < 44.0:
+			audio.ped_hit(pow(1.0 - dist / 44.0, 1.4), 20.0)
+	if by_player:
+		car.cam_shake = maxf(car.cam_shake, 0.15)
+		if race_state == "race" and _msg_t <= 0.6:
+			_show_msg("OOPS!  PEDESTRIAN", 1.3, Color(0.95, 0.95, 1.0))
+
+
+func _on_player_hit(world_pos: Vector3, power: float, dir: Vector3) -> void:
+	if effects == null:
+		return
+	effects.spark_burst(world_pos, clampi(int(round(power * 1.6)), 4, 40), dir)
+	if power > 4.5:
+		effects.debris_burst(world_pos, dir * power, clampi(int(round(power * 1.0)), 6, 28), randi() % 4)
+	if power > 2.5:
+		effects.smoke_puff(world_pos, clampi(int(round(power * 0.6)), 4, 16))
+	if audio != null:
+		audio.crash(clampf(power / 18.0, 0.3, 1.3))
 
 
 func _build_gantry_labels() -> void:
@@ -252,6 +363,12 @@ func reset_race_at(s: float, racing_now: bool) -> void:
 	hud.fuel = fuel
 	var sd := seed_override if seed_override >= 0 else -1
 	traffic.spawn(sd)
+	rivals.reset_grid()
+	if peds != null:
+		peds.reset()
+	_rank = 1
+	_final_rank = 1
+	_last_rank_shown = 1
 	race_time = 0.0
 	finish_time = 0.0
 	_place_next = 0
@@ -311,26 +428,35 @@ func _physics_process(delta: float) -> void:
 		if num != _last_count and num >= 1 and num <= 3:
 			_last_count = num
 			_show_msg(str(num), 0.9, Color(1, 1, 1))
+			if audio != null:
+				audio.countdown(num)
 		if count_t <= 0.0:
 			race_state = "race"
 			race_time = 0.0
 			_last_count = -1
 			_show_msg("GO!", 0.9, Color(0.55, 0.95, 1.0))
+			if audio != null:
+				audio.go()
 	elif race_state == "race":
 		race_time += delta
 		while cp < Route.NCP and car.road_s >= float(route.checkpoints[cp]):
 			cp += 1
 			if cp < Route.NCP:
 				_show_msg("CHECKPOINT %d / %d\n%s" % [cp, Route.NCP, _fmt_time(race_time)], 1.5, HUD_GOLD)
+				if audio != null:
+					audio.chime()
 		if _place_next < route.places.size() and car.road_s >= float(route.places[_place_next][0]):
 			if _msg_t <= 0.0:
 				var pl: Array = route.places[_place_next]
 				_show_msg("%s — %s" % [pl[1], pl[2]], 2.2, Color(0.72, 0.9, 1.0))
 			_place_next += 1
 		if cp >= Route.NCP:
+			_final_rank = rivals.player_rank(car.road_s, 0.0, false)
 			race_state = "finished"
 			finish_time = race_time
-			_show_msg("FINISH!\n%s\nENTER / R — RACE AGAIN" % _fmt_time(finish_time), -1.0, HUD_GOLD)
+			_show_msg("FINISH!\n%s   ·   POS %d / 8\nENTER / R — RACE AGAIN" % [_fmt_time(finish_time), _final_rank], -1.0, HUD_GOLD)
+			if audio != null:
+				audio.finish()
 
 	# ---- inputs (locked during countdown; auto-brake after the finish)
 	var live := race_state == "race"
@@ -353,9 +479,26 @@ func _physics_process(delta: float) -> void:
 	if live and Input.is_action_just_pressed("jump") and car.grounded and _jump_cool <= 0.0:
 		car.jump(JUMP_V)
 		_jump_cool = JUMP_COOL
+		if audio != null:
+			audio.jump()
+	if Input.is_action_just_pressed("mute") and audio != null:
+		audio.toggle_mute()
+	if boosting and not _was_boosting and audio != null:
+		audio.nitro_on()
+	_was_boosting = boosting
 
 	if thr > 0.0:
 		fuel = maxf(0.0, fuel - (0.12 + thr * 0.26 + (5.2 if boosting else 0.0)) * delta)
+
+	# car one-tick events -> dust / sparks
+	if car.land_event > 0.0:
+		if effects != null:
+			effects.smoke_puff(Vector3(car.global_position.x, car.road_y + 0.25, car.global_position.z), clampi(6 + int(car.land_event), 6, 16))
+		car.land_event = 0.0
+	if car.scrape_event > 0.0:
+		if effects != null:
+			effects.spark_burst(Vector3(car.global_position.x, car.road_y + 0.4, car.global_position.z), clampi(int(car.scrape_event * 1.2), 4, 18), Vector3(0, 0.6, 0))
+		car.scrape_event = 0.0
 
 	car.in_throttle = thr
 	car.in_brake = brk
@@ -368,6 +511,17 @@ func _physics_process(delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+	# AI rivals + pedestrians run at render rate, before HUD readouts
+	if peds != null and peds.active:
+		peds.tick(delta, car, rivals, race_state)
+	if rivals != null and rivals.active:
+		rivals.tick(delta, race_state, race_time, car)
+		if race_state == "finished":
+			_rank = _final_rank
+		elif race_state == "race":
+			_rank = rivals.player_rank(car.road_s, 0.0, false)
+		elif race_state == "countdown":
+			_rank = 8
 	# centre message fade (dur < 0 = persistent)
 	if _msg_t > 0.0:
 		_msg_t -= delta
@@ -377,8 +531,22 @@ func _process(delta: float) -> void:
 		elif _msg_t < 0.3 and _msg_fade:
 			_msg_label.modulate = Color(1, 1, 1, _msg_t / 0.3)
 
+	# audio: V8 banks, rival bank, ambience layers
+	if audio != null and car != null:
+		audio.update(delta, car, Input.is_action_pressed("accelerate") if race_state == "race" else 0.0, car.in_boost, rivals, race_state)
+
+	# rear-tyre drift smoke
+	if effects != null and car != null:
+		var drifting: bool = car.grounded and absf(car.v_f) > 6.0 and ((car.in_handbrake and absf(car.v_f) > 5.0) or absf(car.v_lat_left) > 3.2)
+		var rear_pos: Vector3 = car.get_global_transform_interpolated() * Vector3(0.0, -0.15, 1.5)
+		effects.set_drift_smoke(drifting, rear_pos)
+
 	# HUD readouts
 	_cp_label.text = "CHECKPOINT %d / %d" % [cp, Route.NCP]
+	_pos_label.text = "POS %d / %d" % [_rank, Route.NCP]
+	if minimap != null:
+		minimap.cp = cp
+		minimap.race_state = race_state
 	var shown_time := finish_time if race_state == "finished" else race_time
 	_time_label.text = _fmt_time(shown_time)
 
