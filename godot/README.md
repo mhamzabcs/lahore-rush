@@ -30,10 +30,14 @@ godot --headless --path godot --fixed-fps 120 --script res://tests/race_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/traffic_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/ai_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/peds_test.gd
+godot --headless --path godot --fixed-fps 120 --script res://tests/net_test.gd   # spawns node server.js on :18091
 godot --headless --path godot --fixed-fps 120 --script res://tests/physics_probe.gd
 
 # feel-parity reference from the web build's Rapier controller (Node, no browser)
 node godot/tools/web_physics_reference.mjs
+
+# online races: start the repo-root relay, then play via the title's "ONLINE RACE WITH FRIENDS [O]"
+node server.js                      # ws://localhost:8080 (override with LR_SERVER=ws://host:port godot --path godot)
 
 # windowed screenshot harness (needs a real renderer, NOT headless)
 godot --path godot --script res://tools/capture.gd -- res://captures/idle.png 40 ""
@@ -84,8 +88,23 @@ Captures go to `godot/captures/` (git-ignored).
   full-width gantries). Rivals now face the right way (their car model forward is -Z like the
   player's) and the crash FX were rebuilt with procedural soft-sprite particles (spark streaks
   aligned to velocity, billboard smoke clouds, tumbling glass shards, impact flash, drift smoke).
-- **Phase 4 — next**: online rooms (reuse `../server.js` relay — title "Online Race with friends"
-  bar skipped until then), exports, remaining web-build extras (slipstream wind ribbons/skids,
+- **Phase 4 — done**: online rooms over the existing `../server.js` WebSocket relay (same JSON
+  protocol as `src/45_net.js`, ported in `scripts/net.gd` using `WebSocketPeer`):
+  title "◉ ONLINE RACE WITH FRIENDS [O]" bar + the web's online panel (NAME / ROOM CODE inputs,
+  Join Room / Create Room / Back, status line; lobby with big room code, player pills in
+  `NET_COLORS`, host ★ / (YOU), host-only Start Race ▶, Leave Room; keyboard typing + Tab focus +
+  Enter/Esc + mouse). Host `{t:'start'}` broadcasts a shared traffic seed; every client spawns the
+  same fleet, parks the 7 AI rivals and drives the other humans as solid ghosts (15 Hz state
+  packets extrapolated by one-way ping lag, grid slots = room order). Host streams the traffic
+  10 Hz (all every second), guests follow it (`followHost`), traffic hits are reported to the host
+  (`th`), solid bump impulses go to the hit driver (`bump`). Live online rank/ahead/behind with
+  room size (`POSITION n OF N`, HUD `/N`), online finish rank + live result standings table
+  (`BEST —`, host `ENTER — RACE AGAIN`, guest `WAITING FOR HOST · ESC — LEAVE ROOM`); P/R/pause
+  disabled online, Esc leaves the room back to the title. Relay URL defaults to
+  `ws://localhost:8080` (`LR_SERVER` env overrides). `tests/net_test.gd` covers the game-level
+  online race plus a real relay integration (spawns `node server.js`, two clients, typing/join via
+  the title UI).
+- **Phase 5 — next**: exports (macOS/Web), remaining web-build extras (slipstream wind ribbons/skids,
   underpass wall lamps, cross-street arms, score/combo tuning).
 
 ## Feel parity (Phase 1)

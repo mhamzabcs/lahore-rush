@@ -5,6 +5,7 @@ extends Node3D
 ## 7 slots behind (gridSlot(7 - i)). Rivals render with car.glb in their own livery + simple wheels.
 
 signal player_hit(world_pos: Vector3, power: float, dir: Vector3)
+signal net_bump(racer, dvx: float, dvz: float) # player hit an online ghost: tell its owner
 
 const CAR_LEN := 4.28
 const CAR_WID := 2.08
@@ -34,7 +35,10 @@ const AI_DEFS := [
 var route: Route
 var traffic # traffic.gd node
 var player: RigidBody3D
-var rivals: Array[Racer] = []
+var rivals: Array[Racer] = [] # active racers: AI in solo, remote humans in online races
+var ai_racers: Array[Racer] = []
+var net_racers: Array[Racer] = []
+var online := false
 var num_racers := 8
 var active := true
 var last_hit := 0.0
@@ -103,6 +107,22 @@ class Racer:
 	var body: Node3D
 	var wheels: Array = [] # [{pivot, spin, front}]
 	var visible := true
+	# online ghost fields (web net.racers: carried on at the last velocity between packets)
+	var net_id := ""
+	var slot := 0
+	var is_net := false
+	var t_s := 0.0
+	var t_d := 0.0
+	var t_yaw := 0.0
+	var v_s := 0.0
+	var v_d := 0.0
+	var d_s := 0.0
+	var d_d := 0.0
+	var d_yaw := 0.0
+	var net_age := 0.0
+	var seen := false
+	var net_y := 0.0
+	var bump_t := 0.0
 
 
 class PlayerProxy:
@@ -206,6 +226,7 @@ func _build_racers() -> void:
 		r.node = _make_racer_visual(r)
 		add_child(r.node)
 		rivals.append(r)
+		ai_racers.append(r)
 
 
 func _find_mesh(node: Node) -> MeshInstance3D:
@@ -337,6 +358,38 @@ func _make_racer_visual(r: Racer) -> Node3D:
 # ============================================================ race reset
 
 func reset_grid() -> void:
+	if online:
+		for a in net_racers:
+			var g := _grid_slot(mini(a.slot, 7)) # room order = grid slots (host first)
+			a.s = g.s
+			a.d = g.d
+			a.target_d = g.d
+			a.speed = 0.0
+			a.finish = -1.0
+			a.hit_t = 0.0
+			a.vs = 0.0
+			a.vd = 0.0
+			a.yaw_off = 0.0
+			a.yaw_rate = 0.0
+			a.knock_t = 0.0
+			a.yaw_v = 0.0
+			a.prev_v = 0.0
+			a.nm_cool = -9.0
+			a.rel_prev = 0.0
+			a.t_s = g.s
+			a.t_d = g.d
+			a.v_s = 0.0
+			a.v_d = 0.0
+			a.d_s = g.s
+			a.d_d = g.d
+			a.t_yaw = route.road_angle(g.s)
+			a.d_yaw = a.t_yaw
+			a.net_age = 0.0
+			a.seen = false
+			a.net_y = 0.0
+			a.bump_t = 0.0
+			_place_net(a)
+		return
 	for i in rivals.size():
 		var a: Racer = rivals[i]
 		var g := _grid_slot(7 - i) # rivals take slots 7..1; the player takes slot 0
@@ -371,6 +424,155 @@ func reset_grid() -> void:
 		_place_racer(a, 0.0)
 	last_rank = 1
 	last_overtake_t = -9.0
+
+
+# ============================================================ online ghosts (web net.racers)
+
+## Swap the 7 AI rivals for the humans in the room: park + hide the AI, spawn a car per other player.
+func start_online(players: Array, you_id: String) -> void:
+	online = true
+	for i in ai_racers.size():
+		var a: Racer = ai_racers[i]
+		a.node.visible = false
+		a.s = -900.0 - float(i) * 40.0
+		a.speed = 0.0
+		a.knock_t = 0.0
+		a.finish = -1.0
+		a.vs = 0.0
+		a.vd = 0.0
+		a.yaw_off = 0.0
+		a.yaw_rate = 0.0
+	for r in net_racers:
+		if r.node != null and is_instance_valid(r.node):
+			r.node.queue_free()
+	net_racers.clear()
+	var idx := 0
+	for pi in players.size():
+		var p: Dictionary = players[pi]
+		var pid := String(p.get("id", ""))
+		if pid == you_id:
+			continue
+		var r := Racer.new()
+		r.is_net = true
+		r.net_id = pid
+		r.slot = pi
+		r.idx = idx
+		r.name = String(p.get("name", "RIVAL"))
+		r.color = NET_COLORS[posmod(pi, NET_COLORS.size())]
+		r.plate = ""
+		r.vmax = _ai_vmax
+		r.home = 2.0
+		r.path = PackedFloat32Array()
+		r.path.resize(PLAN_N + 1)
+		r.node = _make_racer_visual(r)
+		r.node.name = "Net_" + r.name
+		add_child(r.node)
+		net_racers.append(r)
+		var g := _grid_slot(mini(pi, 7))
+		r.s = g.s
+		r.d = g.d
+		r.target_d = g.d
+		r.t_s = g.s
+		r.d_s = g.s
+		r.t_d = g.d
+		r.d_d = g.d
+		r.t_yaw = route.road_angle(g.s)
+		r.d_yaw = r.t_yaw
+		_place_net(r)
+		r.node.visible = true
+		idx += 1
+	rivals = net_racers
+
+
+const NET_COLORS := [
+	Color("ffd23a"), Color("3a8cff"), Color("3aff8a"), Color("ff8a2a"),
+	Color("b06aff"), Color("ff4fd0"), Color("9fe8ff"), Color("f2f6ff"),
+]
+
+
+## Back to the solo AI grid (leaving the room / disconnect).
+func stop_online() -> void:
+	if not online and net_racers.is_empty():
+		return
+	online = false
+	for r in net_racers:
+		if r.node != null and is_instance_valid(r.node):
+			r.node.queue_free()
+	net_racers.clear()
+	rivals = ai_racers
+	for a in ai_racers:
+		a.node.visible = true
+	reset_grid()
+
+
+## A remote state packet arrived: carry the ghost on at its velocity for the one-way lag.
+func apply_net_state(id: String, s: float, d: float, y: float, yaw: float, vs: float, vd: float, fin: float, late: float) -> void:
+	for r in net_racers:
+		if r.net_id != id:
+			continue
+		r.t_s = s + vs * late
+		r.t_d = d + vd * late
+		r.t_yaw = yaw
+		r.v_s = vs
+		r.v_d = vd
+		r.net_y = y
+		r.net_age = 0.0
+		r.seen = true
+		if fin >= 0.0:
+			r.finish = fin
+		return
+
+
+## Someone left the room mid-race: remove their ghost.
+func drop_missing_net(players_now: Array) -> void:
+	var i := net_racers.size() - 1
+	while i >= 0:
+		var r: Racer = net_racers[i]
+		var found := false
+		for p in players_now:
+			if String(p.get("id", "")) == r.net_id:
+				found = true
+				break
+		if not found:
+			if r.node != null and is_instance_valid(r.node):
+				r.node.queue_free()
+			net_racers.remove_at(i)
+			rivals.remove_at(rivals.find(r))
+		i -= 1
+
+
+func _place_net(r: Racer) -> void:
+	if r.node == null:
+		return
+	var fr := route.frame_at(r.s, r.d)
+	var yaw: float = r.d_yaw
+	var slope := -atan(fr.g) * cos(yaw - fr.a)
+	r.node.global_transform = Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, slope), Vector3(fr.x, fr.y + r.net_y, fr.z))
+
+
+func _update_net_racers(dt: float) -> void:
+	var k := 1.0 - exp(-11.0 * dt)
+	for r in net_racers:
+		r.bump_t = maxf(0.0, r.bump_t - dt)
+		r.net_age += dt
+		if r.seen:
+			# carry on at the last known velocity, so the car is where it is now, not where it was
+			if r.net_age < 0.4:
+				r.t_s += r.v_s * dt
+				r.t_d += r.v_d * dt
+				r.d_s += r.v_s * dt
+				r.d_d += r.v_d * dt
+			var err := r.t_s - r.d_s
+			r.d_s += err if absf(err) > 15.0 else err * k
+			r.d_d += (r.t_d - r.d_d) * k
+			r.d_yaw = JRUtil.damp_angle(r.d_yaw, r.t_yaw, 11.0, dt)
+		r.s = r.d_s
+		r.d = r.d_d
+		r.speed = r.v_s
+		r.vs = 0.0
+		r.vd = 0.0
+		r.yaw_off = 0.0
+		r.knock_t = 0.0
 
 
 func _place_racer(a: Racer, dt: float) -> void:
@@ -587,8 +789,11 @@ func tick(dt: float, state: String, p_race_time: float, car: RigidBody3D) -> voi
 	_t += dt
 	set_player_proxy(car)
 	var finish_s := route.finish_s
-	for a in rivals:
-		_update_racer(a, dt, finish_s)
+	if online:
+		_update_net_racers(dt)
+	else:
+		for a in rivals:
+			_update_racer(a, dt, finish_s)
 	# player <-> rivals (momentum model)
 	for a in rivals:
 		if absf(a.s - _player.s) < 30.0:
@@ -745,9 +950,9 @@ func _update_visuals(dt: float, car: RigidBody3D) -> void:
 		var ang0: float = route.road_angle(a.s)
 		var ang_a: float = route.road_angle(minf(a.s + 20.0, route.L))
 		var fr := route.frame_at(a.s, a.d)
-		var yaw: float = fr.a + PI + a.yaw_v + a.yaw_off
+		var yaw: float = a.d_yaw if a.is_net else (fr.a + PI + a.yaw_v + a.yaw_off)
 		var slope := -atan(fr.g) * cos(yaw - fr.a)
-		a.node.global_transform = Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, slope), Vector3(fr.x, fr.y, fr.z))
+		a.node.global_transform = Transform3D(Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, slope), Vector3(fr.x, fr.y + a.net_y, fr.z))
 		# body lean out of bends/lane changes + squat
 		var bend: float = wrapf(ang_a - ang0, -PI, PI) / 20.0 * a.speed
 		if a.body != null:
@@ -767,6 +972,8 @@ func _update_visuals(dt: float, car: RigidBody3D) -> void:
 
 ## player <-> rival (web collideWith for a racer: same momentum model as traffic)
 func _collide_player_racer(a: Racer, car: RigidBody3D) -> void:
+	if a.is_net and a.bump_t > 0.0:
+		return
 	var jump_h: float = maxf(0.0, car.global_position.y - 0.5115 - car.road_y)
 	if jump_h > 1.18:
 		return
@@ -866,6 +1073,8 @@ func _collide_player_racer(a: Racer, car: RigidBody3D) -> void:
 		a.hit_t = 0.9
 		a.think_t = 0.0
 		a.haz_t = 6.0 if hit > 8.0 else a.haz_t
+		if a.is_net:
+			net_bump.emit(a, dvx, dvz) # web net.bump(ent, dvx, dvz): its driver takes the impulse
 		var pow: float = hit
 		car.cam_shake = maxf(car.cam_shake, clampf(pow * 0.055 - 0.05, 0.04, 1.5))
 		last_hit = maxf(last_hit, clampf(pow / 18.0, 0.0, 1.3))

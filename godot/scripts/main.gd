@@ -26,6 +26,7 @@ var rivals # Node3D with scripts/rivals.gd
 var effects # Node3D with scripts/effects.gd
 var peds # Node3D with scripts/peds.gd
 var audio # Node with scripts/audio.gd
+var net # Node with scripts/net.gd (online rooms over ../server.js)
 var fuel := 100.0
 var start_s_override := -1.0 # capture/debug: spawn further down the route (underpass 1063, flyover 5460)
 var seed_override := -1
@@ -94,6 +95,7 @@ func _ready() -> void:
 	_build_moon()
 	_build_city()
 	_build_audio()
+	_build_net()
 	_build_car()
 	_build_camera()
 	_build_hud()
@@ -203,6 +205,36 @@ func _build_city() -> void:
 	world = world_node
 
 
+func _build_net() -> void:
+	var n = Node.new()
+	n.set_script(load("res://scripts/net.gd"))
+	add_child(n)
+	net = n
+	net.main = self
+
+
+static func grid_slot(i: int) -> Dictionary:
+	var row := int(floor(float(i) / 2.0))
+	return {"s": START_S + float(row) * 7.0, "d": START_D if (i % 2 == 0) else 5.7}
+
+
+func total_racers() -> int:
+	if online_active() and net.players.size() > 0:
+		return maxi(2, net.players.size())
+	return 8
+
+
+func online_active() -> bool:
+	return net != null and net.racing
+
+
+func map_display_name(map_id: String) -> String:
+	if map_id == route.id:
+		return route.name
+	var rt := Route.load_map(map_id)
+	return rt.name if rt != null else map_id
+
+
 func _build_car() -> void:
 	var car_node = RigidBody3D.new()
 	car_node.name = "Car"
@@ -255,6 +287,8 @@ func _build_effects() -> void:
 	effects = en
 	traffic.player_hit.connect(_on_player_hit)
 	rivals.player_hit.connect(_on_player_hit)
+	rivals.net_bump.connect(_on_net_bump)
+	traffic.player_traffic_hit.connect(_on_traffic_hit)
 
 
 func _build_peds() -> void:
@@ -368,15 +402,30 @@ func start_race() -> void:
 func restart_to_countdown() -> void:
 	if race_state == "title":
 		return
+	if online_active():
+		return # online races restart through the host's {t:'start'} broadcast
 	reset_world(START_S)
 	_begin_countdown()
 
 
+## Enter / click on the result card: solo restarts at once, online the host asks the relay to start again.
+func result_primary_action() -> void:
+	if online_active():
+		if net.you == net.host:
+			net.send_start()
+		return
+	restart_to_countdown()
+
+
 func can_pause() -> bool:
+	if online_active():
+		return false
 	return race_state == "countdown" or race_state == "race" or race_state == "finished"
 
 
 func toggle_pause() -> void:
+	if online_active():
+		return
 	if not can_pause() and not paused:
 		return
 	paused = not paused
@@ -416,9 +465,9 @@ func select_map_id(map_id: String) -> void:
 	selected_map = map_id
 
 
-func reset_world(s: float) -> void:
+func reset_world(s: float, start_d: float = START_D, online_seed: int = -1, online: bool = false) -> void:
 	car.route = route
-	car.reset_on_route(s, START_D)
+	car.reset_on_route(s, start_d)
 	fuel = 100.0
 	_steer = 0.0
 	_jump_cool = 0.0
@@ -426,8 +475,9 @@ func reset_world(s: float) -> void:
 	camera.title_mode = false
 	camera.snap()
 	hud.fuel = fuel
-	var sd := seed_override if seed_override >= 0 else -1
+	var sd := online_seed if online else (seed_override if seed_override >= 0 else -1)
 	traffic.spawn(sd)
+	traffic.follow_host = online and net != null and net.guest()
 	rivals.reset_grid()
 	if peds != null:
 		peds.reset()
@@ -470,6 +520,80 @@ func reset_world(s: float) -> void:
 	get_tree().paused = false
 	if audio != null:
 		audio.set_paused(false)
+
+
+# ============================================================ online race lifecycle (web net.startOnlineRace / leave)
+
+## The relay said the room started (web startOnlineRace): humans are the grid, AI rivals parked,
+## shared traffic seed so every client gets the same fleet.
+func start_online_race(players: Array, seed_val: int) -> void:
+	if net == null:
+		return
+	if net.racing and (race_state == "countdown" or race_state == "race"):
+		return # ignore duplicate starts mid-race
+	net.racing = true
+	net.in_lobby = false
+	net.ui_open = false
+	net.send_t = 0.0
+	net.traffic_t = 0.0
+	net.traffic_n = 0
+	var my_slot := 0
+	for i in players.size():
+		if String(players[i].get("id", "")) == net.you:
+			my_slot = i
+			break
+	rivals.start_online(players, net.you)
+	var g := grid_slot(mini(my_slot, 7))
+	reset_world(float(g.s), float(g.d), seed_val, true)
+	# grid slot = order in the room's player list (host first)
+	rank = my_slot + 1
+	last_rank = my_slot + 1
+	ahead = null
+	behind = null
+	_begin_countdown()
+
+
+## Left the room / relay closed: back to the title diorama with the AI grid restored.
+func on_net_leave(had_disconnect: bool) -> void:
+	traffic.follow_host = false
+	reset_world(START_S)
+	race_state = "title"
+	camera.title_mode = true
+	_clear_msg()
+	callouts.clear()
+	_callout_last.clear()
+	if hud != null:
+		hud.visible = false
+		minimap.visible = false
+		panels.visible = false
+
+
+func _on_net_bump(racer, dvx: float, dvz: float) -> void:
+	if net != null and racer != null:
+		net.send_bump(String(racer.net_id), dvx, dvz)
+
+
+## Remote driver hit us (web net.onMsg 'bump'): take the impulse + shake + crash sound.
+func net_apply_bump(id: String, x: float, z: float) -> void:
+	if rivals == null:
+		return
+	var r = null
+	for a in rivals.net_racers:
+		if a.net_id == id:
+			r = a
+			break
+	if r == null or r.bump_t > 0.0:
+		return
+	r.bump_t = 0.3
+	car.linear_velocity = Vector3(car.linear_velocity.x + x, car.linear_velocity.y, car.linear_velocity.z + z)
+	car.cam_shake = maxf(car.cam_shake, 0.3)
+	if audio != null:
+		audio.crash(clampf(sqrt(x * x + z * z) / 12.0, 0.3, 1.0))
+
+
+func _on_traffic_hit(e) -> void:
+	if net != null:
+		net.traffic_hit(e)
 
 
 ## Used by tests / the capture tool: jump straight into racing (skips countdown).
@@ -650,27 +774,42 @@ func _update_race_logic(dt: float) -> void:
 		finish_race()
 		return
 
-	# ranking (solo: against the 7 AI rivals)
+	# ranking (solo: against the 7 AI rivals · online: against the humans in the room)
 	var rank_n := 1
 	var ah = null
 	var bh = null
-	for a in rivals.rivals:
-		if a.s > s:
-			rank_n += 1
-			if ah == null or a.s < ah.s:
-				ah = a
-		else:
-			if bh == null or a.s > bh.s:
-				bh = a
+	if online_active():
+		for r in rivals.net_racers:
+			if r.finish >= 0.0:
+				rank_n += 1
+				if ah == null or float(ah["fin"]) < 0.0 or r.finish < float(ah["fin"]):
+					ah = {"name": r.name, "s": 0.0, "fin": r.finish}
+			elif r.d_s > s:
+				rank_n += 1
+				if ah == null or (float(ah["fin"]) < 0.0 and r.d_s < float(ah["s"])):
+					ah = {"name": r.name, "s": r.d_s, "fin": -1.0}
+			elif bh == null or (float(bh["fin"]) < 0.0 and r.d_s > float(bh["s"])):
+				bh = {"name": r.name, "s": r.d_s, "fin": -1.0}
+	else:
+		for a in rivals.rivals:
+			if a.s > s:
+				rank_n += 1
+				if ah == null or a.s < ah.s:
+					ah = a
+			else:
+				if bh == null or a.s > bh.s:
+					bh = a
+		ah = {"name": ah.name, "s": ah.s, "fin": ah.finish >= 0.0} if ah != null else null
+		bh = {"name": bh.name, "s": bh.s, "fin": bh.finish >= 0.0} if bh != null else null
 	rank = rank_n
-	ahead = {"name": ah.name, "s": ah.s, "fin": ah.finish >= 0.0} if ah != null else null
-	behind = {"name": bh.name, "s": bh.s, "fin": bh.finish >= 0.0} if bh != null else null
+	ahead = ah
+	behind = bh
 	if rank_n != last_rank:
 		if rank_n < last_rank:
-			add_callout("OVERTAKE!", "POSITION %d OF %d" % [rank_n, 8], "good", false)
+			add_callout("OVERTAKE!", "POSITION %d OF %d" % [rank_n, total_racers()], "good", false)
 			overtakes += 1
 		elif race_time - overtaken_call_t > 3.0 and race_time > 3.0:
-			add_callout("OVERTAKEN!", "POSITION %d OF %d" % [rank_n, 8], "bad", false)
+			add_callout("OVERTAKEN!", "POSITION %d OF %d" % [rank_n, total_racers()], "bad", false)
 			overtaken_call_t = race_time
 		last_rank = rank_n
 
@@ -724,20 +863,28 @@ func _update_race_logic(dt: float) -> void:
 
 func finish_race() -> void:
 	finish_time = race_time
-	var rank_n := 1
-	for a in rivals.rivals:
-		if a.s > car.road_s:
-			rank_n += 1
-	finish_rank = rank_n
-	rank = rank_n
-	# estimate finish times for AI still on course (web finishRace)
-	for a in rivals.rivals:
-		if a.finish < 0.0:
-			a.finish = race_time + maxf(0.0, route.finish_s - a.s) / maxf(a.speed, 9.0)
-	new_best = best_time <= 0.0 or race_time < best_time
-	if new_best:
-		best_time = race_time
-		_save_best(race_time)
+	finish_t = 0.0
+	race_state = "finished"
+	if online_active():
+		finish_rank = net.finish_rank(race_time)
+		rank = finish_rank
+		new_best = false
+		net.send_state() # push our finish time right away so rivals see it immediately
+	else:
+		var rank_n := 1
+		for a in rivals.rivals:
+			if a.s > car.road_s:
+				rank_n += 1
+		finish_rank = rank_n
+		rank = rank_n
+		# estimate finish times for AI still on course (web finishRace)
+		for a in rivals.rivals:
+			if a.finish < 0.0:
+				a.finish = race_time + maxf(0.0, route.finish_s - a.s) / maxf(a.speed, 9.0)
+		new_best = best_time <= 0.0 or race_time < best_time
+		if new_best:
+			best_time = race_time
+			_save_best(race_time)
 	finish_t = 0.0
 	race_state = "finished"
 	combo = 0

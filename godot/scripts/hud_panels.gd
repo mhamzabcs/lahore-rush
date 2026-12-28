@@ -161,9 +161,10 @@ func _draw_position() -> void:
 	# italic big rank + "/8" at 0.5em, gray, not italic
 	_italic(Vector2(left, rank_y), rank_txt, rank_size, WHITE)
 	var span_size := int(round(float(rank_size) * 0.5))
-	_text(_font, left + rw + 0.06 * float(rank_size), rank_y, "/8", span_size, GRAY, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
+	var total_txt := "/%d" % main.total_racers()
+	_text(_font, left + rw + 0.06 * float(rank_size), rank_y, total_txt, span_size, GRAY, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
 	# gaps block: border-left + padding-left 1.2vmin, two rows gap .45vmin
-	var gap_x := left + rw + _tw(_font, "/8", span_size) + 0.06 * float(rank_size) + 1.3 * _vmin + 1.2 * _vmin
+	var gap_x := left + rw + _tw(_font, total_txt, span_size) + 0.06 * float(rank_size) + 1.3 * _vmin + 1.2 * _vmin
 	var gap_size := _px(12.0, 1.55, 19.0)
 	var block_h := gap_size * 2.0 + 0.45 * _vmin
 	var line_x := gap_x - 1.2 * _vmin

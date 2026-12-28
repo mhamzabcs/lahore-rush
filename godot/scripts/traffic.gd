@@ -33,6 +33,7 @@ const TRAFFIC_DEFS := {
 }
 
 signal player_hit(world_pos: Vector3, power: float, dir: Vector3)
+signal player_traffic_hit(e) # online guest: tell the host we hit traffic car `e` (web net.trafficHit)
 
 var route: Route
 var player: RigidBody3D
@@ -40,6 +41,7 @@ var peds = null # peds.gd: crossers brake traffic
 var vehicles: Array[Veh] = []
 var active := false
 var last_player_hit := 0.0 # 0..1 strength of the last player impact (for HUD / audio hooks later)
+var follow_host := false # online guest: traffic goes where the host says (web followHost)
 
 var _sorted: Array[Veh] = []
 var _rng := RandomNumberGenerator.new()
@@ -96,6 +98,9 @@ class Veh:
 	var node: Node3D
 	var visible := true
 	var inited := false
+	# online guest: host snapshot [s, d, ds/dt, yawOff, laneD, age] + brief hold after we hit it
+	var net: Array = []
+	var hold := 0.0
 
 
 func _ready() -> void:
@@ -481,6 +486,8 @@ func _break_wall(e: Veh, dt: float) -> void:
 func _update_vehicle(e: Veh, dt: float) -> void:
 	if e.haz_t > 0.0:
 		e.haz_t -= dt
+	if e.hold > 0.0:
+		e.hold -= dt
 	if e.wall_boost_t > 0.0:
 		e.wall_boost_t -= dt
 		var a: Variant = e.wall_boost_a
@@ -489,6 +496,9 @@ func _update_vehicle(e: Veh, dt: float) -> void:
 			e.wall_boost_t = 0.0
 			e.wall_boost_a = null
 			e.wall_boost_b = null
+	if follow_host and e.knock_t <= 0.0:
+		_follow_host(e, dt)
+		return
 	var L := route.L
 	# knocked by a collision: slide / spin out of shape, then merge into the nearest lane
 	if e.knock_t > 0.0:
@@ -618,6 +628,65 @@ func _update_vehicle(e: Veh, dt: float) -> void:
 	elif e.dir < 0 and e.s < -45.0:
 		e.s = L + 50.0 + _rng.randf_range(0.0, 22.0)
 		_reset_vehicle_flags(e)
+
+
+## Online guest: car `e` goes where the host says it is, carried on at its speed between snapshots.
+func _follow_host(e: Veh, dt: float) -> void:
+	e.pull = 0.0 # pulling over is the host's business: nothing here would count it down
+	if e.net.is_empty():
+		e.s += e.dir * e.speed * dt # just hit it: our own guess until the host has heard
+		return
+	var v: float = float(e.net[2]) if (float(e.net[5]) + dt) < 1.5 else 0.0
+	e.net[5] = float(e.net[5]) + dt
+	var k := 1.0 - exp(-11.0 * dt)
+	e.net[0] = float(e.net[0]) + v * dt
+	e.s += v * dt
+	var err: float = float(e.net[0]) - e.s
+	e.s += err if absf(err) > 15.0 else err * k
+	e.d += (float(e.net[1]) - e.d) * k
+	e.speed = maxf(0.0, e.dir * float(e.net[2]))
+	e.vs = 0.0
+	e.yaw_off = float(e.net[3])
+	e.lane_d = float(e.net[4])
+	e.brk = e.speed < 0.3
+
+
+## Host traffic snapshot arrived (web net.onMsg 'tr'): [index, s, d, ds/dt, yawOff, laneD].
+func apply_host_traffic(c: Array, late: float) -> void:
+	for entry in c:
+		if not (entry is Array) or (entry as Array).size() < 6:
+			continue
+		var i := int(entry[0])
+		if i < 0 or i >= vehicles.size():
+			continue
+		var e := vehicles[i]
+		if e.hold > 0.0:
+			continue
+		var v := float(entry[3])
+		e.net = [float(entry[1]) + v * late, float(entry[2]), v, float(entry[4]), float(entry[5]), 0.0]
+
+
+## A guest reported hitting traffic car `i`: host applies their knock state (web net.onMsg 'th').
+func apply_remote_hit(i: int, st: Dictionary) -> void:
+	if i < 0 or i >= vehicles.size():
+		return
+	var e := vehicles[i]
+	if st.has("s"):
+		e.s = float(st["s"])
+	if st.has("d"):
+		e.d = float(st["d"])
+	if st.has("speed"):
+		e.speed = float(st["speed"])
+	if st.has("vs"):
+		e.vs = float(st["vs"])
+	if st.has("vd"):
+		e.vd = float(st["vd"])
+	if st.has("yawRate"):
+		e.yaw_rate = float(st["yawRate"])
+	if st.has("knockT"):
+		e.knock_t = float(st["knockT"])
+	if st.has("pull"):
+		e.pull = float(st["pull"])
 
 
 func _reset_vehicle_flags(e: Veh) -> void:
@@ -852,4 +921,6 @@ func _collide_with_player(e: Veh) -> void:
 		var pow := hit + minf(2.5, rub * 0.1)
 		car.cam_shake = maxf(car.cam_shake, clampf(pow * 0.055 - 0.05, 0.04, 1.5))
 		last_player_hit = clampf(pow / 18.0, 0.0, 1.3)
+	if vn < 0.0:
+		player_traffic_hit.emit(e)
 	car.linear_velocity = Vector3(lin.x, car.linear_velocity.y, lin.z)

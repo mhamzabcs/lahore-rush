@@ -20,6 +20,12 @@ var _res_start_rect := Rect2()
 var _pause_rects: Array[Rect2] = [Rect2(), Rect2()]
 var _pause_sel := 0
 var _active := false
+# online panel / lobby (web #online-panel)
+var _online_btn_rect := Rect2()
+var _online_rects: Dictionary = {} # control id -> Rect2 ("name","code","join","create","back","start","leave")
+var _online_focus := "name"
+var _was_online_open := false
+var _was_in_lobby := false
 
 const CYAN := Color("5fe3f0")
 const GOLD := Color("ffd83a")
@@ -72,6 +78,17 @@ func _process(delta: float) -> void:
 		if not want:
 			_pause_sel = 0
 		queue_redraw()
+	# online panel focus bookkeeping
+	if main.net != null:
+		if main.net.ui_open and not _was_online_open:
+			_online_focus = "name"
+			_was_online_open = true
+		elif not main.net.ui_open:
+			_was_online_open = false
+		var lobby_now: bool = main.net.in_lobby
+		if lobby_now and not _was_in_lobby:
+			_online_focus = "start" if main.net.you == main.net.host else "leave"
+		_was_in_lobby = lobby_now
 	if _active:
 		queue_redraw()
 
@@ -81,6 +98,7 @@ func _process(delta: float) -> void:
 func _input(event: InputEvent) -> void:
 	if main == null:
 		return
+	var net = main.net
 	if event is InputEventKey and event.pressed and not event.echo:
 		var kc: int = event.physical_keycode if event.physical_keycode != 0 else event.keycode
 		# pause menu keys first
@@ -97,9 +115,27 @@ func _input(event: InputEvent) -> void:
 				KEY_M:
 					main.audio.toggle_mute()
 			return
+		# title screen with the online panel / lobby open: owns the keyboard (typing name/code)
+		if main.race_state == "title" and net != null and net.ui_open and not net.racing:
+			_online_key(event, kc)
+			return
+		# online race: Esc leaves the room, M mutes, Enter on the result asks the host to start again
+		if net != null and net.racing:
+			match kc:
+				KEY_ESCAPE:
+					net.leave()
+				KEY_M:
+					main.audio.toggle_mute()
+				KEY_ENTER, KEY_KP_ENTER:
+					if main.race_state == "result":
+						main.result_primary_action()
+			return
 		match kc:
 			KEY_M:
 				main.audio.toggle_mute()
+			KEY_O:
+				if main.race_state == "title" and net != null:
+					net.open_panel(true)
 			KEY_ESCAPE:
 				if main.can_pause():
 					main.toggle_pause()
@@ -113,13 +149,108 @@ func _input(event: InputEvent) -> void:
 				if main.race_state == "title":
 					main.start_race()
 				elif main.race_state == "result":
-					main.restart_to_countdown()
+					main.result_primary_action()
 			KEY_LEFT:
 				if main.race_state == "title":
 					main.select_map(-1)
 			KEY_RIGHT:
 				if main.race_state == "title":
 					main.select_map(1)
+
+
+## Keyboard inside the title's online panel / lobby (web 45_net.js + 30_game.js keydown).
+func _online_key(event: InputEvent, kc: int) -> void:
+	var net = main.net
+	if net.in_lobby:
+		if kc == KEY_ESCAPE or kc == KEY_O:
+			net.leave()
+		elif kc == KEY_TAB or kc == KEY_LEFT or kc == KEY_RIGHT or kc == KEY_UP or kc == KEY_DOWN:
+			_cycle_online_focus(-1 if (event.shift_pressed or kc == KEY_LEFT or kc == KEY_UP) else 1)
+		elif kc == KEY_ENTER or kc == KEY_KP_ENTER:
+			# guests wait for the host: Enter only starts the race for the host (web Enter handler)
+			if net.you == net.host:
+				if _online_focus == "leave":
+					net.leave()
+				else:
+					net.send_start()
+		return
+	var typing: bool = _online_focus == "name" or _online_focus == "code"
+	if kc == KEY_ESCAPE:
+		net.leave()
+		return
+	if kc == KEY_TAB:
+		_cycle_online_focus(-1 if event.shift_pressed else 1)
+		return
+	if kc == KEY_ENTER or kc == KEY_KP_ENTER:
+		if typing:
+			# typing Enter in the code/name inputs submits the form instead of starting a solo race
+			if net.code_input.strip_edges().length() == 4:
+				net.join_room()
+		else:
+			_activate_online()
+		return
+	if not typing:
+		if kc == KEY_O:
+			net.open_panel(false)
+		elif kc == KEY_LEFT or kc == KEY_UP:
+			_cycle_online_focus(-1)
+		elif kc == KEY_RIGHT or kc == KEY_DOWN:
+			_cycle_online_focus(1)
+		return
+	# text editing
+	if kc == KEY_BACKSPACE:
+		if _online_focus == "name":
+			net.name_input = net.name_input.substr(0, maxi(0, net.name_input.length() - 1))
+		else:
+			net.code_input = net.code_input.substr(0, maxi(0, net.code_input.length() - 1))
+		return
+	var uni: int = event.unicode
+	if uni >= 32 and uni <= 126:
+		var ch := String.chr(uni).to_upper()
+		if _online_focus == "name":
+			if ((ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9") or ch == " " or ch == "_" or ch == "-") and net.name_input.length() < 10:
+				net.name_input += ch
+		else:
+			if ((ch >= "A" and ch <= "Z") or (ch >= "0" and ch <= "9")) and net.code_input.length() < 4:
+				net.code_input += ch
+
+
+func _online_order() -> Array:
+	var net = main.net
+	if net == null:
+		return []
+	if net.in_lobby:
+		return ["start", "leave"] if net.you == net.host else ["leave"]
+	return ["name", "code", "join", "create", "back"]
+
+
+func _cycle_online_focus(dir: int) -> void:
+	var order := _online_order()
+	if order.is_empty():
+		return
+	var i := order.find(_online_focus)
+	if i < 0:
+		i = 0
+	else:
+		i = posmod(i + dir, order.size())
+	_online_focus = order[i]
+
+
+func _activate_online() -> void:
+	var net = main.net
+	if net == null:
+		return
+	match _online_focus:
+		"join":
+			net.join_room()
+		"create":
+			net.create_room()
+		"back":
+			net.open_panel(false)
+		"start":
+			net.send_start()
+		"leave":
+			net.leave()
 
 
 func _activate_pause_option() -> void:
@@ -136,6 +267,7 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		var pos: Vector2 = event.position
+		var net = main.net
 		if main.paused:
 			for i in _pause_rects.size():
 				if _pause_rects[i].has_point(pos):
@@ -143,6 +275,19 @@ func _gui_input(event: InputEvent) -> void:
 					_activate_pause_option()
 					return
 		elif main.race_state == "title":
+			if net != null and net.ui_open:
+				for id in ["name", "code", "join", "create", "back", "start", "leave"]:
+					if _online_rects.has(id) and (_online_rects[id] as Rect2).has_point(pos):
+						_online_focus = id
+						if id == "name" or id == "code":
+							return
+						_activate_online()
+						return
+				return
+			if _online_btn_rect.has_point(pos):
+				if net != null:
+					net.open_panel(true)
+				return
 			for map_id in _map_rects:
 				if (_map_rects[map_id] as Rect2).has_point(pos):
 					main.select_map_id(map_id)
@@ -151,7 +296,10 @@ func _gui_input(event: InputEvent) -> void:
 				main.start_race()
 		elif main.race_state == "result":
 			if _res_start_rect.has_point(pos):
-				main.restart_to_countdown()
+				if net != null and net.racing:
+					main.result_primary_action()
+				else:
+					main.restart_to_countdown()
 
 
 # ============================================================ text helpers
@@ -380,6 +528,7 @@ func _draw_route_big(rt: Route, box: Rect2) -> void:
 # ============================================================ title screen
 
 func _draw_title() -> void:
+	var net = main.net
 	var px := 5.0 * _vmin
 	var ptop := 3.4 * _vmin
 	var pbot := 2.8 * _vmin
@@ -402,11 +551,25 @@ func _draw_title() -> void:
 	var map_item_h := canvas_px + 2.0 * map_pad_v
 	var start_h := float(start_s) * 1.35
 	var best_h: float = (float(best_s) * 1.25) if main.best_time > 0.0 else 0.0
-	# fixed stack height without the enlarged map panel (the map takes whatever the window can spare)
+	var panel_open: bool = net != null and net.ui_open and not net.racing
+	var bar := _online_bar_metrics()
+	var panel_w: float = minf(640.0, sec_w)
+	var panel_h: float = (_online_panel_height(net, panel_w) + 2.0) if panel_open else 0.0
+	# fixed stack height without the enlarged map panel (the map takes whatever the window can spare);
+	# while the online panel is open the tips + enlarged map are hidden so everything fits 720p (web CSS)
 	var fixed: float = ptop + float(kicker_s) * 1.2 + 0.9 * _vmin + float(h1_s) * 0.86 * 2.0 \
-		+ 1.1 * _vmin + tag_h + 1.3 * _vmin + tip_h + 1.4 * _vmin \
-		+ map_item_h + 1.2 * _vmin + 1.4 * _vmin + start_h + (1.1 * _vmin + best_h if best_h > 0.0 else 0.0) + pbot
-	var preview_h: float = clampf(_vp.y * 0.94 - fixed, 110.0, 430.0)
+		+ 1.1 * _vmin + tag_h + 1.3 * _vmin
+	if not panel_open:
+		fixed += tip_h + 1.4 * _vmin
+	fixed += map_item_h + 1.2 * _vmin
+	if not panel_open:
+		fixed += 1.4 * _vmin
+	fixed += start_h + (1.1 * _vmin + best_h if best_h > 0.0 else 0.0)
+	fixed += 1.5 * _vmin + float(bar["h"])
+	if panel_open:
+		fixed += 1.5 * _vmin + panel_h
+	fixed += pbot
+	var preview_h: float = 0.0 if panel_open else clampf(_vp.y * 0.94 - fixed, 110.0, 430.0)
 	var card_h: float = fixed + preview_h
 	var x0 := (_vp.x - card_w) * 0.5
 	var y0 := maxf(0.0, (_vp.y - card_h) * 0.5)
@@ -424,8 +587,9 @@ func _draw_title() -> void:
 	y += h1_line * 2.0 + 1.1 * _vmin
 	y += _wrap_center(_font, cx, y, tag_text, tag_s, Color("d6dbe3"), minf(sec_w, 42.0 * tag_s)) + 0.25 * float(tag_s)
 	y += 1.3 * _vmin - 0.25 * float(tag_s)
-	y += _wrap_center(_font, cx, y, tip_text, tip_s, GRAY, minf(sec_w, 70.0 * tip_s)) + 0.15 * float(tip_s)
-	y += 1.4 * _vmin - 0.15 * float(tip_s)
+	if not panel_open:
+		y += _wrap_center(_font, cx, y, tip_text, tip_s, GRAY, minf(sec_w, 70.0 * tip_s)) + 0.15 * float(tip_s)
+		y += 1.4 * _vmin - 0.15 * float(tip_s)
 	# map picker buttons (selection only; nothing loads until the race starts)
 	var grid_w: float = minf(760.0, sec_w)
 	var gx := cx - grid_w * 0.5
@@ -459,23 +623,24 @@ func _draw_title() -> void:
 		_spaced(_font, tx, by, rt.name, name_s, LIGHT, 0.08, 0)
 		_spaced(_font, tx, by + float(info_s) * 1.25 + 0.25 * _vmin, rt.info, info_s, GRAY, 0.06, 0)
 	y += map_item_h + 1.2 * _vmin
-	# enlarged map of the highlighted route (switches instantly with the picker)
-	var sel_rt := _route_for(main.selected_map)
-	var pv := Rect2(gx, y, grid_w, preview_h)
-	var sbp := StyleBoxFlat.new()
-	sbp.bg_color = Color(1, 1, 1, 0.035)
-	sbp.border_color = Color(1, 1, 1, 0.12)
-	sbp.set_border_width_all(1)
-	sbp.set_corner_radius_all(int(round(0.6 * _vmin)))
-	draw_style_box(sbp, pv)
-	if sel_rt != null:
-		var cap_s := int(round(clampf(1.3 * _vmin, 10.0, 15.0)))
-		var cap_base := pv.position.y + 0.9 * _vmin + float(cap_s) * 0.9
-		_spaced(_font, pv.position.x + 1.4 * _vmin, cap_base, sel_rt.name, cap_s, GOLD, 0.18, 0)
-		_spaced(_font, pv.position.x + pv.size.x - 1.4 * _vmin, cap_base, sel_rt.info, cap_s, GRAY, 0.12, 2)
-		var top_pad := 0.9 * _vmin + float(cap_s) + 0.8 * _vmin
-		_draw_route_big(sel_rt, Rect2(pv.position.x + 2.2 * _vmin, pv.position.y + top_pad, pv.size.x - 4.4 * _vmin, pv.size.y - top_pad - 1.0 * _vmin))
-	y += preview_h + 1.4 * _vmin
+	if not panel_open:
+		# enlarged map panel (the map takes whatever the window can spare, updated instantly with the picker)
+		var sel_rt := _route_for(main.selected_map)
+		var pv := Rect2(gx, y, grid_w, preview_h)
+		var sbp := StyleBoxFlat.new()
+		sbp.bg_color = Color(1, 1, 1, 0.035)
+		sbp.border_color = Color(1, 1, 1, 0.12)
+		sbp.set_border_width_all(1)
+		sbp.set_corner_radius_all(int(round(0.6 * _vmin)))
+		draw_style_box(sbp, pv)
+		if sel_rt != null:
+			var cap_s := int(round(clampf(1.3 * _vmin, 10.0, 15.0)))
+			var cap_base := pv.position.y + 0.9 * _vmin + float(cap_s) * 0.9
+			_spaced(_font, pv.position.x + 1.4 * _vmin, cap_base, sel_rt.name, cap_s, GOLD, 0.18, 0)
+			_spaced(_font, pv.position.x + pv.size.x - 1.4 * _vmin, cap_base, sel_rt.info, cap_s, GRAY, 0.12, 2)
+			var top_pad := 0.9 * _vmin + float(cap_s) + 0.8 * _vmin
+			_draw_route_big(sel_rt, Rect2(pv.position.x + 2.2 * _vmin, pv.position.y + top_pad, pv.size.x - 4.4 * _vmin, pv.size.y - top_pad - 1.0 * _vmin))
+		y += preview_h + 1.4 * _vmin
 	# start prompt: PRESS [ENTER] TO START (blinking)
 	var kbd_s := int(round(clampf(1.45 * _vmin, 11.0, 17.0)))
 	_start_rect = _draw_prompt(cx, y, start_h, "ENTER", "TO START", start_s, kbd_s, _blink())
@@ -483,6 +648,415 @@ func _draw_title() -> void:
 	if main.best_time > 0.0:
 		y += 1.1 * _vmin
 		_spaced(_font, cx, y + float(best_s) * 0.85, "BEST TIME  " + main.fmt_time(main.best_time), best_s, DIM, 0.22, 1)
+	# online bar: ◉ ONLINE RACE WITH FRIENDS [O]
+	y += 1.5 * _vmin
+	_draw_online_bar(cx, y, bar)
+	y += float(bar["h"])
+	if panel_open:
+		y += 1.5 * _vmin
+		_draw_online_panel(cx - panel_w * 0.5, y, panel_w)
+
+
+# ============================================================ online bar / panel / lobby (web #btn-online, #online-panel)
+
+func _online_bar_metrics() -> Dictionary:
+	var fs := int(round(clampf(1.65 * _vmin, 12.0, 18.0)))
+	var kbd_s := int(round(float(fs) * 0.82))
+	var label := "ONLINE RACE WITH FRIENDS"
+	var tw := _spaced_w(_font, label, fs, 0.12)
+	var icon_w := float(fs) * 1.05
+	var kbd_w := _tw(_font_kbd, "O", kbd_s) * 1.04 + float(kbd_s)
+	var pad_x := 1.8 * _vmin
+	var pad_y := 0.6 * _vmin
+	var gap := 0.5 * float(kbd_s)
+	var w := pad_x * 2.0 + icon_w + tw + 0.5 * float(fs) + gap + kbd_w
+	var h := float(fs) * 1.2 + pad_y * 2.0 + 2.0
+	return {"w": w, "h": h, "fs": fs, "kbd": kbd_s, "label": label, "kbd_w": kbd_w, "pad_x": pad_x, "icon_w": icon_w, "gap": gap}
+
+
+func _draw_online_bar(cx: float, y: float, bar: Dictionary) -> void:
+	var w: float = bar["w"]
+	var h: float = bar["h"]
+	var fs: int = bar["fs"]
+	var rect := Rect2(cx - w * 0.5, y, w, h)
+	_online_btn_rect = rect
+	var hover: bool = rect.has_point(get_local_mouse_position())
+	_online_button(rect, false, hover, 0.07)
+	var cy := y + h * 0.5
+	var x := rect.position.x + float(bar["pad_x"])
+	# ◉ icon
+	var r := float(fs) * 0.40
+	draw_arc(Vector2(x + r, cy), r, 0.0, TAU, 20, Color(1, 1, 1), maxf(1.3, float(fs) * 0.12), true)
+	draw_circle(Vector2(x + r, cy), r * 0.42, Color(1, 1, 1))
+	x += float(bar["icon_w"])
+	var base := cy + (_font_i.get_ascent(fs) - _font_i.get_descent(fs)) * 0.5
+	_spaced(_font, x, base, String(bar["label"]), fs, Color(1, 1, 1), 0.12, 0)
+	x += _spaced_w(_font, String(bar["label"]), fs, 0.12) + 0.5 * float(fs) + float(bar["gap"])
+	_kbd(x, cy, "O", int(bar["kbd"]), true)
+
+
+func _online_button(rect: Rect2, focused: bool, hovered: bool, bg_alpha := 0.07) -> void:
+	var sb := StyleBoxFlat.new()
+	var hot := focused or hovered
+	sb.bg_color = Color(1.0, 0.847, 0.227, 0.20) if hot else Color(1, 1, 1, bg_alpha)
+	sb.border_color = GOLD if hot else Color(1, 1, 1, 0.25)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(int(round(0.5 * _vmin)))
+	draw_style_box(sb, rect)
+
+
+func _obtn_w(text: String, fs: int) -> float:
+	return _spaced_w(_font, text, fs, 0.12) + 2.0 * 1.8 * _vmin + 2.0
+
+
+func _obtn_h(fs: int) -> float:
+	return float(fs) * 1.2 + 1.2 * _vmin + 2.0
+
+
+func _draw_obtn(rect: Rect2, text: String, fs: int, focused: bool, with_arrow := false) -> void:
+	var hover: bool = rect.has_point(get_local_mouse_position())
+	_online_button(rect, focused, hover)
+	var cy := rect.position.y + rect.size.y * 0.5
+	var base := cy + (_font.get_ascent(fs) - _font.get_descent(fs)) * 0.5
+	var tw := _spaced_w(_font, text, fs, 0.12)
+	var extra := (0.55 * float(fs)) if with_arrow else 0.0
+	var tx := rect.position.x + (rect.size.x - tw - extra) * 0.5
+	_spaced(_font, tx, base, text, fs, Color(1, 1, 1), 0.12, 0)
+	if with_arrow:
+		var ax := tx + tw + 0.3 * float(fs)
+		var a := float(fs) * 0.42
+		draw_colored_polygon(PackedVector2Array([Vector2(ax, cy - a), Vector2(ax + a * 1.1, cy), Vector2(ax, cy + a)]), Color(1, 1, 1))
+
+
+func _draw_online_input(rect: Rect2, text: String, placeholder: String, fs: int, focused: bool, caret_on: bool) -> void:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0, 0, 0, 0.45)
+	sb.border_color = GOLD if focused else Color(1, 1, 1, 0.25)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(int(round(0.4 * _vmin)))
+	draw_style_box(sb, rect)
+	var cy := rect.position.y + rect.size.y * 0.5
+	var base := cy + (_font.get_ascent(fs) - _font.get_descent(fs)) * 0.5
+	var shown := text if text != "" else placeholder
+	var col := GOLD if text != "" else Color(1, 1, 1, 0.35)
+	var tw := _spaced_w(_font, shown, fs, 0.12)
+	var tx := rect.position.x + (rect.size.x - tw) * 0.5
+	_spaced(_font, tx, base, shown, fs, col, 0.12, 0)
+	if focused and caret_on:
+		var cx := tx + tw + 0.12 * float(fs)
+		var hh := float(fs) * 0.55
+		draw_line(Vector2(cx, cy - hh), Vector2(cx, cy + hh), GOLD, maxf(1.0, float(fs) * 0.09))
+
+
+## Wrap text with **gold** spans into centered lines of {ch, gold} (web net-status / lobby hint markup).
+func _rich_lines(text: String, font: Font, size: int, max_w: float) -> Array:
+	var lines: Array = []
+	var cur: Array = []
+	var cur_w := 0.0
+	var gold := false
+	var words := text.split(" ")
+	for wi in words.size():
+		if wi > 0:
+			var spw := _tw(font, " ", size)
+			if cur_w + spw > max_w and not cur.is_empty():
+				lines.append(cur)
+				cur = []
+				cur_w = 0.0
+			else:
+				cur.append({"ch": " ", "gold": gold})
+				cur_w += spw
+		var parts := String(words[wi]).split("**")
+		for pi in parts.size():
+			if pi > 0:
+				gold = not gold
+			var part: String = parts[pi]
+			if part == "":
+				continue
+			var part_w := 0.0
+			for ci in part.length():
+				part_w += _tw(font, part[ci], size)
+			if cur_w + part_w > max_w and not cur.is_empty():
+				lines.append(cur)
+				cur = []
+				cur_w = 0.0
+				part_w = 0.0
+				for ci in part.length():
+					part_w += _tw(font, part[ci], size)
+			for ci in part.length():
+				cur.append({"ch": part[ci], "gold": gold})
+			cur_w += part_w
+	if not cur.is_empty():
+		lines.append(cur)
+	return lines
+
+
+func _rich_h(lines: Array, size: int, lh: float) -> float:
+	return float(lines.size()) * lh
+
+
+func _draw_rich_center(cx: float, y: float, lines: Array, font: Font, size: int, color: Color, gold: Color, lh: float) -> void:
+	for li in lines.size():
+		var line: Array = lines[li]
+		var w := 0.0
+		for c in line:
+			w += _tw(font, c.ch, size)
+		var x := cx - w * 0.5
+		var base := y + float(li) * lh + float(size) * 0.92
+		for c in line:
+			draw_string(font, Vector2(x, base), c.ch, HORIZONTAL_ALIGNMENT_LEFT, -1, size, gold if c.gold else color)
+			x += _tw(font, c.ch, size)
+
+
+func _online_status_text(net) -> String:
+	if net.in_lobby:
+		if net.you == net.host:
+			return "Press **ENTER** (or Start Race) when everyone has joined — code **%s** · max 8 players" % net.code
+		return "Waiting for the host to start the race…"
+	return net.status
+
+
+## Shared geometry for the online panel (form or lobby): returns a layout dict with rects relative to
+## the inner content origin so measuring and drawing can never disagree.
+func _online_layout(net, panel_w: float) -> Dictionary:
+	var pad_x := 1.8 * _vmin
+	var inner_w := panel_w - pad_x * 2.0
+	var btn_s := int(round(clampf(1.65 * _vmin, 12.0, 18.0)))
+	var lbl_s := int(round(clampf(1.3 * _vmin, 10.0, 14.0)))
+	var st_s := int(round(clampf(1.3 * _vmin, 10.0, 15.0)))
+	var bh := _obtn_h(btn_s)
+	var row_gap := 1.5 * _vmin
+	var out := {"lobby": net.in_lobby, "inner_w": inner_w, "btn_s": btn_s, "lbl_s": lbl_s, "st_s": st_s, "bh": bh, "rects": {}, "h": 0.0}
+	if net.in_lobby:
+		# ROOM [CODE] heading
+		var lc_s := int(round(clampf(2.2 * _vmin, 15.0, 26.0)))
+		var code_s := int(round(float(lc_s) * 1.35))
+		var lc_h := float(code_s) * 1.15
+		out["lc_s"] = lc_s
+		out["code_s"] = code_s
+		out["lc_h"] = lc_h
+		# player pills wrapped into lines
+		var fs_p := int(round(clampf(1.5 * _vmin, 11.0, 17.0)))
+		out["fs_p"] = fs_p
+		var pill_h := float(fs_p) * 1.2 + 0.7 * _vmin
+		var gap_p := 0.6 * _vmin
+		var pills: Array = []
+		var line: Array = []
+		var lw := 0.0
+		for i in net.players.size():
+			var p: Dictionary = net.players[i]
+			var label := String(p.get("name", "PLAYER"))
+			if String(p.get("id", "")) == net.host:
+				label += " *"
+			if String(p.get("id", "")) == net.you:
+				label += " (YOU)"
+			var dot := 0.85 * float(fs_p)
+			var pw := 1.1 * _vmin * 2.0 + dot + 0.5 * _vmin + _tw(_font, label, fs_p) + 2.0
+			if not line.is_empty() and lw + gap_p + pw > inner_w:
+				pills.append(line)
+				line = []
+				lw = 0.0
+			lw += (gap_p if not line.is_empty() else 0.0) + pw
+			line.append({"i": i, "p": p, "label": label, "w": pw, "dot": dot})
+		if not line.is_empty():
+			pills.append(line)
+		out["pills"] = pills
+		out["pill_h"] = pill_h
+		out["pill_gap"] = gap_p
+		var pills_h := float(pills.size()) * pill_h + float(maxi(0, pills.size() - 1)) * gap_p
+		out["pills_h"] = pills_h
+		# hint lines
+		var hint_lines := _rich_lines(_online_status_text(net), _font, st_s, inner_w)
+		out["hint_lines"] = hint_lines
+		var st_lh := float(st_s) * 1.4
+		var hint_h := float(hint_lines.size()) * st_lh
+		out["st_lh"] = st_lh
+		# buttons row
+		var is_host: bool = net.you == net.host
+		var start_txt := "START RACE"
+		var leave_txt := "LEAVE ROOM"
+		var w_start := (_obtn_w(start_txt, btn_s) + 0.55 * float(btn_s)) if is_host else 0.0
+		var w_leave := _obtn_w(leave_txt, btn_s)
+		var gap_b := 0.9 * _vmin
+		var row_w := w_start + (gap_b if is_host else 0.0) + w_leave
+		var bx := (inner_w - row_w) * 0.5
+		var y := 0.0
+		var top := 0.0
+		y = top + lc_h + 0.8 * _vmin
+		out["pills_y"] = y
+		y += pills_h + 0.6 * _vmin + 0.9 * _vmin
+		out["hint_y"] = y
+		y += hint_h
+		y += 0.75 * _vmin
+		out["btn_y"] = y
+		var rects: Dictionary = out["rects"]
+		rects["start"] = Rect2(bx, y, w_start, bh)
+		rects["leave"] = Rect2(bx + w_start + (gap_b if is_host else 0.0), y, w_leave, bh)
+		y += bh + 0.75 * _vmin
+		out["h"] = y
+		return out
+	# ---- form
+	var inp_s := int(round(clampf(1.85 * _vmin, 13.0, 20.0)))
+	out["inp_s"] = inp_s
+	var ih := float(inp_s) * 2.1 + 2.0
+	out["ih"] = ih
+	var gap := 0.9 * _vmin
+	var name_lbl := "NAME"
+	var code_lbl := "ROOM CODE"
+	var join_txt := "JOIN ROOM"
+	var create_txt := "CREATE ROOM"
+	var back_txt := "BACK"
+	var l_name := _spaced_w(_font, name_lbl, lbl_s, 0.18)
+	var l_code := _spaced_w(_font, code_lbl, lbl_s, 0.18)
+	var name_w := float(inp_s) * 10.0 + 1.2 * float(inp_s) + 2.0
+	var code_w := float(inp_s) * 5.0 + 1.2 * float(inp_s) + 2.0
+	var bw_join := _obtn_w(join_txt, btn_s)
+	var bw_create := _obtn_w(create_txt, btn_s)
+	var bw_back := _obtn_w(back_txt, btn_s)
+	out["texts"] = {"name_lbl": name_lbl, "code_lbl": code_lbl, "join": join_txt, "create": create_txt, "back": back_txt, "name_w": name_w, "code_w": code_w}
+	var r1_w := l_name + gap + name_w
+	var r2_w := l_code + gap + code_w + gap + bw_join
+	var r3_w := bw_create + gap + bw_back
+	var r1_h := maxf(float(lbl_s) * 1.2, ih)
+	var r2_h := maxf(maxf(float(lbl_s) * 1.2, ih), bh)
+	var r3_h := bh
+	var y := 0.75 * _vmin
+	var rects: Dictionary = out["rects"]
+	var r1_x := (inner_w - r1_w) * 0.5
+	rects["name_lbl"] = Vector2(r1_x, y + r1_h * 0.5)
+	rects["name"] = Rect2(r1_x + l_name + gap, y + (r1_h - ih) * 0.5, name_w, ih)
+	y += r1_h + row_gap
+	var r2_x := (inner_w - r2_w) * 0.5
+	rects["code_lbl"] = Vector2(r2_x, y + r2_h * 0.5)
+	rects["code"] = Rect2(r2_x + l_code + gap, y + (r2_h - ih) * 0.5, code_w, ih)
+	rects["join"] = Rect2(r2_x + l_code + gap + code_w + gap, y + (r2_h - bh) * 0.5, bw_join, bh)
+	y += r2_h + row_gap
+	var r3_x := (inner_w - r3_w) * 0.5
+	rects["create"] = Rect2(r3_x, y, bw_create, bh)
+	rects["back"] = Rect2(r3_x + bw_create + gap, y, bw_back, bh)
+	y += r3_h
+	y += 0.9 * _vmin
+	var status_lines := _rich_lines(net.status, _font, st_s, inner_w)
+	out["status_lines"] = status_lines
+	var st_lh := float(st_s) * 1.4
+	out["st_lh"] = st_lh
+	out["status_y"] = y
+	y += float(status_lines.size()) * st_lh
+	out["h"] = y
+	return out
+
+
+func _online_panel_height(net, panel_w: float) -> float:
+	if net == null:
+		return 0.0
+	var lay := _online_layout(net, panel_w)
+	return 1.5 * _vmin + float(lay["h"]) + 1.2 * _vmin
+
+
+func _draw_online_panel(x: float, y: float, panel_w: float) -> void:
+	var net = main.net
+	if net == null:
+		return
+	_online_rects.clear()
+	var lay := _online_layout(net, panel_w)
+	var total_h := _online_panel_height(net, panel_w) + 2.0
+	# #online-panel: rgba(6,8,18,.6), 1px rgba(255,255,255,.14), radius 1vmin
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(6.0 / 255.0, 8.0 / 255.0, 18.0 / 255.0, 0.60)
+	sb.border_color = Color(1, 1, 1, 0.14)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(int(round(1.0 * _vmin)))
+	draw_style_box(sb, Rect2(x, y, panel_w, total_h))
+	var ox := x + 1.8 * _vmin
+	var oy := y + 1.5 * _vmin
+	var inner_w: float = lay["inner_w"]
+	var cx := ox + inner_w * 0.5
+	var rects: Dictionary = lay["rects"]
+	var btn_s: int = lay["btn_s"]
+	var caret_on: bool = int(_t * 2.0) % 2 == 0
+	if lay["lobby"]:
+		# ROOM [CODE]
+		var lc_s: int = lay["lc_s"]
+		var code_s: int = lay["code_s"]
+		var lc_h: float = lay["lc_h"]
+		var room_w := _spaced_w(_font, "ROOM", lc_s, 0.14)
+		var code_txt := _spaced_w(_font, net.code, code_s, 0.28)
+		var tot := room_w + 0.3 * float(code_s) + code_txt
+		var base := oy + lc_h * 0.62
+		_spaced(_font, cx - tot * 0.5, base, "ROOM", lc_s, Color(1, 1, 1), 0.14, 0)
+		_spaced(_font, cx - tot * 0.5 + room_w + 0.3 * float(code_s), base, net.code, code_s, GOLD, 0.28, 0)
+		# player pills
+		var fs_p: int = lay["fs_p"]
+		var pill_h: float = lay["pill_h"]
+		var gap_p: float = lay["pill_gap"]
+		var pills: Array = lay["pills"]
+		var py: float = oy + float(lay["pills_y"])
+		for line in pills:
+			var lw := 0.0
+			for it in line:
+				lw += float(it["w"]) + (gap_p if it != line[0] else 0.0)
+			var px := cx - lw * 0.5
+			for it in line:
+				var i: int = it["i"]
+				var p: Dictionary = it["p"]
+				var pw: float = it["w"]
+				var pr := Rect2(px, py, pw, pill_h)
+				var me: bool = String(p.get("id", "")) == net.you
+				var psb := StyleBoxFlat.new()
+				psb.bg_color = Color(1.0, 0.847, 0.227, 0.18) if me else Color(1, 1, 1, 0.07)
+				psb.set_corner_radius_all(int(round(pill_h * 0.5)))
+				draw_style_box(psb, pr)
+				var dot: float = it["dot"]
+				var rcy := py + pill_h * 0.5
+				draw_circle(Vector2(px + 1.1 * _vmin + dot * 0.5, rcy), dot * 0.5, net.net_color(i))
+				var tbase := rcy + (_font.get_ascent(fs_p) - _font.get_descent(fs_p)) * 0.5
+				draw_string(_font, Vector2(px + 1.1 * _vmin + dot + 0.5 * _vmin, tbase), String(it["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, fs_p, Color(1, 1, 1))
+				px += pw + gap_p
+			py += pill_h + gap_p
+		# hint
+		var st_s: int = lay["st_s"]
+		var st_lh: float = lay["st_lh"]
+		_draw_rich_center(cx, oy + float(lay["hint_y"]), lay["hint_lines"], _font, st_s, GRAY, GOLD, st_lh)
+		# buttons
+		var by: float = oy + float(lay["btn_y"])
+		var is_host: bool = net.you == net.host
+		if is_host:
+			var sr: Rect2 = rects["start"]
+			sr.position = Vector2(ox + sr.position.x, by)
+			_online_rects["start"] = sr
+			_draw_obtn(sr, "START RACE", btn_s, _online_focus == "start", true)
+		var lr: Rect2 = rects["leave"]
+		lr.position = Vector2(ox + lr.position.x, by)
+		_online_rects["leave"] = lr
+		_draw_obtn(lr, "LEAVE ROOM", btn_s, _online_focus == "leave")
+	else:
+		var inp_s: int = lay["inp_s"]
+		var lbl_s: int = lay["lbl_s"]
+		var texts: Dictionary = lay["texts"]
+		var R := func(id: String) -> Rect2:
+			var r: Rect2 = rects[id]
+			return Rect2(ox + r.position.x, oy + r.position.y, r.size.x, r.size.y)
+		var name_r: Rect2 = R.call("name")
+		var code_r: Rect2 = R.call("code")
+		var join_r: Rect2 = R.call("join")
+		var create_r: Rect2 = R.call("create")
+		var back_r: Rect2 = R.call("back")
+		_online_rects["name"] = name_r
+		_online_rects["code"] = code_r
+		_online_rects["join"] = join_r
+		_online_rects["create"] = create_r
+		_online_rects["back"] = back_r
+		var nl: Vector2 = rects["name_lbl"]
+		_spaced(_font, ox + nl.x, oy + nl.y + float(lbl_s) * 0.35, String(texts["name_lbl"]), lbl_s, GRAY, 0.18, 0)
+		_draw_online_input(name_r, net.name_input, "PLAYER", inp_s, _online_focus == "name", caret_on)
+		var cl: Vector2 = rects["code_lbl"]
+		_spaced(_font, ox + cl.x, oy + cl.y + float(lbl_s) * 0.35, String(texts["code_lbl"]), lbl_s, GRAY, 0.18, 0)
+		_draw_online_input(code_r, net.code_input, "ABCD", inp_s, _online_focus == "code", caret_on)
+		_draw_obtn(join_r, String(texts["join"]), btn_s, _online_focus == "join")
+		_draw_obtn(create_r, String(texts["create"]), btn_s, _online_focus == "create")
+		_draw_obtn(back_r, String(texts["back"]), btn_s, _online_focus == "back")
+		var st_s: int = lay["st_s"]
+		var st_lh: float = lay["st_lh"]
+		_draw_rich_center(cx, oy + float(lay["status_y"]), lay["status_lines"], _font, st_s, GRAY, GOLD, st_lh)
 
 
 ## "PRESS [KEY] REST" line with kbd chip; returns the clickable rect
@@ -568,6 +1142,9 @@ func _fmt_int(n: int) -> String:
 
 
 func _draw_result() -> void:
+	var net = main.net
+	var online: bool = net != null and net.racing
+	var n_total: int = main.total_racers()
 	var vmin := _vmin
 	var px := 4.2 * vmin
 	var ptop := 3.6 * vmin
@@ -603,10 +1180,15 @@ func _draw_result() -> void:
 		stat_lines.append(cur)
 	var stats_h := float(stat_lines.size()) * stat_row_h
 	var rows: Array = []
-	for a in main.rivals.rivals:
-		rows.append({"name": a.name, "color": a.color, "time": a.finish, "me": false})
-	rows.append({"name": "YOU", "color": Color("8e1420"), "time": main.finish_time, "me": true})
-	rows.sort_custom(func(a, b): return float(a.time) < float(b.time))
+	if online:
+		# live standings: other humans may still be finishing (web renderOnlineResultTable)
+		for st in net.sorted_standings():
+			rows.append({"name": st.name, "color": net.net_color(int(st.slot)), "time": float(st.fin), "me": bool(st.me)})
+	else:
+		for a in main.rivals.rivals:
+			rows.append({"name": a.name, "color": a.color, "time": a.finish, "me": false})
+		rows.append({"name": "YOU", "color": Color("8e1420"), "time": main.finish_time, "me": true})
+		rows.sort_custom(func(a, b): return float(a.time) < float(b.time))
 	var table_w: float = minf(560.0, inner_w)
 	var trow_h := float(row_s) * 2.05
 	var table_h := trow_h * float(rows.size())
@@ -629,16 +1211,17 @@ func _draw_result() -> void:
 	var nsize := big_s
 	var nw := _tw(_font_i, num_txt, nsize) * 1.1
 	var sw := _tw(_font_i, suf_txt, int(round(float(nsize) * 0.46))) * 1.1
-	var div_w := _tw(_font, "/8", int(round(float(nsize) * 0.42)))
+	var total_txt := "/%d" % n_total
+	var div_w := _tw(_font, total_txt, int(round(float(nsize) * 0.42)))
 	var group_w := nw + sw + 0.02 * float(nsize) + div_w
 	var gx := pos_x - group_w * 0.5
 	var base_b := y + float(small_s) * 1.3 + float(nsize) * 0.76
 	_italic(gx, base_b, num_txt, nsize, GOLD)
 	_italic(gx + nw + 0.02 * float(nsize), base_b - float(nsize) * 0.30, suf_txt, int(round(float(nsize) * 0.46)), GOLD)
-	draw_string(_font, Vector2(gx + nw + sw + 0.04 * float(nsize), base_b), "/8", HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(float(nsize) * 0.42)), GRAY)
+	draw_string(_font, Vector2(gx + nw + sw + 0.04 * float(nsize), base_b), total_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(float(nsize) * 0.42)), GRAY)
 	var times: Array = [
 		["TIME", main.fmt_time(main.finish_time)],
-		["BEST", main.fmt_time(main.best_time) + (" ★" if main.new_best else "")],
+		["BEST", "—" if online else (main.fmt_time(main.best_time) + (" ★" if main.new_best else ""))],
 		["SCORE", _fmt_int(main.score)],
 	]
 	var tx := pos_x + group_w * 0.5 + 4.5 * vmin
@@ -686,4 +1269,13 @@ func _draw_result() -> void:
 		draw_string(_font, Vector2(t_x0 + table_w - 0.9 * vmin - tm_w, base), tm_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, row_s, Color("cfd6de"))
 		draw_line(Vector2(t_x0 + 0.9 * vmin, ry + trow_h), Vector2(t_x0 + table_w - 0.9 * vmin, ry + trow_h), Color(1, 1, 1, 0.07), 1.0)
 	y += table_h + 2.4 * vmin
-	_res_start_rect = _draw_prompt(cx, y, start_h, "ENTER", "TO RACE AGAIN", start_s, kbd_s, _blink())
+	if online:
+		# online: no solo restart prompt; host can restart via the relay, guests wait (web #res-online-hint)
+		var hint := ("ENTER — RACE AGAIN" if net.you == net.host else "WAITING FOR HOST") + "  ·  ESC — LEAVE ROOM"
+		var hs := int(round(clampf(1.45 * vmin, 11.0, 16.0)))
+		var hw := _spaced_w(_font, hint, hs, 0.22)
+		var hy := y + start_h * 0.5
+		_spaced(_font, cx, hy + float(hs) * 0.35, hint, hs, DIM, 0.22, 1)
+		_res_start_rect = Rect2(cx - hw * 0.5 - 1.0 * vmin, y, hw + 2.0 * vmin, start_h)
+	else:
+		_res_start_rect = _draw_prompt(cx, y, start_h, "ENTER", "TO RACE AGAIN", start_s, kbd_s, _blink())
