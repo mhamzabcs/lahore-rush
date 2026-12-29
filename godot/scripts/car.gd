@@ -57,7 +57,8 @@ const K_YAW_HB := 28.0
 const K_YAW_AIR := 2.0
 const K_YAW_KICK_DECAY := 3.5
 const KICK_MAX := 2.2
-const STEER_RATE := 12.0
+const STEER_RATE := 35.0 # front-wheel attack; with Main.STEER_INPUT_RATE 35 reaches 63% in ~58 ms total
+const STEER_RETURN_RATE := 12.0 # front-wheel return-to-centre stays as gentle as before
 const K_AIR_ATT := 1.8
 const K_GROUND_ATT := 1.5
 const GRIP_USE := 1.0
@@ -492,7 +493,9 @@ func _substep(dt: float) -> void:
 	var yaw_max := yaw_base * hb_mul * (1.0 if grounded_now else 0.28)
 	var yaw_des := -in_steer * yaw_max * (-1.0 if vF < 0.0 else 1.0) + (_spin_kick if _disturb_t > 0.0 else 0.0)
 	var max_angle := minf(STEER_MAX, atan(WHEELBASE * hb_mul * (yaw_base / avF if avF > 1.0 else curve)))
-	_steer_angle += (-in_steer * max_angle - _steer_angle) * (1.0 - exp(-STEER_RATE * dt))
+	var steer_target := -in_steer * max_angle
+	var steer_k := STEER_RATE if (absf(steer_target) > absf(_steer_angle) or steer_target * _steer_angle < 0.0) else STEER_RETURN_RATE
+	_steer_angle += (steer_target - _steer_angle) * (1.0 - exp(-steer_k * dt))
 
 	# ---- engine / brakes / reverse (drive is cut while a shift is in progress)
 	var engine_total := 0.0

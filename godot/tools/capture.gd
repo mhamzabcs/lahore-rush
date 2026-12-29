@@ -43,6 +43,20 @@ func _run() -> void:
 	var switch_frame := int(args[3]) if args.size() > 3 else -1
 	var stage2 := _parse_actions(args[4] if args.size() > 4 else "")
 
+	var want_size := Vector2i.ZERO
+	if args.size() > 10:
+		var sz_s := String(args[10]).to_lower()
+		if sz_s.contains("x"):
+			var parts := sz_s.split("x")
+			if parts.size() == 2 and parts[0].is_valid_int() and parts[1].is_valid_int():
+				want_size = Vector2i(int(parts[0]), int(parts[1]))
+	if want_size != Vector2i.ZERO:
+		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true)
+		root.size = want_size
+		DisplayServer.window_set_size(want_size)
+		await process_frame
+		await process_frame
+
 	var packed := load("res://scenes/main.tscn") as PackedScene
 	if packed == null:
 		printerr("capture: could not load res://scenes/main.tscn")

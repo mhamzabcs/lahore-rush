@@ -473,6 +473,106 @@ truck are clearly Pakistani, all of them still move, crash and light up as befor
 slower.
 ```
 
+## Prompt 10: input lag and buildings on the road
+
+Reported by the user while playing full screen on a 3024x1964 MacBook Pro display.
+
+```text
+A. Input feels laggy.
+Known so far: every frame time in this pack was measured at 1280x720, but full screen renders the 3D
+view at the display's full pixel size, about 6.5 times as many pixels, with no render scale set.
+On top of that, steering is smoothed twice in a row at rate 12 (main.gd _steer, then car.gd
+_steer_angle), which adds well over 0.1 s before the car answers.
+1. Measure first: perf.gd in a window that renders 3024x1890 pixels, both maps, S=300 and one busy
+   spot, on battery and noting power state. Report median and 95th percentile. Extend perf.gd with an
+   optional size argument that keeps the old usage working.
+2. Set the 3D render scale automatically from the window's real pixel size, at start and on every
+   resize or full-screen change, so the 3D view costs about the same at any window size. The HUD and
+   text stay at full resolution. Try the scaling modes this Godot version offers on Metal (FSR 1,
+   MetalFX spatial, bilinear) and choose by picture and cost; no temporal mode that adds delay or
+   ghosting. Neon signs, the wet road and rain must stay crisp. Compatibility uses bilinear.
+   Mirror and screen-space shader code that uses SCREEN_UV, FRAGCOORD or viewport size (wet road,
+   tree dither, grain) must still line up at any scale.
+   Target full screen: median 12 ms or less and 95th percentile under 16 ms, so it holds 60 fps.
+3. Look for frames spikes too: shader compile hitches, first-use loads, per-frame script cost.
+4. Check frame queueing (rendering_device/vsync frame queue size, swapchain images) and use the
+   lowest-delay setting that does not drop frames.
+5. Steering: remove the doubled delay. Raise the first smoothing so a key press reaches 63 percent of
+   the front wheel's target angle in at most about 90 ms in total, without making the car twitchy at speed
+   or changing top steering angle, grip or physics. Throttle and brake stay immediate.
+   Report the time from key press to 63 percent of steering, before and after.
+
+B. Buildings stand on the road.
+At Rahbar about S=561, 24 m before the left turn into Main Boulevard, a brown building stands on the
+carriageway. Buildings in _build_buildings_and_signs() (main rows, side-street rows and the closing
+blocks) are placed from their own stretch of road only; nothing checks whether the box lands on another
+stretch at a bend, U-turn, roundabout or side street. The web build has this check: see nearRoad() and
+onArm() in src/10_world.js. It was never ported.
+1. Write a check that samples each building's whole footprint against the full road width, pavements
+   included, of the entire route, the roundabout paths and the side-street arms (except the arm a row
+   belongs to, beside it). Different heights count as separate only where a flyover or underpass
+   really passes above or below.
+2. List every offending building on both maps before the fix (S, side or arm, overlap in metres).
+3. Fix with the least change: reduce the depth or width, or push it back along its own normal; drop it
+   if it still overlaps. Keep every _rng call in the same order so the rest of the city is unchanged.
+   Its signs, facade parts, neon tubes, pools and roof items must follow or go with it: nothing may
+   float. No open gap showing emptiness behind the street: if dropping leaves a hole, fill it with a
+   building that fits, using a separate RNG.
+4. Do the same check for trees, lamps, carts, shelters, billboards and signs standing on a carriageway,
+   and fix those in the same way.
+5. Add tests/road_clear_test.gd: fails if any building or prop footprint overlaps a carriageway on
+   either map.
+```
+
+## Prompt 12: monsoon night sky and natural light
+
+Target: row A of godot/captures/refs/board_night.png, chosen by the user. The real photos set the mood;
+the painted game picture is only a rough guide. The user's words: "there is no natural light of the
+night, no natural sky. Everything feels off."
+
+```text
+Causes found: the sky is a two-colour gradient with no clouds although it rains; ambient light is one
+flat colour from every direction, so shapes do not read; about half of the picture is close to black
+(below 25 of 255); lamps show a beam but hardly light the road, people and walls below them; the peach
+haze does not match the violet sky, so far buildings and the tan land forms look like flat cut-outs.
+
+1. Sky (night_sky.gdshader): low, heavy monsoon cloud with real structure. Two layers of tiling noise
+   from one small texture made in code, projected on a flat cloud plane so it flattens to the horizon,
+   drifting slowly. Lit from below by the city: warm orange-brown near the horizon and over the busy
+   parts, falling to dark slate blue overhead. A few thinner places with a faint, cool moon glow behind
+   the cloud, no hard moon disc, no stars. No banding: add a little dither. Clouds must not swim or
+   pop, and must stay calmer than the neon. An occasional soft distant lightning flicker inside the
+   cloud, every 25 to 60 s, no thunder needed, off when reduced motion is on.
+   Drifting clouds must not rebuild the sky's reflection map every frame: keep the reflection pass
+   static, with colours that match the new sky.
+2. Sky light: replace the flat ambient with a cheap directional one: cool slate from above, warm city
+   bounce from the sides and below, so tops, sides and undersides differ. Use the sky or a hemisphere
+   term, whichever is cheaper, and apply the same to the unshaded materials (trees, people) so
+   everything belongs to one night. The moon light becomes a soft, dim, cool key from the direction of
+   the moon glow in the sky.
+3. Lamps really light things: a visible warm pool on road, pavement, lower walls, cars and people near a
+   lamp, fading naturally. Keep the number of real lights as it is; widen or raise the existing ones
+   and use the baked glow pools and shader terms for the rest. Neon spills a little onto the pavement
+   and neighbouring walls. Nothing may look like a sticker with a hard edge.
+4. Haze: one colour family with the sky's horizon at every distance and direction, thinner near, so far
+   buildings fade into the cloud glow instead of being cut out. Same colours in the wet-road mirror.
+   Give the flat tan land forms near Old City S=1200 a proper dark material that takes the haze.
+   Where the view between buildings is open to a bare horizon (Rahbar S=585 after buildings were cleared
+   off the road, and the roundabout at S=6642), show a low, hazy far skyline with a few lit windows,
+   cheap and well behind the road, so no direction looks empty. Add turn_585 and ring_6642 to the captures.
+5. Darkness: at most about 25 percent of the pixels below 25 of 255 at the capture spots, HUD excluded,
+   without going grey or milky. Real blacks remain under cars and in doorways. Neon stays the brightest
+   and most colourful thing, the road stays wet and mirror-like, the car stays rich red. No blue flood.
+6. Compatibility renderer (web): the same sky and a matching ambient, without volumetric fog.
+
+Work in this order, and after each step capture and compare with row A before going on. Make up to
+three rounds on the whole picture at the end. Judge it as a driver would: does it feel like a real
+rainy night in Lahore?
+
+Done when: the sky reads as monsoon cloud at first glance, shapes are readable away from neon, lamps
+light the street, near and far belong together, and full-screen speed is within 0.3 ms of before.
+```
+
 ---
 
 ## References

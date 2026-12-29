@@ -37,7 +37,7 @@ const OPTIONS := ["rahbar", "city"]
 
 func _ready() -> void:
 	name = "Overlays"
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_font = SystemFont.new()

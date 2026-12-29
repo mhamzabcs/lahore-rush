@@ -30,12 +30,7 @@ var net # Node with scripts/net.gd (online rooms over ../server.js)
 var wind_fx # MeshInstance3D with scripts/wind_fx.gd (slipstream ribbons on the car)
 var skids # Node3D with scripts/skids.gd (tyre marks)
 var speed_fx # Control with scripts/hud_fx.gd (screen-space speed streaks / nitro burst)
-var screen_fx: ColorRect # film grain + slight chromatic edge, drawn below every HUD layer
-var _screen_fx_mat: ShaderMaterial
-var _screen_fx_time := 0.0
-var _screen_fx_reduce_motion := false
-var _screen_fx_last_frame := -1
-var _screen_fx_last_chroma := -1.0
+var screen_fx: ColorRect # vignette + film grain, drawn below every HUD layer
 var fuel := 100.0
 var start_s_override := -1.0 # capture/debug: spawn further down the route (underpass 1063, flyover 5460)
 var seed_override := -1
@@ -94,6 +89,12 @@ var _now := 0.0
 
 var _long := 1.0 # web LONG = min(1, 3400 / L): fuel burn/refuel scale on long routes
 var _steer := 0.0
+const STEER_INPUT_RATE := 35.0 # fast attack: key press -> 63% front wheel target in ~58 ms total (120 Hz)
+const STEER_RELEASE_RATE := 12.0 # original gentle return-to-centre, keeps high-speed corrections calm
+const RENDER_PIXELS: Array[float] = [1920.0 * 1200.0, 1600.0 * 1000.0, 1440.0 * 900.0, 1280.0 * 720.0]
+var _render_step := 1
+var _gpu_ms := 0.0
+var _gpu_wait := 4.0 # let shaders and buffers settle before judging
 var _jump_cool := 0.0
 var _was_boosting := false
 var _last_count := -1
@@ -107,6 +108,10 @@ var rush := 0.0
 
 
 func _ready() -> void:
+	var root_vp := get_tree().root
+	if not root_vp.size_changed.is_connected(_on_viewport_size_changed):
+		root_vp.size_changed.connect(_on_viewport_size_changed)
+	_apply_render_scale()
 	_build_environment()
 	_build_moon()
 	_build_city()
@@ -149,6 +154,47 @@ func _ready() -> void:
 
 func MAP_NAME() -> String:
 	return selected_map
+
+
+# ============================================================ render scale (full-res HUD, 3D budget)
+
+func _on_viewport_size_changed() -> void:
+	_apply_render_scale()
+
+
+## The 3D view renders a fixed number of pixels at any window size; HUD and text stay at full
+## resolution. RENDER_PIXELS is the quality ladder: if the GPU cannot keep up (battery, heat, slower
+## Mac) the view drops one step, and it climbs back only outside a race, where a hitch is harmless.
+func _apply_render_scale() -> void:
+	var vp := get_viewport()
+	var sz := vp.get_visible_rect().size
+	if sz.x <= 0.0 or sz.y <= 0.0:
+		return
+	# FSR 1 keeps edges clean at this scale for about 0.5 ms; no temporal mode, so no added delay
+	var fsr := RenderingServer.get_current_rendering_method() == "forward_plus"
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if fsr else Viewport.SCALING_3D_MODE_BILINEAR
+	vp.fsr_sharpness = 0.6
+	vp.scaling_3d_scale = clampf(sqrt(RENDER_PIXELS[_render_step] / (sz.x * sz.y)), 0.25, 1.0)
+	RenderingServer.viewport_set_measure_render_time(vp.get_viewport_rid(), true)
+
+
+func _watch_gpu(delta: float) -> void:
+	var ms := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+	if world != null and world._refl_vp != null:
+		ms += RenderingServer.viewport_get_measured_render_time_gpu(world._refl_vp.get_viewport_rid())
+	_gpu_ms = lerpf(_gpu_ms, ms, 1.0 - exp(-delta * 1.5))
+	_gpu_wait -= delta
+	if _gpu_wait > 0.0 or get_viewport().scaling_3d_scale >= 1.0 and _render_step == 0:
+		return
+	var step := _render_step
+	if _gpu_ms > 15.5:
+		step = mini(step + 1, RENDER_PIXELS.size() - 1)
+	elif _gpu_ms < 11.0 and race_state != "race":
+		step = maxi(step - 1, 0)
+	if step != _render_step:
+		_render_step = step
+		_gpu_wait = 3.0
+		_apply_render_scale()
 
 
 # ============================================================ scene assembly
@@ -200,9 +246,8 @@ func _build_environment() -> void:
 		env.fog_density = 0.0022
 		env.fog_sky_affect = 0.0 # keep the fog from tinting the sky
 		env.volumetric_fog_enabled = false
-	# subtle finishing grade: contrast and a little saturation, no LUT. The same grade is folded
-	# into the screen_fx pass (one post pass instead of two); keep these values in sync.
-	env.adjustment_enabled = false
+	# subtle finishing grade: contrast and a little saturation, applied inside the tonemap pass
+	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.05
 	env.adjustment_saturation = 1.08
 	env.adjustment_brightness = 1.0
@@ -371,10 +416,6 @@ func _build_hud() -> void:
 	layer.layer = 10
 	add_child(layer)
 
-	var vig := Control.new()
-	vig.set_script(load("res://scripts/hud_vignette.gd"))
-	layer.add_child(vig)
-
 	var sfx := Control.new()
 	sfx.set_script(load("res://scripts/hud_fx.gd"))
 	layer.add_child(sfx)
@@ -415,49 +456,21 @@ func _build_hud() -> void:
 
 
 func _build_screen_fx() -> void:
-	# One full-screen finishing pass: fine film grain + very slight chromatic edge that grows
-	# with speed and nitro. Layer 5 sits above the 3D view and below every HUD layer (10/20).
-	_screen_fx_reduce_motion = DisplayServer.accessibility_should_reduce_animation()
+	# Layer 5 sits above the 3D view and below every HUD layer (10/20).
 	var layer := CanvasLayer.new()
 	layer.name = "ScreenFX"
 	layer.layer = 5
 	add_child(layer)
 	screen_fx = ColorRect.new()
-	screen_fx.name = "GrainChroma"
-	screen_fx.color = Color(1, 1, 1, 1)
+	screen_fx.name = "VignetteGrain"
 	screen_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	screen_fx.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_screen_fx_mat = ShaderMaterial.new()
-	_screen_fx_mat.shader = load("res://shaders/screen_fx.gdshader")
-	_screen_fx_mat.set_shader_parameter("grain_amount", 0.0 if _screen_fx_reduce_motion else 0.0113)
-	_screen_fx_mat.set_shader_parameter("chroma_px", 0.0)
-	_screen_fx_mat.set_shader_parameter("time", 0.0)
-	screen_fx.material = _screen_fx_mat
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/screen_fx.gdshader")
+	if DisplayServer.accessibility_should_reduce_animation():
+		mat.set_shader_parameter("grain_amount", 0.0)
+	screen_fx.material = mat
 	layer.add_child(screen_fx)
-
-
-func _update_screen_fx(delta: float) -> void:
-	if _screen_fx_mat == null:
-		return
-	if _screen_fx_reduce_motion:
-		# Respect the OS reduced-motion preference: keep the grade, no moving grain or chromatic edge.
-		return
-	_screen_fx_time += delta
-	var kmh: float = absf(car.v_f) * 3.6 if car != null else 0.0
-	var speed_k := clampf((kmh - 45.0) / 155.0, 0.0, 1.0)
-	var boost_k := 1.0 if (car != null and car.in_boost) else 0.0
-	# peak ~1.6 px radial fringe at the far corners at nitro top speed; centre stays untouched.
-	# With nearest sampling an offset below 0.5 px samples the same texel, so gate it off early.
-	var chroma := 0.25 + speed_k * 0.95 + boost_k * 0.45
-	if chroma < 0.5:
-		chroma = 0.0
-	if chroma != _screen_fx_last_chroma:
-		_screen_fx_last_chroma = chroma
-		_screen_fx_mat.set_shader_parameter("chroma_px", chroma)
-	var frame := int(floor(_screen_fx_time * 24.0))
-	if frame != _screen_fx_last_frame:
-		_screen_fx_last_frame = frame
-		_screen_fx_mat.set_shader_parameter("time", _screen_fx_time)
+	screen_fx.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
 
 func _build_gantry_labels() -> void:
@@ -1075,7 +1088,8 @@ func _physics_process(delta: float) -> void:
 	var hb: bool = race_state == "countdown" or race_state == "title" or (live and Input.is_action_pressed("handbrake"))
 	var want_nitro := live and Input.is_action_pressed("nitro")
 
-	_steer = JRUtil.damp(_steer, steer_in, 12.0, delta)
+	var steer_rate := STEER_INPUT_RATE if (absf(steer_in) > absf(_steer) or steer_in * _steer < 0.0) else STEER_RELEASE_RATE
+	_steer = JRUtil.damp(_steer, steer_in, steer_rate, delta)
 	_jump_cool = maxf(0.0, _jump_cool - delta)
 	var boosting: bool = want_nitro and fuel > 0.6 and car.v_f > 4.0 and thr > 0.0 and brk <= 0.0
 
@@ -1149,6 +1163,7 @@ func _physics_process(delta: float) -> void:
 # ============================================================ per-frame (render rate): sim ticks + audio + HUD refs
 
 func _process(delta: float) -> void:
+	_watch_gpu(delta)
 	_now += delta
 	# HUD hidden on the title screen (web #hud.hidden)
 	var show_hud: bool = race_state != "title"
@@ -1188,4 +1203,3 @@ func _process(delta: float) -> void:
 		var drifting: bool = car.grounded and absf(car.v_f) > 6.0 and ((car.in_handbrake and absf(car.v_f) > 5.0) or absf(car.v_lat_left) > 3.2)
 		var rear_pos: Vector3 = car.get_global_transform_interpolated() * Vector3(0.0, -0.12, 1.5)
 		effects.set_drift_smoke(drifting, rear_pos)
-	_update_screen_fx(delta)

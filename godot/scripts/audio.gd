@@ -13,6 +13,15 @@ const V8_GAIN := 0.46
 const V8_RIVAL_GAIN := 1.1
 const GEAR_TOPS := [30.0, 56.0, 85.0, 117.0, 153.0, 240.0]
 const SR := 22050
+const CRASH_DIR := "res://assets/audio/sfx/"
+const CRASH_LIGHT_FILES := ["crash_light_1.wav", "crash_light_2.wav"]
+const CRASH_MEDIUM_FILES := ["crash_medium_1.wav", "crash_medium_2.wav"]
+const CRASH_HEAVY_FILES := ["crash_heavy_glass.wav", "crash_heavy_metal_1.wav", "crash_heavy_metal_2.wav", "crash_heavy_metal_3.wav"]
+const SCRAPE_LOOP_FILE := "scrape_loop.wav"
+const CRASH_LIGHT_MAX := 0.48 # power below this: light metal bump
+const CRASH_MEDIUM_MAX := 0.88 # below this: medium crash; above: heavy (glass / loud metal)
+const CRASH_MIN_GAP := 0.075 # seconds between crash triggers (pile-up rate limit)
+const SCRAPE_CONTACT_HOLD := 0.20 # seconds after last scrape() call that contact counts as active
 
 var muted := false
 var _paused := false
@@ -24,6 +33,17 @@ var _sfx_pool: Array[AudioStreamPlayer] = []
 var _voice_streams := {}
 var _voice: AudioStreamPlayer
 var _sfx := {} # name -> AudioStream
+var _crash_clips := {"light": [], "medium": [], "heavy": []}
+var _crash_players: Array[AudioStreamPlayer] = []
+var _crash_last_key := ""
+var last_crash_clip := "" # test/inspection: last chosen clip key (category:index)
+var _crash_last_t := -99.0
+var _scrape_stream: AudioStream
+var _scrape_player: AudioStreamPlayer
+var _scrape_cur := 0.0
+var _scrape_pitch := 1.0
+var _scrape_speed := 0.0
+var _scrape_last_call := -99.0
 var _ped_stream: AudioStream
 var _ped_last_t := -9.0
 var _t := 0.0
@@ -37,9 +57,11 @@ func _ready() -> void:
 	name = "Audio"
 	_setup_buses()
 	_load_recordings()
+	_load_crash_assets()
 	_build_v8_banks()
 	_build_layers()
 	_build_sfx()
+	_build_crash_and_scrape_players()
 	_voice = AudioStreamPlayer.new()
 	_voice.bus = "SFX"
 	add_child(_voice)
@@ -84,6 +106,11 @@ func _setup_buses() -> void:
 			rev.dry = 1.0
 			rev.spread = 0.8
 			AudioServer.add_bus_effect(idx, rev)
+			var lim := AudioEffectHardLimiter.new()
+			lim.ceiling_db = -1.0
+			lim.release = 0.08
+			lim.pre_gain_db = 0.0
+			AudioServer.add_bus_effect(idx, lim)
 		else:
 			_amb_idx = idx
 
@@ -109,6 +136,42 @@ func _load_recordings() -> void:
 		if st != null:
 			_voice_streams[clip] = st
 	_ped_stream = _load_music("res://assets/audio/sfx/infantry_dying.mp3", false)
+
+
+func _load_crash_assets() -> void:
+	_crash_clips = {"light": [], "medium": [], "heavy": []}
+	for nm in CRASH_LIGHT_FILES:
+		var st := load(CRASH_DIR + nm) as AudioStream
+		if st != null:
+			_crash_clips["light"].append(st)
+	for nm in CRASH_MEDIUM_FILES:
+		var st2 := load(CRASH_DIR + nm) as AudioStream
+		if st2 != null:
+			_crash_clips["medium"].append(st2)
+	for nm in CRASH_HEAVY_FILES:
+		var st3 := load(CRASH_DIR + nm) as AudioStream
+		if st3 != null:
+			_crash_clips["heavy"].append(st3)
+	_scrape_stream = load(CRASH_DIR + SCRAPE_LOOP_FILE) as AudioStream
+	if _scrape_stream is AudioStreamWAV:
+		var w := _scrape_stream as AudioStreamWAV
+		w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		w.loop_begin = 0
+		w.loop_end = int(round(w.get_length() * float(w.mix_rate)))
+
+
+func _build_crash_and_scrape_players() -> void:
+	for i in 3:
+		var p := AudioStreamPlayer.new()
+		p.bus = "SFX"
+		p.volume_db = -80.0
+		add_child(p)
+		_crash_players.append(p)
+	_scrape_player = AudioStreamPlayer.new()
+	_scrape_player.bus = "SFX"
+	_scrape_player.stream = _scrape_stream
+	_scrape_player.volume_db = -80.0
+	add_child(_scrape_player)
 
 
 func _build_v8_banks() -> void:
@@ -217,12 +280,6 @@ func _gen_sfx(seconds: float, kind: String) -> AudioStreamWAV:
 		var x := randf_range(-1.0, 1.0)
 		var v := 0.0
 		match kind:
-			"crash":
-				lp1 += lp_a1 * (x - lp1)
-				lp2 += lp_a2 * (x - lp2)
-				v = lp1 * 1.4 * exp(-t * 9.0) + (x - lp2) * 0.35 * exp(-t * 16.0) + sin(TAU * 62.0 * t) * 0.75 * exp(-t * 11.0) + sin(TAU * 1300.0 * t) * 0.14 * exp(-t * 18.0)
-			"scrape":
-				v = (x - lp2) * 0.65 * sin(PI * u) * (0.7 + 0.3 * sin(TAU * 37.0 * t))
 			"land":
 				lp1 += lp_a1 * (x - lp1)
 				v = lp1 * 1.6 * exp(-t * 16.0) + sin(TAU * 72.0 * t) * 0.6 * exp(-t * 15.0)
@@ -256,8 +313,7 @@ func _gen_sfx(seconds: float, kind: String) -> AudioStreamWAV:
 
 
 func _build_sfx() -> void:
-	_sfx["crash"] = _gen_sfx(0.5, "crash")
-	_sfx["scrape"] = _gen_sfx(0.22, "scrape")
+	# crash and scrape are recorded clips (see _load_crash_assets / crash / scrape)
 	_sfx["land"] = _gen_sfx(0.24, "land")
 	_sfx["jump"] = _gen_sfx(0.26, "jump")
 	_sfx["shift_cut"] = _gen_sfx(0.13, "shift_cut")
@@ -326,11 +382,71 @@ func shift_engage(up: bool, gear: int) -> void:
 
 
 func crash(power: float) -> void:
-	_play_stream(_sfx["crash"], linear_to_db(clampf(0.18 + 0.8 * power, 0.05, 1.1)), randf_range(0.9, 1.12))
+	power = clampf(power, 0.0, 1.4)
+	if _t - _crash_last_t < CRASH_MIN_GAP:
+		return
+	_crash_last_t = _t
+	var cat := "light" if power < CRASH_LIGHT_MAX else ("medium" if power < CRASH_MEDIUM_MAX else "heavy")
+	var clips: Array = _crash_clips[cat]
+	if clips.is_empty():
+		return
+	var pick := int(floor(randf() * float(clips.size()))) % clips.size()
+	var key := "%s:%d" % [cat, pick]
+	var tries := 0
+	while key == _crash_last_key and tries < 16:
+		pick = (pick + 1) % clips.size()
+		key = "%s:%d" % [cat, pick]
+		tries += 1
+	_crash_last_key = key
+	last_crash_clip = key
+	var player: AudioStreamPlayer = null
+	for p in _crash_players:
+		if not p.playing:
+			player = p
+			break
+	if player == null:
+		return
+	var gain := clampf(0.22 + 0.62 * power, 0.18, 0.95)
+	var db := linear_to_db(gain) + randf_range(-0.6, 0.6)
+	player.stream = clips[pick]
+	player.volume_db = db
+	player.pitch_scale = randf_range(0.94, 1.06)
+	player.play()
 
 
 func scrape(speed: float) -> void:
-	_play_stream(_sfx["scrape"], linear_to_db(clampf(0.15 + 0.06 * speed, 0.05, 0.75)), randf_range(0.92, 1.08))
+	# one looping scrape player, updated in update() (fade in/out follows contact; pitch/gain speed)
+	_scrape_last_call = _t
+	_scrape_speed = maxf(speed, 0.0)
+	if _scrape_player != null and _scrape_stream != null and not _scrape_player.playing:
+		_scrape_player.stream = _scrape_stream
+		_scrape_player.play()
+
+
+func _update_scrape(delta: float) -> void:
+	if _scrape_player == null:
+		return
+	var contact := (_t - _scrape_last_call) < SCRAPE_CONTACT_HOLD
+	var target := 0.0
+	var pitch_target := 1.0
+	if contact:
+		var sp := clampf(_scrape_speed / 16.0, 0.0, 1.3)
+		target = clampf(0.16 + 0.52 * sp, 0.16, 0.72)
+		pitch_target = clampf(0.85 + 0.36 * sp, 0.85, 1.35)
+	var rate := 18.0 if target > _scrape_cur else 7.0
+	_scrape_cur += (target - _scrape_cur) * (1.0 - exp(-rate * delta))
+	_scrape_pitch += (pitch_target - _scrape_pitch) * (1.0 - exp(-10.0 * delta))
+	if _scrape_cur < 0.002 and target <= 0.0:
+		_scrape_cur = 0.0
+		if _scrape_player.playing:
+			_scrape_player.stop()
+		_scrape_player.volume_db = -80.0
+		return
+	if not _scrape_player.playing and _scrape_stream != null:
+		_scrape_player.stream = _scrape_stream
+		_scrape_player.play()
+	_scrape_player.volume_db = linear_to_db(clampf(_scrape_cur, 0.0005, 1.0))
+	_scrape_player.pitch_scale = _scrape_pitch
 
 
 func nitro_on() -> void:
@@ -363,6 +479,12 @@ func toggle_mute() -> void:
 func set_paused(p: bool) -> void:
 	_paused = p
 	AudioServer.set_bus_mute(_master_idx, muted or _paused)
+	if p:
+		_scrape_cur = 0.0
+		_scrape_last_call = -99.0
+		if _scrape_player != null:
+			_scrape_player.stop()
+			_scrape_player.volume_db = -80.0
 
 
 func _set_layer(key: String, gain: float, pitch: float = 1.0) -> void:
@@ -383,6 +505,7 @@ func _set_layer(key: String, gain: float, pitch: float = 1.0) -> void:
 
 func update(dt: float, car: RigidBody3D, throttle: float, boosting: bool, rivals, race_state: String) -> void:
 	_t += dt
+	_update_scrape(dt)
 	var kmh := absf(car.v_f) * 3.6
 	var load: float = 0.06 if car.shifting else (1.0 if (throttle > 0.0 or boosting) else 0.25)
 	# the rev counter falls to idle on every upshift; a real engine only drops to the next gear's revs

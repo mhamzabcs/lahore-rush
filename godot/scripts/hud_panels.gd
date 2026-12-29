@@ -36,7 +36,7 @@ var _shade_right: ImageTexture
 
 func _ready() -> void:
 	name = "HudPanels"
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_shade_left = _make_panel_shade(false)
 	_shade_right = _make_panel_shade(true)

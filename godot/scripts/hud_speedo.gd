@@ -24,7 +24,7 @@ var _origin := Vector2.ZERO
 
 func _ready() -> void:
 	name = "Speedo"
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var sf := SystemFont.new()
 	sf.font_names = PackedStringArray(["DIN Condensed", "Arial Narrow", "Impact", "Helvetica Neue"])

@@ -123,6 +123,15 @@ var _refl_vp: SubViewport
 var _refl_cam: Camera3D
 var _wet_shader: ShaderMaterial
 var env_source: Environment # main WorldEnvironment, passed in by main.gd
+var _clear # RoadClear helper (scripts/road_clear.gd): footprint vs road corridor checks
+var _filler_specs: Array = []
+var _filler_records: Array = []
+var _fill_rng := RandomNumberGenerator.new()
+var clearance_buildings: Array = [] # placed building footprints for tests/road_clear_test.gd
+var clearance_props: Array = [] # placed street-prop footprints for tests/road_clear_test.gd
+var clearance_log: Array = [] # Prompt 10B before -> after changes (for the report / debugging)
+const PLACED_CELL := 16.0
+var _placed_cells: Dictionary = {}
 var _wet_time := 0.0
 var _refl_size := Vector2i.ZERO
 const MIRROR_EXCLUDED := [
@@ -149,6 +158,11 @@ func _ready() -> void:
 		route = Route.load_map("rahbar")
 	_make_materials()
 	_arm_spots = _collect_arms()
+	_clear = load("res://scripts/road_clear.gd").build(route, _arm_spots)
+	clearance_buildings.clear()
+	clearance_props.clear()
+	clearance_log.clear()
+	_placed_cells.clear()
 	_build_road()
 	_build_collider()
 	_build_markings()
@@ -633,6 +647,343 @@ func _build_edges_and_walls() -> void:
 		add_child(mi)
 
 
+# ============================================================ clearance helpers (Prompt 10B)
+
+func _shape_of_xf(xf: Transform3D) -> Dictionary:
+	var axv := Vector2(xf.basis.x.x, xf.basis.x.z)
+	var azv := Vector2(xf.basis.z.x, xf.basis.z.z)
+	var sx := axv.length()
+	var sz := azv.length()
+	var h := xf.basis.y.length()
+	return {
+		"x": xf.origin.x, "z": xf.origin.z,
+		"ax": axv.normalized(), "az": azv.normalized(),
+		"hx": sx * 0.5, "hz": sz * 0.5,
+		"base": xf.origin.y - h * 0.5, "top": xf.origin.y + h * 0.5,
+	}
+
+
+func _record_building(label: String, xf: Transform3D) -> void:
+	var p := _shape_of_xf(xf)
+	p["label"] = label
+	clearance_buildings.append(p)
+	_add_placed_building(p)
+
+
+func _add_placed_building(p: Dictionary) -> void:
+	var ext_x: float = absf(p.ax.x) * float(p.hx) + absf(p.az.x) * float(p.hz)
+	var ext_z: float = absf(p.ax.y) * float(p.hx) + absf(p.az.y) * float(p.hz)
+	var ix0 := int(floor((float(p.x) - ext_x) / PLACED_CELL))
+	var ix1 := int(floor((float(p.x) + ext_x) / PLACED_CELL))
+	var iz0 := int(floor((float(p.z) - ext_z) / PLACED_CELL))
+	var iz1 := int(floor((float(p.z) + ext_z) / PLACED_CELL))
+	for ix in range(ix0, ix1 + 1):
+		for iz in range(iz0, iz1 + 1):
+			var k := ix * 100000 + iz
+			if _placed_cells.has(k):
+				_placed_cells[k].append(p)
+			else:
+				_placed_cells[k] = [p]
+
+
+func _obb_overlap(a: Dictionary, b: Dictionary) -> bool:
+	if float(a.base) >= float(b.top) or float(b.base) >= float(a.top):
+		return false
+	var dx: float = float(b.x) - float(a.x)
+	var dz: float = float(b.z) - float(a.z)
+	for ax_v in [a.ax, a.az, b.ax, b.az]:
+		var axis: Vector2 = ax_v
+		var ra: float = float(a.hx) * absf(a.ax.x * axis.x + a.ax.y * axis.y) + float(a.hz) * absf(a.az.x * axis.x + a.az.y * axis.y)
+		var rb: float = float(b.hx) * absf(b.ax.x * axis.x + b.ax.y * axis.y) + float(b.hz) * absf(b.az.x * axis.x + b.az.y * axis.y)
+		if absf(dx * axis.x + dz * axis.y) > ra + rb - 0.02:
+			return false
+	return true
+
+
+func _filler_hits_placed(p: Dictionary) -> bool:
+	var ext_x: float = absf(p.ax.x) * float(p.hx) + absf(p.az.x) * float(p.hz)
+	var ext_z: float = absf(p.ax.y) * float(p.hx) + absf(p.az.y) * float(p.hz)
+	var ix0 := int(floor((float(p.x) - ext_x - 0.5) / PLACED_CELL))
+	var ix1 := int(floor((float(p.x) + ext_x + 0.5) / PLACED_CELL))
+	var iz0 := int(floor((float(p.z) - ext_z - 0.5) / PLACED_CELL))
+	var iz1 := int(floor((float(p.z) + ext_z + 0.5) / PLACED_CELL))
+	for ix in range(ix0, ix1 + 1):
+		for iz in range(iz0, iz1 + 1):
+			var k := ix * 100000 + iz
+			if not _placed_cells.has(k):
+				continue
+			for o in _placed_cells[k]:
+				if _obb_overlap(p, o):
+					return true
+	return false
+
+
+func _record_prop(kind: String, label: String, x: float, z: float, ax: Vector2, az: Vector2,
+		hx: float, hz: float, base: float, top: float) -> void:
+	clearance_props.append({"kind": kind, "label": label, "x": x, "z": z, "ax": ax, "az": az,
+		"hx": hx, "hz": hz, "base": base, "top": top})
+
+
+func _hit_shape(p: Dictionary, flags: int = 1, pad: float = 0.0) -> bool:
+	return _clear.overlaps(float(p.x), float(p.z), p.ax, p.az, float(p.hx), float(p.hz),
+		float(p.base), float(p.top), flags, pad)
+
+
+func _hit_shape_shift(p: Dictionary, dx: float, dz: float, hx: float = -1.0, hz: float = -1.0) -> bool:
+	var ehx: float = float(p.hx) if hx < 0.0 else hx
+	var ehz: float = float(p.hz) if hz < 0.0 else hz
+	return _clear.overlaps(float(p.x) + dx, float(p.z) + dz, p.ax, p.az, ehx, ehz,
+		float(p.base), float(p.top), 1)
+
+
+func _try_depth_trim_x(p: Dictionary, u: Vector2, min_full: float) -> float:
+	var hx: float = p.hx
+	if _hit_shape_shift(p, -u.x * (hx - 0.05), -u.y * (hx - 0.05), 0.05, -1.0):
+		return -1.0
+	var lo := 0.05
+	var hi := hx
+	for _it in 9:
+		var mid := (lo + hi) * 0.5
+		if _hit_shape_shift(p, -u.x * (hx - mid), -u.y * (hx - mid), mid, -1.0):
+			hi = mid
+		else:
+			lo = mid
+	if lo * 2.0 < min_full:
+		return -1.0
+	return maxf(0.05, lo - 0.01)
+
+
+func _try_depth_trim_z(p: Dictionary, u: Vector2, min_full: float) -> float:
+	var hz: float = p.hz
+	if _hit_shape_shift(p, -u.x * (hz - 0.05), -u.y * (hz - 0.05), -1.0, 0.05):
+		return -1.0
+	var lo := 0.05
+	var hi := hz
+	for _it in 9:
+		var mid := (lo + hi) * 0.5
+		if _hit_shape_shift(p, -u.x * (hz - mid), -u.y * (hz - mid), -1.0, mid):
+			hi = mid
+		else:
+			lo = mid
+	if lo * 2.0 < min_full:
+		return -1.0
+	return maxf(0.05, lo - 0.01)
+
+
+func _try_width_trim_z(p: Dictionary, min_full: float) -> float:
+	var hz: float = p.hz
+	if _hit_shape_shift(p, 0.0, 0.0, -1.0, 0.05):
+		return -1.0
+	var lo := 0.05
+	var hi := hz
+	for _it in 9:
+		var mid := (lo + hi) * 0.5
+		if _hit_shape_shift(p, 0.0, 0.0, -1.0, mid):
+			hi = mid
+		else:
+			lo = mid
+	if lo * 2.0 < min_full:
+		return -1.0
+	return maxf(0.05, lo - 0.01)
+
+
+func _try_width_trim_x(p: Dictionary, min_full: float) -> float:
+	var hx: float = p.hx
+	if _hit_shape_shift(p, 0.0, 0.0, 0.05, -1.0):
+		return -1.0
+	var lo := 0.05
+	var hi := hx
+	for _it in 9:
+		var mid := (lo + hi) * 0.5
+		if _hit_shape_shift(p, 0.0, 0.0, mid, -1.0):
+			hi = mid
+		else:
+			lo = mid
+	if lo * 2.0 < min_full:
+		return -1.0
+	return maxf(0.05, lo - 0.01)
+
+
+func _try_push(p: Dictionary, u: Vector2, max_d: float) -> float:
+	if _hit_shape_shift(p, u.x * max_d, u.y * max_d):
+		return -1.0
+	var lo := 0.0
+	var hi := max_d
+	for _it in 9:
+		var mid := (lo + hi) * 0.5
+		if _hit_shape_shift(p, u.x * mid, u.y * mid):
+			lo = mid
+		else:
+			hi = mid
+	return hi + 0.02
+
+
+func _choose_fix(p: Dictionary, depth_on_z: bool, u: Vector2, max_push: float,
+		min_depth: float, min_width: float) -> Dictionary:
+	# Least visible change first: trim the hidden depth, then a small push-back along the
+	# outward normal, then narrow the frontage, else drop (caller may fill the lot).
+	if depth_on_z:
+		var ndz := _try_depth_trim_z(p, u, min_depth)
+		if ndz >= 0.0:
+			return {"kind": "depth", "half": ndz}
+	else:
+		var ndx := _try_depth_trim_x(p, u, min_depth)
+		if ndx >= 0.0:
+			return {"kind": "depth", "half": ndx}
+	var pd := _try_push(p, u, max_push)
+	if pd >= 0.0:
+		return {"kind": "push", "shift": pd}
+	if depth_on_z:
+		var nwx := _try_width_trim_x(p, min_width)
+		if nwx >= 0.0:
+			return {"kind": "width", "half": nwx}
+	else:
+		var nwz := _try_width_trim_z(p, min_width)
+		if nwz >= 0.0:
+			return {"kind": "width", "half": nwz}
+	return {"kind": "drop"}
+
+
+func _spawn_main_filler(fill: Dictionary, building_items: Array) -> bool:
+	if fill.is_empty():
+		return false
+	var xf: Transform3D = fill.xf
+	var w: float = fill.w
+	var h: float = fill.h
+	var depth: float = fill.depth
+	var s_mid: float = fill.s_mid
+	var side: int = int(fill.side)
+	var dirx: float = fill.dirx
+	var d_face: float = fill.d_face
+	var bcol := _palette_color(_fill_rng.randf(), _fill_rng.randf_range(0.65, 0.95))
+	var spec := _make_facade_spec(s_mid, xf, Vector3(-dirx, 0.0, 0.0), w, h, depth, 0.2)
+	spec["neon"] = false
+	spec["filler"] = true
+	var idx := building_items.size()
+	building_items.append([s_mid, xf, bcol, Color(0.0, 0.0, 0.0, 0.0)])
+	_filler_specs.append(spec)
+	_record_building("fill_s%d_s%.1f" % [side, s_mid], xf)
+	var rec := {"s": fill.s_mid - w * 0.5, "s_mid": s_mid, "w": w, "h": h, "depth": depth, "side": side,
+		"d_face": d_face, "dirx": dirx, "spec": spec, "item_idx": idx,
+		"neon": false, "neon_col": Color(0.0, 0.0, 0.0), "ledge_code": 0, "signs": [], "dropped": false,
+		"fixed": true}
+	if _fill_rng.randf() < 0.7:
+		var col: Color = NEON_COLORS[_fill_rng.randi() % NEON_COLORS.size()]
+		var max_w := maxf(0.4, w - 0.35)
+		var max_h := maxf(0.4, h - 3.35)
+		var draw_w := clampf(w * _fill_rng.randf_range(0.35, 0.62), 1.2, max_w)
+		if draw_w > max_w:
+			draw_w = max_w
+		var draw_h := draw_w / SIGN_H_ASPECT
+		if draw_h < 0.5:
+			draw_h = minf(0.5, max_h)
+			draw_w = draw_h * SIGN_H_ASPECT
+			if draw_w > max_w:
+				draw_w = max_w
+				draw_h = draw_w / SIGN_H_ASPECT
+		if draw_h > max_h:
+			draw_h = max_h
+			draw_w = draw_h * SIGN_H_ASPECT
+		var resolved := _resolve_sign_placement(s_mid, 4.35, draw_w, draw_h, fill.s_mid - w * 0.5, w, h, max_w, max_h, [])
+		var cell_idx := _fill_rng.randi_range(0, SIGN_H_COUNT - 1)
+		var style := 0.0 if _fill_rng.randf() < 0.75 else 1.0
+		var flicker := 0.0
+		if _fill_rng.randf() < 0.05:
+			flicker = _fill_rng.randf_range(0.15, 0.95)
+		rec.signs.append({"ss": resolved[0], "sy": resolved[1], "w": resolved[2], "h": resolved[3],
+			"vertical": false, "cell": cell_idx, "style": style, "flicker": flicker, "col": col})
+	_filler_records.append(rec)
+	return true
+
+
+func _find_main_filler(s_lot: float, w_lot: float, d_face: float, dirx: float, side: int,
+		depth_orig: float, h_orig: float, base_y: float) -> Dictionary:
+	var backs := [0.0, 1.5, 3.0, 5.0, 8.0, 11.0, 14.0, 18.0, 22.0, 27.0, 33.0, 38.0, 42.0]
+	var w_mults := [1.0, 0.8, 0.65, 0.5, 0.4, 0.3, 0.25]
+	var hf := clampf(h_orig * _fill_rng.randf_range(0.6, 1.0), 7.0, maxf(7.0, minf(30.0, h_orig)))
+	for back_v in backs:
+		var back: float = back_v
+		var d_mid := d_face + dirx * back
+		for wm in w_mults:
+			var wf: float = clampf(w_lot * float(wm), 3.0, w_lot)
+			if wm < 1.0 and wf < 4.0:
+				continue
+			for df_v in [minf(depth_orig, 8.0), minf(depth_orig, 5.5), minf(depth_orig, 3.5)]:
+				var df: float = float(df_v)
+				if df < 3.0:
+					continue
+				var s_mid_f := s_lot + w_lot * 0.5
+				var fr := route.frame_at(s_mid_f, d_mid + dirx * df * 0.5)
+				var xf := Transform3D(Basis(Vector3.UP, float(fr.a)) * Basis.from_scale(Vector3(df, hf, wf)),
+					Vector3(fr.x, base_y + hf * 0.5, fr.z))
+				var p := _shape_of_xf(xf)
+				if _hit_shape(p) or _filler_hits_placed(p):
+					continue
+				return {"xf": xf, "s_mid": s_mid_f, "w": wf, "depth": df, "h": hf,
+					"d_face": d_face + dirx * back, "a": float(fr.a), "side": side, "dirx": dirx}
+	return {}
+
+
+func _find_arm_filler(arm: Dictionary, sd: float, bt: float, blen: float, bdep: float, bh: float) -> Dictionary:
+	var aa: float = arm.a
+	var atx := sin(aa)
+	var atz := cos(aa)
+	var anx := cos(aa)
+	var anz := -sin(aa)
+	var aw: float = arm.w
+	var abase: float = arm.y + 0.27
+	var ab := Basis(Vector3.UP, aa)
+	var backs := [0.0, 1.5, 3.0, 5.0, 8.0, 12.0, 16.0, 20.0, 25.0]
+	var m_mults := [1.0, 0.75, 5.5, 0.5, 0.35, 0.25]
+	var d_mults := [1.0, 0.7, 0.45]
+	var bh_f := clampf(bh * _fill_rng.randf_range(0.6, 1.0), 6.5, maxf(6.5, minf(22.0, bh)))
+	for back_v in backs:
+		var back: float = back_v
+		for lm in m_mults:
+			var blen_f: float = clampf(blen * float(lm), 3.0, blen) if lm <= 1.0 else minf(blen, float(lm))
+			if blen_f < 3.0 or blen_f > blen:
+				continue
+			for dm in d_mults:
+				var bdep_f: float = clampf(bdep * float(dm), 3.0, bdep)
+				var mt := bt + blen * 0.5
+				var lat: float = sd * (aw * 0.5 + 2.2 + bdep_f * 0.5 + back)
+				var xf := Transform3D(ab * Basis.from_scale(Vector3(bdep_f, bh_f, blen_f)),
+					Vector3(float(arm.x) + atx * mt + anx * lat, abase + bh_f * 0.5, float(arm.z) + atz * mt + anz * lat))
+				var p := _shape_of_xf(xf)
+				if _hit_shape(p) or _filler_hits_placed(p):
+					continue
+				return {"xf": xf, "s": float(arm.s), "h": bh_f, "w": blen_f, "depth": bdep_f}
+	return {}
+
+
+func _find_close_filler(arm: Dictionary, ch: float, aw: float, cdep: float) -> Dictionary:
+	var aa: float = arm.a
+	var atx := sin(aa)
+	var atz := cos(aa)
+	var ab := Basis(Vector3.UP, aa)
+	var abase: float = arm.y + 0.27
+	var alt: float = arm.len
+	var w_orig: float = aw + 14.0
+	var shifts := [0.0, 1.0, 2.0, 4.0, 7.0, 11.0, 16.0, 22.0]
+	var w_mults := [0.9, 0.7, 0.55, 0.4, 0.28]
+	var d_mults := [0.9, 0.65, 0.45]
+	var hf := clampf(ch * _fill_rng.randf_range(0.6, 1.0), 7.0, maxf(7.0, minf(22.0, ch)))
+	for sh_v in shifts:
+		var shift: float = sh_v
+		for wm in w_mults:
+			var wf: float = clampf(w_orig * float(wm), 3.0, w_orig)
+			for dm in d_mults:
+				var df: float = clampf(cdep * float(dm), 3.0, cdep)
+				var endt: float = alt + df * 0.5 - 1.0 + shift
+				var xf := Transform3D(ab * Basis.from_scale(Vector3(wf, hf, df)),
+					Vector3(float(arm.x) + atx * endt, abase + hf * 0.5, float(arm.z) + atz * endt))
+				var p := _shape_of_xf(xf)
+				if _hit_shape(p) or _filler_hits_placed(p):
+					continue
+				return {"xf": xf, "s": float(arm.s), "h": hf, "w": wf, "depth": df}
+	return {}
+
+
 # ============================================================ buildings & neon signs
 
 func _build_buildings_and_signs() -> void:
@@ -662,6 +1013,9 @@ func _build_buildings_and_signs() -> void:
 	_pending_facade_signs.clear()
 	_pending_blades.clear()
 	_tree_spots.clear()
+	_filler_specs.clear()
+	_filler_records.clear()
+	_fill_rng.seed = 918273
 
 	# side streets open through the facade line: leave a gap on the side each arm leaves to
 	var gaps: Array = [[], []]
@@ -690,30 +1044,80 @@ func _build_buildings_and_signs() -> void:
 			var s := float(span_ok[0])
 			var s_end := float(span_ok[1])
 			while s < s_end - 4.0:
-				var w := minf(_rng.randf_range(10.0, 22.0), s_end - s)
-				if w < 4.0:
+				var s_layout := s
+				var w_orig := minf(_rng.randf_range(10.0, 22.0), s_end - s)
+				if w_orig < 4.0:
 					break
 				var h := _rng.randf_range(7.0, 23.0)
 				if _rng.randf() < 0.12:
 					h = _rng.randf_range(26.0, 42.0)
-				var depth := _rng.randf_range(9.0, 17.0)
-				var s_mid := s + w * 0.5
+				var depth_orig := _rng.randf_range(9.0, 17.0)
+				var w := w_orig
+				var depth := depth_orig
+				var s_mid := s_layout + w_orig * 0.5
 				var d_mid := d_face + dirx * depth * 0.5
 				var fr := route.frame_at(s_mid, d_mid)
 				var a: float = fr.a
-				var basis := Basis(Vector3.UP, a) * Basis.from_scale(Vector3(depth, h, w))
-				var box_xf := Transform3D(basis, Vector3(fr.x, 0.2 + h * 0.5, fr.z))
+				var box_xf := Transform3D(Basis(Vector3.UP, a) * Basis.from_scale(Vector3(depth, h, w)), Vector3(fr.x, 0.2 + h * 0.5, fr.z))
 				var b := _rng.randf_range(0.45, 1.05)
 				var tp := _rng.randf()
 				var bcol := _palette_color(tp, 0.78 + (b - 0.45) * 0.45)
+				# ---- road-corridor clearance check / minimal fix
+				var nvec := Vector2(cos(a), -sin(a))
+				var outward := nvec if side == 0 else -nvec
+				var shape := _shape_of_xf(box_xf)
+				var fix := {"kind": "keep"}
+				if _hit_shape(shape):
+					fix = _choose_fix(shape, false, outward, 6.0, 4.0, 4.0)
+				var rec_s := s_layout
+				var rec_d_face := d_face
+				var dropped := String(fix.kind) == "drop"
+				if String(fix.kind) == "depth":
+					depth = float(fix.half) * 2.0
+					d_mid = d_face + dirx * depth * 0.5
+					fr = route.frame_at(s_mid, d_mid)
+					a = float(fr.a)
+					box_xf = Transform3D(Basis(Vector3.UP, a) * Basis.from_scale(Vector3(depth, h, w)), Vector3(fr.x, 0.2 + h * 0.5, fr.z))
+				elif String(fix.kind) == "push":
+					var sh: float = float(fix.shift)
+					rec_d_face = d_face + dirx * sh
+					d_mid = rec_d_face + dirx * depth * 0.5
+					fr = route.frame_at(s_mid, d_mid)
+					a = float(fr.a)
+					box_xf = Transform3D(Basis(Vector3.UP, a) * Basis.from_scale(Vector3(depth, h, w)), Vector3(fr.x, 0.2 + h * 0.5, fr.z))
+				elif String(fix.kind) == "width":
+					w = float(fix.half) * 2.0
+					rec_s = s_mid - w * 0.5
+					box_xf = Transform3D(Basis(Vector3.UP, a) * Basis.from_scale(Vector3(depth, h, w)), Vector3(fr.x, 0.2 + h * 0.5, fr.z))
 				var spec := _make_facade_spec(s_mid, box_xf, Vector3(-dirx, 0.0, 0.0), w, h, depth, 0.2)
 				spec["neon"] = false
-				var item_idx := building_items.size()
-				building_items.append([s_mid, box_xf, bcol, Color(0.0, 0.0, 0.0, 0.0)])
-				facade_specs.append(spec)
-				var rec := {"s": s, "s_mid": s_mid, "w": w, "h": h, "depth": depth, "side": side,
-					"d_face": d_face, "dirx": dirx, "spec": spec, "item_idx": item_idx,
-					"neon": false, "neon_col": Color(0.0, 0.0, 0.0), "ledge_code": 0, "signs": []}
+				var item_idx := -1
+				if not dropped:
+					item_idx = building_items.size()
+					building_items.append([s_mid, box_xf, bcol, Color(0.0, 0.0, 0.0, 0.0)])
+					_record_building("main_s%d_s%.1f" % [side, s_mid], box_xf)
+					if String(fix.kind) == "width":
+						var orig_spec := spec.duplicate()
+						orig_spec["w"] = w_orig
+						spec["kit_local"] = true
+						spec["rng_orig_spec"] = orig_spec
+						spec["kit_seed"] = int(absf(s_mid * 131.0 + h * 17.0 + float(side) * 7.0)) + 4242
+					facade_specs.append(spec)
+				else:
+					# use the untouched original dimensions so the shared kit/neon RNG stays in step
+					rec_s = s_layout
+					w = w_orig
+					depth = depth_orig
+					rec_d_face = d_face
+					box_xf = Transform3D(Basis(Vector3.UP, a) * Basis.from_scale(Vector3(depth, h, w)), Vector3(fr.x, 0.2 + h * 0.5, fr.z))
+					spec = _make_facade_spec(s_mid, box_xf, Vector3(-dirx, 0.0, 0.0), w, h, depth, 0.2)
+					spec["neon"] = false
+					spec["dropped"] = true
+					facade_specs.append(spec)
+				var rec := {"s": rec_s, "s_mid": s_mid, "w": w, "h": h, "depth": depth, "side": side,
+					"d_face": rec_d_face, "dirx": dirx, "spec": spec, "item_idx": item_idx,
+					"neon": false, "neon_col": Color(0.0, 0.0, 0.0), "ledge_code": 0, "signs": [],
+					"dropped": dropped, "fixed": String(fix.kind) != "keep"}
 
 				# neon signs on the facade facing the road (exact original layout _rng calls)
 				var n_signs := 1 if _rng.randf() < 0.65 else 2
@@ -729,7 +1133,7 @@ func _build_buildings_and_signs() -> void:
 						sw = _rng.randf_range(0.6, 0.9)
 						sh = _rng.randf_range(2.6, 4.2)
 						sy = _rng.randf_range(6.0, maxf(6.5, h - 2.0))
-						ss = s + _rng.randf_range(1.2, maxf(1.5, w - 1.2))
+						ss = rec_s + _rng.randf_range(1.2, maxf(1.5, w - 1.2))
 					else:
 						sw = _rng.randf_range(2.4, minf(6.5, w * 0.55))
 						sh = _rng.randf_range(0.7, 1.35)
@@ -758,7 +1162,7 @@ func _build_buildings_and_signs() -> void:
 							draw_h = max_h
 							draw_w = draw_h * SIGN_H_ASPECT
 					# clamp inside the building's own face, clear of shop bays / roof, and clear of each other
-					var resolved := _resolve_sign_placement(ss, sy, draw_w, draw_h, s, w, h, max_w, max_h, placed_signs)
+					var resolved := _resolve_sign_placement(ss, sy, draw_w, draw_h, rec_s, w, h, max_w, max_h, placed_signs)
 					ss = resolved[0]
 					sy = resolved[1]
 					draw_w = resolved[2]
@@ -775,10 +1179,27 @@ func _build_buildings_and_signs() -> void:
 					rec.signs.append({"ss": ss, "sy": sy, "w": draw_w, "h": draw_h,
 						"vertical": vertical, "cell": cell_idx, "style": style, "flicker": flicker, "col": col})
 				road_records[side].append(rec)
-				s += w
+				if String(fix.kind) != "keep" or dropped:
+					var fixed := false
+					if dropped:
+						var fill := _find_main_filler(s_layout, w_orig, d_face, dirx, side, depth_orig, h, 0.2)
+						fixed = _spawn_main_filler(fill, building_items)
+					var acts: String = String(fix.kind)
+					var amt := 0.0
+					if acts == "depth":
+						amt = depth_orig - depth
+					elif acts == "width":
+						amt = w_orig - w
+					elif acts == "push":
+						amt = float(fix.shift)
+					clearance_log.append({"map": route.id, "kind": "main", "side": side,
+						"s": s_layout, "s_end": s_layout + w_orig, "w": w_orig, "depth": depth_orig, "h": h,
+						"action": acts, "amount": amt, "filled": fixed})
+				s += w_orig
 
 	# side-street arm buildings: shop-front rows flanking the arm + a closing block at the end
-	for arm in _arm_spots:
+	for arm_i in _arm_spots.size():
+		var arm: Dictionary = _arm_spots[arm_i]
 		var aa: float = arm.a
 		var atx := sin(aa)
 		var atz := cos(aa)
@@ -804,20 +1225,99 @@ func _build_buildings_and_signs() -> void:
 				var mt := bt + blen * 0.5
 				var br := _rng.randf_range(0.5, 1.0)
 				var arm_xf := Transform3D(ab * Basis.from_scale(Vector3(bdep, bh, blen)), Vector3(arm.x + atx * mt + anx * lat, abase + bh * 0.5, arm.z + atz * mt + anz * lat))
-				building_items.append([arm_s, arm_xf, _palette_color(fposmod(br * 7.31, 1.0), 0.76 + (br - 0.5) * 0.5)])
+				var bcol := _palette_color(fposmod(br * 7.31, 1.0), 0.76 + (br - 0.5) * 0.5)
+				var keep_box := true
+				var filled_a := false
+				var fix_a := {"kind": "keep"}
+				var shape_a := _shape_of_xf(arm_xf)
+				if _hit_shape(shape_a):
+					var na := Vector2(cos(aa), -sin(aa))
+					var out_a: Vector2 = na if sd > 0.0 else -na
+					fix_a = _choose_fix(shape_a, false, out_a, 6.0, 4.0, 4.0)
+					if String(fix_a.kind) == "depth":
+						var ndp := float(fix_a.half) * 2.0
+						var lat2: float = sd * (aw * 0.5 + 2.2 + ndp * 0.5)
+						arm_xf = Transform3D(ab * Basis.from_scale(Vector3(ndp, bh, blen)), Vector3(arm.x + atx * mt + anx * lat2, abase + bh * 0.5, arm.z + atz * mt + anz * lat2))
+					elif String(fix_a.kind) == "push":
+						var latp: float = lat + sd * float(fix_a.shift)
+						arm_xf = Transform3D(ab * Basis.from_scale(Vector3(bdep, bh, blen)), Vector3(arm.x + atx * mt + anx * latp, abase + bh * 0.5, arm.z + atz * mt + anz * latp))
+					elif String(fix_a.kind) == "width":
+						var nwlen := float(fix_a.half) * 2.0
+						arm_xf = Transform3D(ab * Basis.from_scale(Vector3(bdep, bh, nwlen)), Vector3(arm.x + atx * mt + anx * lat, abase + bh * 0.5, arm.z + atz * mt + anz * lat))
+					else:
+						keep_box = false
+						var fill_a := _find_arm_filler(arm, sd, bt, blen, bdep, bh)
+						if not fill_a.is_empty():
+							filled_a = true
+							var fcol := _palette_color(fposmod(_fill_rng.randf() * 7.31, 1.0), _fill_rng.randf_range(0.65, 0.95))
+							building_items.append([arm_s, fill_a.xf, fcol])
+							_record_building("arm%d_sd%d_fill_bt%.1f" % [arm_i, int(sd), bt], fill_a.xf)
+				if keep_box:
+					building_items.append([arm_s, arm_xf, bcol])
+					_record_building("arm%d_sd%d_bt%.1f" % [arm_i, int(sd), bt], arm_xf)
+				if String(fix_a.kind) != "keep":
+					var amt_a := 0.0
+					if String(fix_a.kind) == "depth":
+						amt_a = bdep - float(fix_a.half) * 2.0
+					elif String(fix_a.kind) == "width":
+						amt_a = blen - float(fix_a.half) * 2.0
+					elif String(fix_a.kind) == "push":
+						amt_a = float(fix_a.shift)
+					clearance_log.append({"map": route.id, "kind": "arm_row", "arm": arm_i, "arm_s": arm_s,
+						"sd": int(sd), "bt": bt, "len": blen, "depth": bdep, "h": bh,
+						"action": String(fix_a.kind), "amount": amt_a, "filled": filled_a})
 			bt += blen + _rng.randf_range(1.0, 2.5)
 		# closing building across the far end of the side street
 		var ch := _rng.randf_range(11.0, 22.0)
 		var cdep := _rng.randf_range(8.0, 12.0)
 		var endt: float = alt + cdep * 0.5 - 1.0
 		var close_xf := Transform3D(ab * Basis.from_scale(Vector3(aw + 14.0, ch, cdep)), Vector3(arm.x + atx * endt, abase + ch * 0.5, arm.z + atz * endt))
-		building_items.append([arm_s, close_xf, _palette_color(0.62, 0.92)])
+		var ccol := _palette_color(0.62, 0.92)
+		var keep_close := true
+		var filled_c := false
+		var fix_c := {"kind": "keep"}
+		var shape_c := _shape_of_xf(close_xf)
+		if _hit_shape(shape_c):
+			var out_c := Vector2(sin(aa), cos(aa))
+			fix_c = _choose_fix(shape_c, true, out_c, 10.0, 4.0, 4.0)
+			if String(fix_c.kind) == "depth":
+				var ncd := float(fix_c.half) * 2.0
+				var endt2: float = alt + ncd * 0.5 - 1.0
+				close_xf = Transform3D(ab * Basis.from_scale(Vector3(aw + 14.0, ch, ncd)), Vector3(arm.x + atx * endt2, abase + ch * 0.5, arm.z + atz * endt2))
+			elif String(fix_c.kind) == "width":
+				var nwc := float(fix_c.half) * 2.0
+				close_xf = Transform3D(ab * Basis.from_scale(Vector3(nwc, ch, cdep)), Vector3(arm.x + atx * endt, abase + ch * 0.5, arm.z + atz * endt))
+			elif String(fix_c.kind) == "push":
+				var endt3: float = endt + float(fix_c.shift)
+				close_xf = Transform3D(ab * Basis.from_scale(Vector3(aw + 14.0, ch, cdep)), Vector3(arm.x + atx * endt3, abase + ch * 0.5, arm.z + atz * endt3))
+			else:
+				keep_close = false
+				var fill_c := _find_close_filler(arm, ch, aw, cdep)
+				if not fill_c.is_empty():
+					filled_c = true
+					building_items.append([arm_s, fill_c.xf, ccol])
+					_record_building("arm%d_close_fill" % arm_i, fill_c.xf)
+		if keep_close:
+			building_items.append([arm_s, close_xf, ccol])
+			_record_building("arm%d_close" % arm_i, close_xf)
+		if String(fix_c.kind) != "keep":
+			var amt_c := 0.0
+			if String(fix_c.kind) == "depth":
+				amt_c = cdep - float(fix_c.half) * 2.0
+			elif String(fix_c.kind) == "width":
+				amt_c = aw + 14.0 - float(fix_c.half) * 2.0
+			elif String(fix_c.kind) == "push":
+				amt_c = float(fix_c.shift)
+			clearance_log.append({"map": route.id, "kind": "arm_close", "arm": arm_i, "arm_s": arm_s,
+				"len": cdep, "h": ch, "action": String(fix_c.kind), "amount": amt_c, "filled": filled_c})
 
 	# choose the neon buildings (clusters 2-4 with dark gaps, denser on commercial stretches)
 	_assign_neon_buildings(road_records)
 	for side in 2:
 		for rec in road_records[side]:
 			var idx: int = int(rec.item_idx)
+			if idx < 0:
+				continue
 			var custom := Color(0.0, 0.0, 0.0, 0.0)
 			if bool(rec.neon):
 				var ncol: Color = rec.neon_col
@@ -928,9 +1428,10 @@ func _assign_neon_buildings(road_records: Array) -> void:
 					spec["neon"] = true
 					spec["neon_col"] = col
 					spec["ledge_code"] = code
-					_neon_spots.append({"s": float(rec.s_mid), "s0": float(rec.s), "s1": float(rec.s) + float(rec.w),
-						"side": side, "color": col})
-					neon_count += 1
+					if not bool(rec.get("dropped", false)):
+						_neon_spots.append({"s": float(rec.s_mid), "s0": float(rec.s), "s1": float(rec.s) + float(rec.w),
+							"side": side, "color": col})
+						neon_count += 1
 				i += csize
 				i += (rng.randi_range(1, 3) if dens > 0.55 else rng.randi_range(1, 4))
 			else:
@@ -943,37 +1444,57 @@ func _assign_neon_buildings(road_records: Array) -> void:
 func _queue_building_signs(road_records: Array) -> void:
 	for side in 2:
 		for rec in road_records[side]:
-			var is_neon: bool = bool(rec.neon)
-			var neon_col: Color = rec.neon_col
-			var d_face: float = rec.d_face
-			var dirx: float = rec.dirx
-			var has_blade := false
-			for sd in rec.signs:
-				var sign_col: Color = neon_col if is_neon else sd.col
-				if bool(sd.vertical):
-					if not has_blade:
-						has_blade = true
-						_pending_blades.append({"rec": rec, "sign": sd, "color": sign_col})
-					continue
-				var ss: float = sd.ss
-				var sy: float = sd.sy
-				var draw_w: float = sd.w
-				var draw_h: float = sd.h
-				var sfr := route.frame_at(ss, d_face - dirx * 0.09)
-				var origin := Vector3(sfr.x, 0.2 + sy, sfr.z)
-				var A: float = sfr.a
-				var T := Vector3(sin(A), 0.0, cos(A))
-				var x_axis := T if side == 0 else -T
-				var z_axis := x_axis.cross(Vector3.UP)
-				var item := [ss, Transform3D(Basis(x_axis * draw_w, Vector3.UP * draw_h, z_axis), origin),
-					sign_col, Color(float(sd.cell), float(sd.style), float(sd.flicker), 0.0)]
-				var spot_col := sign_col
-				var near := _neon_near_color(ss, side, 5.0)
-				if near.a > 0.0:
-					spot_col = near
-				var spot := {"s": ss, "pos": Vector3(sfr.x, clampf(0.2 + sy, 3.4, 5.6), sfr.z) + z_axis * 0.8,
-					"color": spot_col}
-				_pending_facade_signs.append({"side": side, "sd": sd, "item": item, "spot": spot})
+			if bool(rec.get("dropped", false)):
+				continue
+			_queue_sign_record(rec)
+	for rec in _filler_records:
+		_queue_sign_record(rec)
+
+
+func _queue_sign_record(rec: Dictionary) -> void:
+	var side: int = int(rec.side)
+	var is_neon: bool = bool(rec.neon)
+	var neon_col: Color = rec.neon_col
+	var d_face: float = rec.d_face
+	var dirx: float = rec.dirx
+	var has_blade := false
+	for sd in rec.signs:
+		var sign_col: Color = neon_col if is_neon else sd.col
+		if bool(sd.vertical):
+			if not has_blade:
+				has_blade = true
+				_pending_blades.append({"rec": rec, "sign": sd, "color": sign_col})
+			continue
+		var ss: float = sd.ss
+		var sy: float = sd.sy
+		var draw_w: float = sd.w
+		var draw_h: float = sd.h
+		var x_axis: Vector3
+		var z_axis: Vector3
+		var origin: Vector3
+		if bool(rec.get("fixed", false)):
+			# moved / reshaped building: place the sign exactly on its final front plane
+			var spec: Dictionary = rec.spec
+			x_axis = spec.basis.x
+			z_axis = spec.basis.z
+			var u_along: float = (ss - float(rec.s_mid)) * (1.0 if side == 0 else -1.0)
+			origin = spec.origin + x_axis * u_along + z_axis * 0.09 + Vector3(0.0, sy, 0.0)
+		else:
+			var sfr := route.frame_at(ss, d_face - dirx * 0.09)
+			origin = Vector3(sfr.x, 0.2 + sy, sfr.z)
+			var A: float = sfr.a
+			var T := Vector3(sin(A), 0.0, cos(A))
+			x_axis = T if side == 0 else -T
+			z_axis = x_axis.cross(Vector3.UP)
+		var item := [ss, Transform3D(Basis(x_axis * draw_w, Vector3.UP * draw_h, z_axis), origin),
+			sign_col, Color(float(sd.cell), float(sd.style), float(sd.flicker), 0.0)]
+		var spot_col := sign_col
+		var near := _neon_near_color(ss, side, 5.0)
+		if near.a > 0.0:
+			spot_col = near
+		var spot := {"s": ss, "pos": Vector3(origin.x, clampf(origin.y, 3.4, 5.6), origin.z) + z_axis * 0.8,
+			"color": spot_col}
+		_pending_facade_signs.append({"side": side, "sd": sd, "item": item, "spot": spot})
 
 
 func _neon_near_color(s: float, side: int, margin: float) -> Color:
@@ -1532,7 +2053,7 @@ func _make_jharokha_mesh() -> ArrayMesh:
 
 
 func _build_facade_kit(specs: Array) -> void:
-	if specs.is_empty():
+	if specs.is_empty() and _filler_specs.is_empty():
 		return
 	var kit_meshes := {
 		"FacadeLedges": _make_ledge_mesh(),
@@ -1549,16 +2070,39 @@ func _build_facade_kit(specs: Array) -> void:
 	if route.id == "city":
 		kit_meshes["FacadeJharokhas"] = _make_jharokha_mesh()
 	var kit_items := {}
+	var dummy_items := {}
 	for key in kit_meshes.keys():
 		kit_items[key] = []
+		dummy_items[key] = []
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 731905
 	for spec in specs:
-		_plan_facade_kit(spec, rng, kit_items)
+		if bool(spec.get("dropped", false)):
+			_plan_facade_kit(spec, rng, dummy_items)
+		elif bool(spec.get("kit_local", false)):
+			_plan_facade_kit(spec.rng_orig_spec, rng, dummy_items)
+			var lrng := RandomNumberGenerator.new()
+			lrng.seed = int(spec.kit_seed)
+			_plan_facade_kit(spec, lrng, kit_items)
+		else:
+			_plan_facade_kit(spec, rng, kit_items)
+	if not _filler_specs.is_empty():
+		var frng := RandomNumberGenerator.new()
+		frng.seed = 731906
+		for spec in _filler_specs:
+			_plan_facade_kit(spec, frng, kit_items)
 	var trim_rng := RandomNumberGenerator.new()
 	trim_rng.seed = 550913
 	for spec in specs:
-		_plan_neon_trims(spec, trim_rng, kit_items)
+		if bool(spec.get("dropped", false)):
+			_plan_neon_trims(spec, trim_rng, dummy_items)
+		else:
+			_plan_neon_trims(spec, trim_rng, kit_items)
+	if not _filler_specs.is_empty():
+		var ftrim := RandomNumberGenerator.new()
+		ftrim.seed = 550914
+		for spec in _filler_specs:
+			_plan_neon_trims(spec, ftrim, kit_items)
 	for key in kit_meshes.keys():
 		var items: Array = kit_items[key]
 		if items.is_empty():
@@ -1988,10 +2532,13 @@ func _build_traffic_lights() -> void:
 			continue
 		var pole_d: float = -route.med * 0.5 if route.divided else -(rh + 1.15)
 		var y0 := route.height_at(s)
+		var fr := route.frame_at(s, pole_d)
+		if _clear.overlaps(fr.x, fr.z, Vector2.RIGHT, Vector2(0, 1), 0.2, 0.2, y0, y0 + 7.2, 2):
+			continue
 		var root := Node3D.new()
 		root.name = "TrafficLight%d" % idx
 		add_child(root)
-		var fr := route.frame_at(s, pole_d)
+		_record_prop("trafficlight", "TrafficLight%d" % idx, fr.x, fr.z, Vector2.RIGHT, Vector2(0, 1), 0.2, 0.2, y0, y0 + 7.2)
 		var basis := Basis(Vector3.UP, fr.a)
 		# pole
 		var pole := MeshInstance3D.new()
@@ -2074,9 +2621,15 @@ func _build_bus_shelters() -> void:
 		if s < 8.0 or s > route.L - 8.0 or route.height_at(s) < -0.2 or route.height_at(s) > 0.15:
 			continue
 		var y0 := route.height_at(s)
+		var shc := route.frame_at(s, sb + 0.95)
+		var sh_ax := Vector2(cos(float(shc.a)), -sin(float(shc.a)))
+		var sh_az := Vector2(sin(float(shc.a)), cos(float(shc.a)))
+		if _clear.overlaps(shc.x, shc.z, sh_ax, sh_az, 1.35, 3.35, y0 + 0.2, y0 + 3.55, 2):
+			continue
 		var root := Node3D.new()
 		root.name = "BusShelter_%d" % int(s)
 		add_child(root)
+		_record_prop("shelter", "BusShelter_%d" % int(s), shc.x, shc.z, sh_ax, sh_az, 1.35, 3.35, y0 + 0.2, y0 + 3.55)
 		for off in [[0.05, -2.9], [0.05, 2.9], [1.85, -2.9], [1.85, 2.9]]:
 			var fr := route.frame_at(s + float(off[1]), sb + float(off[0]))
 			var post := MeshInstance3D.new()
@@ -2180,6 +2733,7 @@ func _build_gate() -> void:
 			pi.mesh = pm
 			pi.transform = Transform3D(basis, Vector3(fp.x, y0 + float(part[3]), fp.z))
 			add_child(pi)
+		_record_prop("gate_pillar", "GatePillar", fp.x, fp.z, Vector2.RIGHT, Vector2(0, 1), 1.4, 1.4, y0, y0 + 9.4)
 		var light := MeshInstance3D.new()
 		var lm := BoxMesh.new()
 		lm.size = Vector3(0.7, 0.5, 0.7)
@@ -2232,6 +2786,7 @@ func _build_flyovers() -> void:
 		# pillars on the pavements
 		for lx in [-(route.road_half + 2.3), route.road_half + 2.3]:
 			var pp := route.frame_at(s, lx)
+			_record_prop("flyover_pillar", "FlyoverPillar", pp.x, pp.z, Vector2.RIGHT, Vector2(0, 1), 1.3, 1.3, y0, y0 + 9.0)
 			var pil := MeshInstance3D.new()
 			var pmm := BoxMesh.new()
 			pmm.size = Vector3(1.7, 7.9, 1.7)
@@ -2305,12 +2860,24 @@ func _build_billboards() -> void:
 		var basis := Basis(Vector3.UP, fr.a)
 		var T := Vector3(sin(fr.a), 0.0, cos(fr.a))
 		var N := Vector3(cos(fr.a), 0.0, -sin(fr.a))
+		var pole_hit := false
+		for lz in [-2.4, 0.0, 2.4]:
+			var fp0 := route.frame_at(ss + float(lz), d_edge)
+			if _clear.overlaps(fp0.x, fp0.z, Vector2.RIGHT, Vector2(0, 1), 0.2, 0.2, y0, y0 + 8.8, 2):
+				pole_hit = true
+				break
+		if pole_hit:
+			clearance_log.append({"map": route.id, "kind": "prop", "prop": "billboard", "s": ss, "side": side, "action": "drop"})
+			s += 330.0 if route.divided else 250.0
+			bb_idx += 1
+			continue
 		var root := Node3D.new()
 		root.name = "Billboard%d" % bb_idx
 		add_child(root)
 		# three concrete poles
 		for lz in [-2.4, 0.0, 2.4]:
 			var fp := route.frame_at(ss + lz, d_edge)
+			_record_prop("billboard_pole", "Billboard%d_pole" % bb_idx, fp.x, fp.z, Vector2.RIGHT, Vector2(0, 1), 0.2, 0.2, y0, y0 + 8.8)
 			var pole := MeshInstance3D.new()
 			var pm := BoxMesh.new()
 			pm.size = Vector3(0.34, 8.8, 0.34)
@@ -2765,8 +3332,13 @@ func _build_trees() -> void:
 				var xf := Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(sc, sc, sc)),
 					Vector3(fr.x, y0, fr.z))
 				var tint := _tree_neon_tint(s, side_idx)
-				near_items[sp].append([s, xf, tint])
-				far_items[sp].append([s, xf, tint])
+				var tree_ok: bool = not _clear.overlaps(fr.x, fr.z, Vector2.RIGHT, Vector2(0, 1), 0.25 * sc, 0.25 * sc, y0, y0 + 6.0 * sc, 2)
+				if not tree_ok:
+					clearance_log.append({"map": route.id, "kind": "prop", "prop": "tree", "s": s, "side": side_idx, "action": "drop"})
+				if tree_ok:
+					near_items[sp].append([s, xf, tint])
+					far_items[sp].append([s, xf, tint])
+					_record_prop("tree", "Tree_s%.1f_%d" % [s, side_idx], fr.x, fr.z, Vector2.RIGHT, Vector2(0, 1), 0.25 * sc, 0.25 * sc, y0, y0 + 6.0 * sc)
 			s += rng.randf_range(16.0, 34.0)
 	if _tree_spots.is_empty():
 		return
@@ -2874,10 +3446,13 @@ func _build_road_signs() -> void:
 		if s < 12.0 or s > route.L - 12.0 or absf(route.height_at(s)) > 0.12:
 			continue
 		var y0 := route.height_at(s)
+		var fp := route.frame_at(s, side_x)
+		if _clear.overlaps(fp.x, fp.z, Vector2.RIGHT, Vector2(0, 1), 0.2, 0.2, y0, y0 + 9.6, 2):
+			continue
 		var root := Node3D.new()
 		root.name = "RoadSign%d" % idx
 		add_child(root)
-		var fp := route.frame_at(s, side_x)
+		_record_prop("roadsign", "RoadSign%d" % idx, fp.x, fp.z, Vector2.RIGHT, Vector2(0, 1), 0.2, 0.2, y0, y0 + 9.6)
 		var basis := Basis(Vector3.UP, fp.a)
 		var T := Vector3(sin(fp.a), 0.0, cos(fp.a))
 		var N := Vector3(cos(fp.a), 0.0, -sin(fp.a))
@@ -3026,16 +3601,24 @@ func _build_fruit_carts() -> void:
 				var fr := route.frame_at(s, (rh + 2.85) * side if side > 0.0 else -(rt + 2.85))
 				var y0 := route.height_at(s) + 0.2
 				var yaw: float = fr.a - side * PI * 0.5 + rng.randf_range(-0.12, 0.12)
-				var root := Transform3D(Basis(Vector3.UP, yaw), Vector3(fr.x, y0, fr.z))
-				body_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.68, 0.0))])
-				for wx in [-0.62, 0.62]:
-					wheel_items.append([s, root * Transform3D(Basis(Vector3(1, 0, 0), PI * 0.5), Vector3(wx, 0.34, 0.0))])
-				for px in [-0.7, 0.7]:
-					for pz in [-0.4, 0.4]:
-						pole_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(px, 1.92, pz))])
-				canopy_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.84, 0.0)), canopy_palette[rng.randi() % canopy_palette.size()]])
-				bulb_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.56, 0.0))])
-				_extra_pools.append([Vector3(fr.x, y0 + 0.04, fr.z), Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(3.8, 1.0, 4.8)), Color(0.42, 0.27, 0.12, 0.5)])
+				var c_ax := Vector2(cos(yaw), -sin(yaw))
+				var c_az := Vector2(sin(yaw), cos(yaw))
+				var c_canopy: Color = canopy_palette[rng.randi() % canopy_palette.size()]
+				var cart_ok: bool = not _clear.overlaps(fr.x, fr.z, c_ax, c_az, 0.89, 0.54, y0, y0 + 3.0, 2)
+				if not cart_ok:
+					clearance_log.append({"map": route.id, "kind": "prop", "prop": "cart", "s": s, "side": side, "action": "drop"})
+				if cart_ok:
+					var root := Transform3D(Basis(Vector3.UP, yaw), Vector3(fr.x, y0, fr.z))
+					body_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(0.0, 0.68, 0.0))])
+					for wx in [-0.62, 0.62]:
+						wheel_items.append([s, root * Transform3D(Basis(Vector3(1, 0, 0), PI * 0.5), Vector3(wx, 0.34, 0.0))])
+					for px in [-0.7, 0.7]:
+						for pz in [-0.4, 0.4]:
+							pole_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(px, 1.92, pz))])
+					canopy_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.84, 0.0)), c_canopy])
+					bulb_items.append([s, root * Transform3D(Basis.IDENTITY, Vector3(0.0, 2.56, 0.0))])
+					_extra_pools.append([Vector3(fr.x, y0 + 0.04, fr.z), Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(3.8, 1.0, 4.8)), Color(0.42, 0.27, 0.12, 0.5)])
+					_record_prop("cart", "Cart_s%.1f" % s, fr.x, fr.z, c_ax, c_az, 0.89, 0.54, y0, y0 + 3.0)
 			s += rng.randf_range(46.0, 86.0)
 	if body_items.is_empty():
 		return
@@ -3084,12 +3667,21 @@ func _build_fruit_carts() -> void:
 # ============================================================ lamps, lights, pools, gantries
 
 func _lamp_positions() -> void:
-	# median twin-arm street lamps every 26 m (skipped through the underpass trench)
+	# median twin-arm street lamps every 26 m (skipped through the underpass trench and anywhere
+	# the pole would stand on a carriageway at a bend/roundabout/side street)
 	_lamps.clear()
 	var s := LAMP_FIRST_S
+	var idx := 0
 	while s < route.L - 10.0:
 		if route.height_at(s) > -0.05:
-			_lamps.append(s)
+			var base_y := route.height_at(s) + 0.2
+			var pole_d: float = LAMP_MEDIAN_D if route.divided else ((1.0 if (idx % 2 == 0) else -1.0) * (route.road_half + 1.3))
+			var fc := route.frame_at(s, pole_d)
+			if _clear.overlaps(fc.x, fc.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + 8.8, 2):
+				clearance_log.append({"map": route.id, "kind": "prop", "prop": "lamp", "s": s, "action": "drop"})
+			else:
+				_lamps.append(s)
+			idx += 1
 		s += LAMP_SPACING
 
 
@@ -3123,6 +3715,12 @@ func _build_lamps() -> void:
 		var base_y := route.height_at(s) + 0.2
 		if route.divided:
 			var fc := route.frame_at(s, LAMP_MEDIAN_D)
+			if _clear.overlaps(fc.x, fc.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + 8.8, 2):
+				clearance_log.append({"map": route.id, "kind": "prop", "prop": "lamp", "s": s, "action": "drop"})
+				var far := Vector3(99999.0, -9999.0, 99999.0)
+				heads.append([far, far])
+				continue
+			_record_prop("lamp", "Lamp_s%.1f" % s, fc.x, fc.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + 8.8)
 			var A: float = fc.a
 			var up_basis := Basis(Vector3.UP, A)
 			pole_items.append([s, Transform3D(up_basis, Vector3(fc.x, base_y + 4.4, fc.z))])
@@ -3140,6 +3738,12 @@ func _build_lamps() -> void:
 			var side_sign := 1.0 if (i % 2 == 0) else -1.0
 			var d_pole: float = side_sign * (route.road_half + 1.3)
 			var fc2 := route.frame_at(s, d_pole)
+			if _clear.overlaps(fc2.x, fc2.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + 8.8, 2):
+				clearance_log.append({"map": route.id, "kind": "prop", "prop": "lamp", "s": s, "action": "drop"})
+				var far2 := Vector3(99999.0, -9999.0, 99999.0)
+				heads.append([far2, far2])
+				continue
+			_record_prop("lamp", "Lamp_s%.1f" % s, fc2.x, fc2.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + 8.8)
 			var up_basis2 := Basis(Vector3.UP, fc2.a)
 			pole_items.append([s, Transform3D(up_basis2, Vector3(fc2.x, base_y + 4.4, fc2.z))])
 			arm_items.append([s, Transform3D(up_basis2, Vector3(fc2.x, base_y + 8.73, fc2.z))])
@@ -3188,6 +3792,10 @@ func _build_glow_pools() -> void:
 		var s: float = _lamps[i]
 		for side in 2:
 			var hp: Vector3 = _lamp_head_positions[i][side]
+			if hp.y < -9000.0:
+				pool_mmi.multimesh.set_instance_transform(i * 2 + side, Transform3D(Basis.from_scale(Vector3(0.001, 0.001, 0.001)), Vector3(0.0, -9999.0, 0.0)))
+				pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(0.0, 0.0, 0.0, 0.0))
+				continue
 			var fr := route.frame_at(s, 0.0)
 			var y_base := route.height_at(s)
 			var basis := Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(6.2, 1.0, 9.0))
@@ -3461,6 +4069,7 @@ func _setup_wet_reflection() -> void:
 	if refl_env != null:
 		_refl_cam.environment = refl_env
 	_refl_vp.add_child(_refl_cam)
+	RenderingServer.viewport_set_measure_render_time(_refl_vp.get_viewport_rid(), true)
 	_wet_shader.set_shader_parameter("refl_tex", _refl_vp.get_texture())
 	_wet_shader.set_shader_parameter("refl_linear", linear_mirror)
 	for child in get_children():

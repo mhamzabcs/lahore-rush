@@ -351,3 +351,7 @@ online={
 "script": null
 )])
 }
+
+[rendering]
+
+environment/glow/upscale_mode=0
