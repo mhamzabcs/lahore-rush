@@ -961,6 +961,7 @@ func _build_lights() -> void:
 	spot.spot_angle = 33.0
 	spot.spot_angle_attenuation = 1.0
 	spot.spot_attenuation = 1.05
+	spot.light_volumetric_fog_energy = 0.3
 	spot.shadow_enabled = false
 	_visual.add_child(spot)
 
@@ -1001,6 +1002,7 @@ func _build_lights() -> void:
 	bounce.light_energy = 0.8
 	bounce.omni_range = 5.5
 	bounce.omni_attenuation = 1.3
+	bounce.light_volumetric_fog_energy = 0.0
 	bounce.shadow_enabled = false
 	_visual.add_child(bounce)
 

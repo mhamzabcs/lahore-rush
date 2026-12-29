@@ -4,8 +4,12 @@ shader_type sky;
 // paint still picks up soft neon colour without sharp panorama rectangles on the wet road.
 
 uniform sampler2D panorama : source_color, filter_linear_mipmap;
-uniform vec3 zenith_color = vec3(0.017, 0.013, 0.026);
+uniform vec3 zenith_color = vec3(0.0175, 0.013, 0.0275);
 uniform vec3 horizon_color = vec3(0.030, 0.021, 0.034);
+// Narrow warm peach band just above the horizon; matches the depth-fog glow at street level.
+// Not used in AT_CUBEMAP_PASS, so glossy paint/glass reflections are unchanged.
+uniform vec3 glow_color = vec3(0.783, 0.513, 0.365);
+uniform float glow_height = 0.23; // ~13 degrees above the horizon
 
 void sky() {
 	if (AT_CUBEMAP_PASS) {
@@ -20,9 +24,13 @@ void sky() {
 		float h = EYEDIR.y;
 		if (h >= 0.0) {
 			float t = pow(clamp(h / 0.24, 0.0, 1.0), 0.70);
-			COLOR = mix(horizon_color, zenith_color, t);
+			vec3 base = mix(horizon_color, zenith_color, t);
+			float glow = pow(clamp(1.0 - h / glow_height, 0.0, 1.0), 2.4);
+			COLOR = mix(base, glow_color, glow * 0.97);
 		} else {
-			COLOR = mix(horizon_color, zenith_color * 0.35, clamp(-h * 5.0, 0.0, 1.0));
+			vec3 base = mix(horizon_color, zenith_color * 0.35, clamp(-h * 5.0, 0.0, 1.0));
+			float glow = pow(clamp(1.0 + h / 0.10, 0.0, 1.0), 2.0);
+			COLOR = mix(base, glow_color, glow * 0.85);
 		}
 	}
 }

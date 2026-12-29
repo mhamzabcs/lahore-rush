@@ -148,8 +148,9 @@ func MAP_NAME() -> String:
 
 func _build_environment() -> void:
 	var env := Environment.new()
+	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
 	# Sky shader gradient on Forward+; Compatibility (Web) keeps the flat dusky fallback colour.
-	if RenderingServer.get_current_rendering_method() == "forward_plus":
+	if forward_plus:
 		env.background_mode = Environment.BG_SKY
 	else:
 		env.background_mode = Environment.BG_COLOR
@@ -165,11 +166,32 @@ func _build_environment() -> void:
 	env.glow_hdr_threshold = 1.0
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.19, 0.17, 0.25) # violet-grey distance haze (never brown)
-	env.fog_light_energy = 0.6
-	env.fog_density = 0.0022
-	env.fog_sky_affect = 0.0 # keep the fog from tinting the sky
-	env.volumetric_fog_enabled = false
+	if forward_plus:
+		# Depth fog: clear foreground to ~70 m, strong warm peach-grey cover by ~420 m.
+		env.fog_mode = Environment.FOG_MODE_DEPTH
+		env.fog_depth_begin = 68.0
+		env.fog_depth_end = 350.0
+		env.fog_depth_curve = 1.05
+		env.fog_density = 1.0
+		env.fog_light_color = Color(0.58, 0.38, 0.27)
+		env.fog_light_energy = 1.35
+		env.fog_sky_affect = 0.0 # sky shader carries the matching horizon glow
+		env.volumetric_fog_enabled = true
+		env.volumetric_fog_density = 0.0085
+		env.volumetric_fog_length = 120.0
+		env.volumetric_fog_anisotropy = 0.45
+		env.volumetric_fog_ambient_inject = 0.0
+		env.volumetric_fog_sky_affect = 0.05
+		env.volumetric_fog_albedo = Color(0.88, 0.84, 0.86)
+		env.volumetric_fog_emission = Color(0.05, 0.045, 0.08)
+		env.volumetric_fog_emission_energy = 0.12
+	else:
+		# Compatibility (Web): no volumetric fog, keep the original depth haze as fallback.
+		env.fog_light_color = Color(0.19, 0.17, 0.25) # violet-grey distance haze (never brown)
+		env.fog_light_energy = 0.6
+		env.fog_density = 0.0022
+		env.fog_sky_affect = 0.0 # keep the fog from tinting the sky
+		env.volumetric_fog_enabled = false
 	# SSR duplicates the planar wet-road mirror and costs ~0.7 ms; the sky panorama still lights paint/glass
 	env.ssr_enabled = false
 	# sky shader: dusky violet gradient background; cubemap pass samples the painted night-street
@@ -196,6 +218,7 @@ func _build_moon() -> void:
 	moon.rotation_degrees = Vector3(-46.0, 35.0, 0.0)
 	moon.shadow_enabled = true
 	moon.directional_shadow_max_distance = 70.0
+	moon.light_volumetric_fog_energy = 0.0 # keeps the street from flooding blue in fog
 	add_child(moon)
 
 

@@ -22,6 +22,7 @@ uniform vec3 plane_n = vec3(0.0, 1.0, 0.0);
 uniform vec3 cam_pos = vec3(0.0, 0.0, 0.0);
 uniform float planar_on : hint_range(0.0, 1.0) = 0.0;
 uniform float time_sec = 0.0;
+uniform float ripple_on : hint_range(0.0, 1.0) = 1.0;
 
 varying vec3 world_pos;
 varying vec2 road_uv;
@@ -35,6 +36,42 @@ float wn(vec2 p) {
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
 	return mix(mix(wh(i), wh(i + vec2(1.0, 0.0)), f.x), mix(wh(i + vec2(0.0, 1.0)), wh(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// Small expanding raindrop rings in world XZ. Random drop centres/phases per cell (not a regular
+// grid); returns the slope gradient of the ring wavefront so it can bend the puddle normal/mirror.
+vec2 rain_ring_grad(vec2 p, float t) {
+	vec2 g = vec2(0.0);
+	const float S = 1.15;
+	vec2 base = floor(p / S);
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 c = base + vec2(float(i), float(j));
+			float seed = wh(c + vec2(3.1, 7.7));
+			if (seed < 0.24) {
+				continue;
+			}
+			vec2 jitter = vec2(wh(c + vec2(11.7, 2.3)), wh(c + vec2(5.9, 13.1))) - 0.5;
+			vec2 center = (c + 0.5 + jitter * 0.74) * S;
+			float period = mix(1.15, 2.35, wh(c + vec2(8.4, 1.6)));
+			float age = mod(t + seed * period * 5.0, period);
+			float life = period * 0.62;
+			if (age < life) {
+				float r = age / life;
+				float radius = r * 0.41;
+				vec2 d = p - center;
+				float dist = length(d) + 1e-4;
+				float s1 = (dist - radius) / 0.055;
+				float e1 = exp(-s1 * s1);
+				float s2 = (dist - radius * 0.56) / 0.042;
+				float e2 = exp(-s2 * s2);
+				float fade = (1.0 - r) * (1.0 - r) * smoothstep(0.0, 0.10, r);
+				float slope = (-2.0 * s1 * e1 - 0.45 * 2.0 * s2 * e2) * fade;
+				g += (d / dist) * slope;
+			}
+		}
+	}
+	return g;
 }
 
 float lane_tracks(float u) {
@@ -155,7 +192,14 @@ void fragment() {
 	vec3 bump = vec3(nt.x, 0.0, nt.y);
 	vec3 dry_n = normalize(plane + bump * normal_strength);
 	float normal_keep = clamp(damp * 0.38 + puddle * 0.05 + drying * 1.0, 0.0, 1.0);
-	vec3 n_world = normalize(mix(plane, dry_n, normal_keep));
+	// rain rings: puddles only, hidden under the underpass and faded with distance
+	float cam_dist = length(world_pos - cam_pos);
+	float rip_fade = (1.0 - smoothstep(16.0, 38.0, cam_dist)) * ripple_on;
+	vec2 ring_g = vec2(0.0);
+	if (puddle > 0.02 && rip_fade > 0.01) {
+		ring_g = rain_ring_grad(p, time_sec) * smoothstep(0.10, 0.85, puddle) * rip_fade;
+	}
+	vec3 n_world = normalize(mix(plane, dry_n, normal_keep) + vec3(ring_g.x, 0.0, ring_g.y) * 0.32);
 	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
 
 	vec3 V = normalize(world_pos - cam_pos);
@@ -188,7 +232,7 @@ void fragment() {
 		// slight micro-ripple from the asphalt normal; mostly vertical and flattened in puddles so
 		// the reflection does not wriggle or break into a dotted lattice
 		vec2 n_rip = vec2(nt.x * 0.0030, nt.y * 0.0080) * (damp * 0.55 + puddle * 0.10 + drying * 1.0);
-		u0 += rip * vec2(0.18, 0.32) + n_rip;
+		u0 += rip * vec2(0.18, 0.32) + n_rip + ring_g * vec2(0.028, 0.036);
 		float spread = mix(0.060, 0.014, puddle);
 		// 65 dense taps over the long vertical spread: sub-pixel sampling in the half-res mirror
 		// integrates the streak smoothly instead of leaving a dotted lattice of blur taps

@@ -183,10 +183,13 @@ void fragment() {
 		livery = max(livery, racing_number(nuv, 0.28) * side_mask);
 	}
 	if (rear_number_on > 0.5) {
+		// The clean central recess panel is y 0.325..0.468, z -0.26..0.26; keep both digits
+		// wholly inside it so they never cross the grille bars or the bumper seam.
 		float rear_mask = smoothstep(0.35, 0.75, -n_obj.x) * (1.0 - smoothstep(-2.06, -1.86, p.x));
-		rear_mask *= smoothstep(0.27, 0.30, p.y) * (1.0 - smoothstep(0.665, 0.695, p.y));
-		vec2 nuv = vec2(p.z, p.y - 0.475);
-		livery = max(livery, racing_number(nuv, 0.34) * rear_mask);
+		rear_mask *= smoothstep(0.325, 0.331, p.y) * (1.0 - smoothstep(0.462, 0.468, p.y));
+		rear_mask *= 1.0 - smoothstep(0.235, 0.255, abs(p.z));
+		vec2 nuv = vec2(p.z / 1.28, p.y - 0.3965);
+		livery = max(livery, racing_number(nuv, 0.128) * rear_mask);
 	}
 	albedo = mix(albedo, livery_color, livery);
 	metal = mix(metal, 0.0, livery);

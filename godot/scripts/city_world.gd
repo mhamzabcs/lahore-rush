@@ -92,8 +92,10 @@ const KIT_JHAROKHA: Array[Color] = [
 var route: Route
 var target: Node3D # car; lamp & sign lights follow it
 var _rng := RandomNumberGenerator.new()
-var _lamp_lights: Array[OmniLight3D] = []
+var _lamp_lights: Array[SpotLight3D] = []
 var _sign_lights: Array[OmniLight3D] = []
+var _rain: GPUParticles3D
+var _rain_mat: ShaderMaterial
 var _lamps: Array = [] # [{s, z, heads: [[posL, posR]]}]
 var _sign_spots: Array = [] # sorted by s: [{s, pos, color}]
 var _lamp_center := -99999
@@ -154,6 +156,7 @@ func _ready() -> void:
 	_build_gantry_frames()
 	_build_sign_lights()
 	_setup_wet_reflection()
+	_build_rain()
 	print("city built: %s  L=%.0f m  lamps=%d  signs=%d  arms=%d" % [route.name, route.L, _lamps.size(), _sign_spots.size(), _arm_spots.size()])
 
 
@@ -2586,6 +2589,9 @@ void fragment() {
 """
 	var mat := ShaderMaterial.new()
 	mat.shader = sh
+	# Forward+ gets real volumetric scattering from the SpotLight3Ds; keep the cones subtle.
+	# The Compatibility (Web) renderer has no volumetric fog, so the cones carry the shafts.
+	mat.set_shader_parameter("strength", 0.16 if RenderingServer.get_current_rendering_method() == "forward_plus" else 0.30)
 	var cone := CylinderMesh.new()
 	cone.top_radius = 0.22
 	cone.bottom_radius = 2.7
@@ -2934,11 +2940,14 @@ func _build_lamps() -> void:
 	_chunked_multimesh(arm_mesh, arm_items, "LampArms", false, PROP_VIS_RANGE)
 	_chunked_multimesh(head_mesh, head_items, "LampHeads", false, PROP_VIS_RANGE)
 	for i in 10:
-		var l := OmniLight3D.new()
-		l.light_color = Color(1.0, 0.72, 0.42)
-		l.light_energy = 3.6
-		l.omni_range = 21.0
-		l.omni_attenuation = 1.3
+		var l := SpotLight3D.new()
+		l.light_color = Color(1.0, 0.66, 0.36)
+		l.light_energy = 8.0
+		l.spot_range = 14.0
+		l.spot_angle = 52.0
+		l.spot_attenuation = 1.0
+		l.rotation_degrees = Vector3(-90.0, 0.0, 0.0) # point straight down
+		l.light_volumetric_fog_energy = 1.6
 		l.shadow_enabled = false
 		l.visible = false
 		add_child(l)
@@ -3079,10 +3088,128 @@ func _build_sign_lights() -> void:
 		l.light_energy = 2.4
 		l.omni_range = 16.0
 		l.omni_attenuation = 1.35
+		l.light_volumetric_fog_energy = 1.5
 		l.shadow_enabled = false
 		l.visible = false
 		add_child(l)
 		_sign_lights.append(l)
+
+
+# ============================================================ rain (one GPUParticles3D following the camera)
+
+func _build_rain() -> void:
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled, fog_disabled;
+uniform vec3 lamp_pos[10];
+uniform float base_strength = 0.155;
+uniform float lamp_strength = 0.55;
+varying float v_lamp;
+varying vec2 v_uv;
+void vertex() {
+	vec3 wp = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+	float lamp = 0.0;
+	for (int i = 0; i < 10; i++) {
+		vec3 d = wp - lamp_pos[i];
+		lamp = max(lamp, exp(-dot(d, d) / 160.0));
+	}
+	v_lamp = clamp(lamp, 0.0, 1.0);
+	v_uv = UV;
+	// camera-facing streak, slightly slanted (~9 degrees) and centred on the particle
+	vec3 center = MODEL_MATRIX[3].xyz;
+	float ca = 0.987;
+	float sa = 0.160;
+	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(
+		vec4(ca, sa, 0.0, 0.0),
+		vec4(-sa, ca, 0.0, 0.0),
+		vec4(0.0, 0.0, 1.0, 0.0),
+		vec4(center, 1.0));
+}
+void fragment() {
+	float across = 1.0 - smoothstep(0.0, 0.5, abs(v_uv.x - 0.5));
+	float along = smoothstep(0.0, 0.32, v_uv.y) * (1.0 - smoothstep(0.68, 1.0, v_uv.y));
+	float streak = across * across * along;
+	vec3 cool = vec3(0.65, 0.66, 0.78);
+	vec3 warm = vec3(1.0, 0.78, 0.55);
+	float k = mix(base_strength, lamp_strength, v_lamp);
+	ALBEDO = mix(cool, warm, v_lamp) * 1.3;
+	ALPHA = streak * k;
+}
+"""
+	_rain_mat = ShaderMaterial.new()
+	_rain_mat.shader = sh
+	var far := PackedVector3Array()
+	far.resize(10)
+	for i in 10:
+		far[i] = Vector3(0.0, -9999.0, 0.0)
+	_rain_mat.set_shader_parameter("lamp_pos", far)
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.0105, 0.40)
+	quad.material = _rain_mat
+	var pm := ParticleProcessMaterial.new()
+	pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+	pm.emission_box_extents = Vector3(16.0, 9.0, 16.0)
+	pm.direction = Vector3(0.16, -1.0, 0.02)
+	pm.spread = 2.5
+	pm.initial_velocity_min = 19.0
+	pm.initial_velocity_max = 24.0
+	pm.gravity = Vector3(0.7, -13.0, 0.2)
+	pm.scale_min = 0.75
+	pm.scale_max = 1.15
+	var rain := GPUParticles3D.new()
+	rain.name = "Rain"
+	rain.amount = 2000
+	rain.lifetime = 0.70
+	rain.preprocess = 0.70
+	rain.explosiveness = 0.0
+	rain.randomness = 0.15
+	rain.local_coords = false
+	rain.process_material = pm
+	rain.draw_pass_1 = quad
+	rain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	rain.layers = 2 # main camera only: skip the wet-road mirror pass
+	rain.visibility_aabb = AABB(Vector3(-600.0, -200.0, -600.0), Vector3(1200.0, 400.0, 1200.0))
+	rain.extra_cull_margin = 200.0
+	add_child(rain)
+	_rain = rain
+
+
+func _update_rain_lamp_positions() -> void:
+	if _rain_mat == null:
+		return
+	var arr := PackedVector3Array()
+	arr.resize(10)
+	for i in 10:
+		if i < _lamp_lights.size() and _lamp_lights[i].visible:
+			arr[i] = _lamp_lights[i].position
+		else:
+			arr[i] = Vector3(0.0, -9999.0, 0.0)
+	_rain_mat.set_shader_parameter("lamp_pos", arr)
+
+
+func _update_rain() -> void:
+	if _rain == null:
+		return
+	var viewport := get_viewport()
+	var cam := viewport.get_camera_3d() if viewport != null else null
+	if cam == null or target == null:
+		_rain.visible = false
+		_rain.emitting = false
+		return
+	var car_s: float = clampf(target.road_s, 0.0, route.L - 0.001)
+	var in_underpass := route.height_at(car_s) <= -0.05
+	if _wet_shader != null:
+		_wet_shader.set_shader_parameter("ripple_on", 0.0 if in_underpass else 1.0)
+	if in_underpass:
+		# no rain hitting the covered trench road, and no puddle rings under the roof
+		_rain.visible = false
+		_rain.emitting = false
+		return
+	_rain.visible = true
+	_rain.emitting = true
+	# emitter sits ahead of the camera so drops are already in view at 200 km/h
+	_rain.global_position = cam.global_position + Vector3(0.0, 6.0, 0.0) - cam.global_transform.basis.z * 14.0
 
 
 # ============================================================ wet-road planar reflection
@@ -3153,6 +3280,10 @@ func _make_mirror_environment() -> Environment:
 	e.adjustment_enabled = false
 	e.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	e.tonemap_exposure = 1.0
+	# Let the warm far haze soften into the reflection too (volumetric fog stays off).
+	if src.fog_enabled:
+		e.fog_enabled = true
+		e.fog_light_energy = src.fog_light_energy * 0.72
 	return e
 
 
@@ -3219,6 +3350,7 @@ var _last_sign_s := -9999.0
 
 func _process(delta: float) -> void:
 	_update_wet_reflection(delta)
+	_update_rain()
 	if target == null or _lamps.is_empty():
 		return
 	var car_s: float = target.road_s
@@ -3256,6 +3388,7 @@ func _process(delta: float) -> void:
 						continue
 					light.visible = true
 					light.position = _lamp_head_positions[i2][side]
+			_update_rain_lamp_positions()
 	if absf(car_s - _last_sign_s) > 3.0:
 		_last_sign_s = car_s
 		_update_sign_lights(target.get_global_transform_interpolated().origin)
