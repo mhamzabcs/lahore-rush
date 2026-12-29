@@ -202,6 +202,45 @@ func _palette_color(roll: float, shade: float) -> Color:
 	return Color(c.r * shade, c.g * shade, c.b * shade, 1.0)
 
 
+## Feed the main environment's fog and sky gradient into facade.gdshader so distant buildings
+## fade into the actual sky colour behind them (and keep a flat fog fallback on Compatibility).
+func _sync_facade_haze(mat: ShaderMaterial) -> void:
+	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
+	mat.set_shader_parameter("haze_mode", 1.0 if forward_plus else 0.0)
+	if env_source == null:
+		return
+	if forward_plus:
+		mat.set_shader_parameter("haze_begin", env_source.fog_depth_begin)
+		mat.set_shader_parameter("haze_end", env_source.fog_depth_end)
+		mat.set_shader_parameter("haze_curve", env_source.fog_depth_curve)
+		mat.set_shader_parameter("haze_density", env_source.fog_density)
+		if env_source.sky != null and env_source.sky.sky_material is ShaderMaterial:
+			var sm := env_source.sky.sky_material as ShaderMaterial
+			var zc = sm.get_shader_parameter("zenith_color")
+			var hc = sm.get_shader_parameter("horizon_color")
+			var gc = sm.get_shader_parameter("glow_color")
+			var gh = sm.get_shader_parameter("glow_height")
+			if zc is Vector3:
+				mat.set_shader_parameter("sky_zenith_color", zc)
+			elif zc is Color:
+				mat.set_shader_parameter("sky_zenith_color", Vector3(zc.r, zc.g, zc.b))
+			if hc is Vector3:
+				mat.set_shader_parameter("sky_horizon_color", hc)
+			elif hc is Color:
+				mat.set_shader_parameter("sky_horizon_color", Vector3(hc.r, hc.g, hc.b))
+			if gc is Vector3:
+				mat.set_shader_parameter("sky_glow_color", gc)
+			elif gc is Color:
+				mat.set_shader_parameter("sky_glow_color", Vector3(gc.r, gc.g, gc.b))
+			if (gh is float or gh is int):
+				mat.set_shader_parameter("sky_glow_height", float(gh))
+	else:
+		mat.set_shader_parameter("haze_exp_density", env_source.fog_density)
+		var fc: Color = env_source.fog_light_color
+		var fe: float = env_source.fog_light_energy
+		mat.set_shader_parameter("haze_flat_color", Vector3(fc.r * fe, fc.g * fe, fc.b * fe))
+
+
 func _make_concrete_mat(tint: Color, base_roughness: float, kerb: bool) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = load("res://shaders/concrete.gdshader")
@@ -236,12 +275,12 @@ func _make_materials() -> void:
 	_asphalt_mat.set_shader_parameter("wetness", 0.78)
 	_asphalt_mat.set_shader_parameter("normal_strength", 1.1)
 	_wet_shader = _asphalt_mat
-	_concrete_mat = _make_concrete_mat(Color(0.48, 0.48, 0.51), 0.78, false)
-	_kerb_mat = _make_concrete_mat(Color(0.60, 0.60, 0.64), 0.64, true)
+	_concrete_mat = _make_concrete_mat(Color(0.52, 0.50, 0.48), 0.78, false)
+	_kerb_mat = _make_concrete_mat(Color(0.60, 0.58, 0.55), 0.64, true)
 	_paint_mat = _std_mat(Color(0.70, 0.70, 0.72), 0.08, 0.22) # wet lane paint, near-neutral
 	_paint_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_dark_metal = _std_mat(Color(0.07, 0.075, 0.09), 0.6, 0.45)
-	_wall_mat = _make_concrete_mat(Color(0.44, 0.44, 0.50), 0.80, false)
+	_wall_mat = _make_concrete_mat(Color(0.44, 0.44, 0.48), 0.80, false)
 
 
 func _multimesh(mesh: Mesh, count: int, use_colors := false, use_custom_data := false) -> MultiMeshInstance3D:
@@ -598,6 +637,7 @@ func _build_buildings_and_signs() -> void:
 	facade_mat.set_shader_parameter("lit_fraction", 0.09)
 	facade_mat.set_shader_parameter("energy", 0.30)
 	facade_mat.set_shader_parameter("shop_energy", 0.045)
+	_sync_facade_haze(facade_mat)
 
 	var rh := route.road_half
 	var rt := route.right

@@ -30,6 +30,12 @@ var net # Node with scripts/net.gd (online rooms over ../server.js)
 var wind_fx # MeshInstance3D with scripts/wind_fx.gd (slipstream ribbons on the car)
 var skids # Node3D with scripts/skids.gd (tyre marks)
 var speed_fx # Control with scripts/hud_fx.gd (screen-space speed streaks / nitro burst)
+var screen_fx: ColorRect # film grain + slight chromatic edge, drawn below every HUD layer
+var _screen_fx_mat: ShaderMaterial
+var _screen_fx_time := 0.0
+var _screen_fx_reduce_motion := false
+var _screen_fx_last_frame := -1
+var _screen_fx_last_chroma := -1.0
 var fuel := 100.0
 var start_s_override := -1.0 # capture/debug: spawn further down the route (underpass 1063, flyover 5460)
 var seed_override := -1
@@ -109,6 +115,7 @@ func _ready() -> void:
 	_build_car()
 	_build_camera()
 	_build_hud()
+	_build_screen_fx()
 	_build_traffic()
 	_build_rivals()
 	_build_effects()
@@ -156,24 +163,25 @@ func _build_environment() -> void:
 		env.background_mode = Environment.BG_COLOR
 		env.background_color = Color(0.16, 0.11, 0.22)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.26, 0.24, 0.34)
-	env.ambient_light_energy = 0.62
+	env.ambient_light_color = Color(0.33, 0.35, 0.50)
+	env.ambient_light_energy = 0.80
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
-	env.tonemap_exposure = 1.1
+	env.tonemap_exposure = 1.03
 	env.glow_enabled = true
-	env.glow_intensity = 1.05
+	env.glow_intensity = 0.92
 	env.glow_bloom = 0.0
 	env.glow_hdr_threshold = 1.0
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SCREEN
 	env.fog_enabled = true
 	if forward_plus:
-		# Depth fog: clear foreground to ~70 m, strong warm peach-grey cover by ~420 m.
+		# Depth fog: clear foreground to ~70 m, soft peach-grey cover by ~420 m, matched to
+		# the sky horizon glow so far skyline blends into the sky instead of orange cut-outs.
 		env.fog_mode = Environment.FOG_MODE_DEPTH
 		env.fog_depth_begin = 68.0
 		env.fog_depth_end = 350.0
 		env.fog_depth_curve = 1.05
 		env.fog_density = 1.0
-		env.fog_light_color = Color(0.58, 0.38, 0.27)
+		env.fog_light_color = Color(0.572, 0.390, 0.299)
 		env.fog_light_energy = 1.35
 		env.fog_sky_affect = 0.0 # sky shader carries the matching horizon glow
 		env.volumetric_fog_enabled = true
@@ -192,6 +200,12 @@ func _build_environment() -> void:
 		env.fog_density = 0.0022
 		env.fog_sky_affect = 0.0 # keep the fog from tinting the sky
 		env.volumetric_fog_enabled = false
+	# subtle finishing grade: contrast and a little saturation, no LUT. The same grade is folded
+	# into the screen_fx pass (one post pass instead of two); keep these values in sync.
+	env.adjustment_enabled = false
+	env.adjustment_contrast = 1.05
+	env.adjustment_saturation = 1.08
+	env.adjustment_brightness = 1.0
 	# SSR duplicates the planar wet-road mirror and costs ~0.7 ms; the sky panorama still lights paint/glass
 	env.ssr_enabled = false
 	# sky shader: dusky violet gradient background; cubemap pass samples the painted night-street
@@ -213,8 +227,8 @@ func _build_environment() -> void:
 func _build_moon() -> void:
 	var moon := DirectionalLight3D.new()
 	moon.name = "Moon"
-	moon.light_color = Color(0.55, 0.52, 0.74)
-	moon.light_energy = 0.45
+	moon.light_color = Color(0.60, 0.60, 0.86)
+	moon.light_energy = 0.52
 	moon.rotation_degrees = Vector3(-46.0, 35.0, 0.0)
 	moon.shadow_enabled = true
 	moon.directional_shadow_max_distance = 70.0
@@ -398,6 +412,52 @@ func _build_hud() -> void:
 	olayer.add_child(ov)
 	overlays = ov
 	overlays.main = self
+
+
+func _build_screen_fx() -> void:
+	# One full-screen finishing pass: fine film grain + very slight chromatic edge that grows
+	# with speed and nitro. Layer 5 sits above the 3D view and below every HUD layer (10/20).
+	_screen_fx_reduce_motion = DisplayServer.accessibility_should_reduce_animation()
+	var layer := CanvasLayer.new()
+	layer.name = "ScreenFX"
+	layer.layer = 5
+	add_child(layer)
+	screen_fx = ColorRect.new()
+	screen_fx.name = "GrainChroma"
+	screen_fx.color = Color(1, 1, 1, 1)
+	screen_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	screen_fx.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_screen_fx_mat = ShaderMaterial.new()
+	_screen_fx_mat.shader = load("res://shaders/screen_fx.gdshader")
+	_screen_fx_mat.set_shader_parameter("grain_amount", 0.0 if _screen_fx_reduce_motion else 0.0113)
+	_screen_fx_mat.set_shader_parameter("chroma_px", 0.0)
+	_screen_fx_mat.set_shader_parameter("time", 0.0)
+	screen_fx.material = _screen_fx_mat
+	layer.add_child(screen_fx)
+
+
+func _update_screen_fx(delta: float) -> void:
+	if _screen_fx_mat == null:
+		return
+	if _screen_fx_reduce_motion:
+		# Respect the OS reduced-motion preference: keep the grade, no moving grain or chromatic edge.
+		return
+	_screen_fx_time += delta
+	var kmh: float = absf(car.v_f) * 3.6 if car != null else 0.0
+	var speed_k := clampf((kmh - 45.0) / 155.0, 0.0, 1.0)
+	var boost_k := 1.0 if (car != null and car.in_boost) else 0.0
+	# peak ~1.6 px radial fringe at the far corners at nitro top speed; centre stays untouched.
+	# With nearest sampling an offset below 0.5 px samples the same texel, so gate it off early.
+	var chroma := 0.25 + speed_k * 0.95 + boost_k * 0.45
+	if chroma < 0.5:
+		chroma = 0.0
+	if chroma != _screen_fx_last_chroma:
+		_screen_fx_last_chroma = chroma
+		_screen_fx_mat.set_shader_parameter("chroma_px", chroma)
+	var frame := int(floor(_screen_fx_time * 24.0))
+	if frame != _screen_fx_last_frame:
+		_screen_fx_last_frame = frame
+		_screen_fx_mat.set_shader_parameter("time", _screen_fx_time)
 
 
 func _build_gantry_labels() -> void:
@@ -1128,3 +1188,4 @@ func _process(delta: float) -> void:
 		var drifting: bool = car.grounded and absf(car.v_f) > 6.0 and ((car.in_handbrake and absf(car.v_f) > 5.0) or absf(car.v_lat_left) > 3.2)
 		var rear_pos: Vector3 = car.get_global_transform_interpolated() * Vector3(0.0, -0.12, 1.5)
 		effects.set_drift_smoke(drifting, rear_pos)
+	_update_screen_fx(delta)

@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode cull_back, diffuse_burley, specular_schlick_ggx;
+render_mode cull_back, diffuse_burley, specular_schlick_ggx, fog_disabled;
 // Building facades: CC0 painted plaster mapped from the existing along / y coordinates at
 // 2.5 m per tile, with rain streaks under windows and damp grime in the lowest 1.5 m.
 // Windows are recessed dark glass with dim varied interiors (curtains, dim rooms, tube light, TV).
@@ -29,6 +29,20 @@ uniform float plaster_normal_strength = 0.70;
 uniform float grime_strength = 0.78;
 uniform vec3 base_color : source_color = vec3(0.30, 0.27, 0.27);
 
+// Height-aware distance haze: matches the sky gradient behind the building so tall far towers
+// blend into the violet sky as they rise instead of turning into flat orange cut-outs.
+uniform float haze_begin = 68.0;
+uniform float haze_end = 350.0;
+uniform float haze_curve = 1.05;
+uniform float haze_density = 1.0;
+uniform float haze_mode = 1.0; // 1 = Forward+ depth haze toward sky gradient, 0 = Compatibility exponential fog
+uniform float haze_exp_density = 0.0022;
+uniform vec3 haze_flat_color = vec3(0.114, 0.102, 0.15);
+uniform vec3 sky_zenith_color = vec3(0.0175, 0.013, 0.0275);
+uniform vec3 sky_horizon_color = vec3(0.030, 0.021, 0.034);
+uniform vec3 sky_glow_color = vec3(0.772, 0.527, 0.403);
+uniform float sky_glow_height = 0.23;
+
 const float ROOF_TUBE_OFF = 0.35;
 
 varying vec3 v_world;
@@ -40,6 +54,7 @@ varying vec3 v_front_n;
 varying float v_front_sign;
 varying float v_local_x;
 varying float v_half_d;
+varying float v_view_z;
 varying float v_along;
 varying float v_half_w;
 varying float v_base_y;
@@ -58,6 +73,8 @@ void vertex() {
 	v_half_d = 0.5 * length(MODEL_MATRIX[0].xyz);
 	v_along = VERTEX.z * length(MODEL_MATRIX[2].xyz);
 	v_half_w = 0.5 * length(MODEL_MATRIX[2].xyz);
+	// view-space depth for a cheap conservative near-facade early-out in the fragment haze
+	v_view_z = -(VIEW_MATRIX * vec4(v_world, 1.0)).z;
 	float bh = length(MODEL_MATRIX[1].xyz);
 	v_base_y = MODEL_MATRIX[3].y - 0.5 * bh;
 	v_top_y = MODEL_MATRIX[3].y + 0.5 * bh;
@@ -80,6 +97,19 @@ float vnoise(vec2 p) {
 float neon_fade(float d) {
 	// brighter right beside the tube, quicker falloff, gone by 3 m
 	return pow(clamp(1.0 - d / 3.0, 0.0, 1.0), 2.6);
+}
+
+vec3 sky_at_height(float h) {
+	// Mirrors shaders/night_sky.gdshader (the non-cubemap branch).
+	if (h >= 0.0) {
+		float t = pow(clamp(h / 0.24, 0.0, 1.0), 0.70);
+		vec3 base = mix(sky_horizon_color, sky_zenith_color, t);
+		float glow = pow(clamp(1.0 - h / sky_glow_height, 0.0, 1.0), 2.4);
+		return mix(base, sky_glow_color, glow * 0.97);
+	}
+	vec3 base = mix(sky_horizon_color, sky_zenith_color * 0.35, clamp(-h * 5.0, 0.0, 1.0));
+	float glow = pow(clamp(1.0 + h / 0.10, 0.0, 1.0), 2.0);
+	return mix(base, sky_glow_color, glow * 0.85);
 }
 
 void fragment() {
@@ -282,5 +312,39 @@ void fragment() {
 		vec3 sky_fill = vec3(0.55, 0.58, 0.80) * non_neon_ambient_lift;
 		light_out += albedo_only * sky_fill * (0.85 + 0.15 * clamp(n_g.y * 0.5 + 0.5, 0.0, 1.0));
 	}
-	EMISSION = light_out * wall;
+	// distance haze: Forward+ blends toward the sky gradient at this view elevation (engine fog
+	// is off here); Compatibility keeps its exponential flat fog fallback.
+	float haze = 0.0;
+	vec3 haze_col = vec3(0.0);
+	if (haze_mode > 0.5) {
+		// Euclidean distance <= 2x view depth at any screen corner: near facades (most pixels)
+		// skip the per-pixel distance/sky evaluation entirely.
+		if (v_view_z * 2.0 >= haze_begin) {
+			vec3 to_cam = v_world - CAMERA_POSITION_WORLD;
+			float cam_dist = length(to_cam);
+			float raw = (cam_dist - haze_begin) / max(haze_end - haze_begin, 1.0);
+			if (raw > 0.0) {
+				haze = pow(clamp(raw, 0.0, 1.0), haze_curve) * haze_density;
+				if (haze > 0.001) {
+					haze_col = sky_at_height(normalize(to_cam).y);
+				} else {
+					haze = 0.0;
+				}
+			}
+		}
+	} else {
+		vec3 to_cam = v_world - CAMERA_POSITION_WORLD;
+		float cam_dist = length(to_cam);
+		haze = 1.0 - exp(-cam_dist * haze_exp_density);
+		haze_col = haze_flat_color;
+	}
+	haze = clamp(haze, 0.0, 1.0);
+	if (haze > 0.0) {
+		float keep = 1.0 - haze;
+		ALBEDO *= keep;
+		SPECULAR *= keep;
+		EMISSION = light_out * wall * keep + haze_col * haze;
+	} else {
+		EMISSION = light_out * wall;
+	}
 }

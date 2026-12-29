@@ -1,9 +1,11 @@
 extends SceneTree
 ## Windowed screenshot harness — lets the CLI/AI see what the game looks like.
 ## NOT headless: it needs a real renderer.
-##   godot --path godot --script res://tools/capture.gd -- [out.png] [frames] [actions] [switch_frame] [actions2] [start_s] [mode] [map]
+##   godot --path godot --script res://tools/capture.gd -- [out.png] [frames] [actions] [switch_frame] [actions2] [start_s] [mode] [map] [tonemap]
 ## `actions` is a comma-separated list held during the first stage ("drive" = accelerate + nitro).
 ## The optional 8th argument selects the map id before the scene is built ("city" = Old City).
+## The optional 9th argument overrides the environment tonemapper for comparison ("agx" or "aces");
+## the optional 10th argument overrides tonemap exposure for that capture.
 ## With `switch_frame` and `actions2`, stage 1 is released at that frame and stage 2 is held instead:
 ##   ... -- drift.png 150 "accelerate,nitro" 100 "handbrake,steer_right"
 
@@ -52,6 +54,16 @@ func _run() -> void:
 	if args.size() > 7:
 		main.set("selected_map", args[7])
 	root.add_child(main)
+	if args.size() > 8:
+		var we := main.get_node_or_null("WorldEnvironment") as WorldEnvironment
+		if we != null and we.environment != null:
+			var tm := String(args[8]).to_lower()
+			if tm == "agx":
+				we.environment.tonemap_mode = Environment.TONE_MAPPER_AGX
+			elif tm == "aces":
+				we.environment.tonemap_mode = Environment.TONE_MAPPER_ACES
+			if args.size() > 9 and String(args[9]).strip_edges() != "":
+				we.environment.tonemap_exposure = float(args[9])
 	var mode := args[6] if args.size() > 6 else ""
 	if mode == "title":
 		pass

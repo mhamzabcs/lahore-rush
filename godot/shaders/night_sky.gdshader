@@ -8,7 +8,7 @@ uniform vec3 zenith_color = vec3(0.0175, 0.013, 0.0275);
 uniform vec3 horizon_color = vec3(0.030, 0.021, 0.034);
 // Narrow warm peach band just above the horizon; matches the depth-fog glow at street level.
 // Not used in AT_CUBEMAP_PASS, so glossy paint/glass reflections are unchanged.
-uniform vec3 glow_color = vec3(0.783, 0.513, 0.365);
+uniform vec3 glow_color = vec3(0.772, 0.527, 0.403);
 uniform float glow_height = 0.23; // ~13 degrees above the horizon
 
 void sky() {
