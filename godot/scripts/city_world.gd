@@ -9,6 +9,14 @@ extends Node3D
 const BUILDING_OFF := 0.8 # gap between pavement edge and facade
 const CHUNK_LEN := 200.0 # route length of each culling chunk
 const PROP_VIS_RANGE := 350.0 # 250 m show distance + half a 200 m chunk, measured from chunk centre
+const TREE_SPECIES: Array[String] = ["neem", "palm", "amaltas", "peepal"]
+const TREE_BAND_LEN := 100.0 # species palette band along the route (separate RNG)
+const TREE_NEAR_STEP := 200.0 # LOD chunks: 100 m max offset + 68 m fade end < 185 m range
+const TREE_FAR_STEP := 200.0 # far LOD chunks: same 200 m grouping as the other city props
+const TREE_NEAR_RANGE := 185.0
+const TREE_FAR_RANGE := PROP_VIS_RANGE
+const TREE_ATLAS := "res://assets/textures/trees/tree_atlas.png"
+const TREE_MESH_DIR := "res://assets/models/trees/"
 # sign atlas layout, must match tools/bake_signs.gd + shaders/sign.gdshader
 const SIGN_ATLAS_PATH := "res://assets/textures/signs/signs_atlas.png"
 const SIGN_H_COUNT := 24 # horizontal cells 512x128, 4 cols x 6 rows
@@ -2528,14 +2536,170 @@ func _build_minar() -> void:
 	_extra_pools.append([Vector3(fr.x, 0.04, fr.z), Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(74.0, 1.0, 74.0)), Color(0.5, 0.34, 0.16, 0.55)])
 
 
+func _tree_load_mesh(res_name: String) -> Mesh:
+	var path := TREE_MESH_DIR + res_name + ".glb"
+	if not ResourceLoader.exists(path):
+		return null
+	var packed := load(path) as PackedScene
+	if packed == null:
+		return null
+	var inst := packed.instantiate()
+	var mi_list := inst.find_children("*", "MeshInstance3D", true, false)
+	var mesh: Mesh = null
+	if mi_list.size() > 0:
+		mesh = (mi_list[0] as MeshInstance3D).mesh
+	inst.free()
+	return mesh
+
+
+## 0 = clear night fill, otherwise tint from the nearest neon building (same side counts more).
+func _tree_neon_tint(s: float, side_idx: int) -> Color:
+	var best_col := Color(0.0, 0.0, 0.0)
+	var best_d := 1e9
+	for ns in _neon_spots:
+		var d := 0.0
+		if s < float(ns.s0):
+			d = float(ns.s0) - s
+		elif s > float(ns.s1):
+			d = s - float(ns.s1)
+		if int(ns.side) != side_idx:
+			d += 7.0
+		if d < best_d:
+			best_d = d
+			best_col = ns.color
+	if best_d >= 20.0:
+		return Color(0.0, 0.0, 0.0, 0.0)
+	var k := clampf(1.0 - best_d / 20.0, 0.0, 1.0)
+	k = k * k * (3.0 - 2.0 * k)
+	return Color(best_col.r, best_col.g, best_col.b, k)
+
+
+## True when a pending blade sign may stand from this tree up to ~15 m ahead along the road on
+## the same side: the driver approaching from behind sees the blade through this tree's crown.
+func _tree_near_blade_candidate(s: float, side_idx: int) -> bool:
+	for cand in _pending_blades:
+		var rec: Dictionary = cand.rec
+		if int(rec.side) != side_idx:
+			continue
+		var w: float = rec.w
+		var lo := float(rec.s) + 0.75
+		var hi := float(rec.s) + w - 0.75
+		if hi < lo:
+			continue
+		# blade may be placed anywhere in [lo, hi]; tree is at or up to 15 m before it
+		if hi >= s - 4.0 and lo <= s + 15.0:
+			return true
+	return false
+
+
+## Species palette per 100 m route band: usually one primary species, sometimes an accent, so
+## species stay natural along the street without multiplying tree draw calls. Separate RNG.
+func _tree_band_palette(band: int, map_length: float) -> Dictionary:
+	var mid_s := clampf((float(band) + 0.5) * TREE_BAND_LEN, 0.0, map_length)
+	var dens := _commercial_density(mid_s)
+	var prng := RandomNumberGenerator.new()
+	prng.seed = 7919 + band * 104729 + (17 if route.id == "city" else 0)
+	var weights := {
+		"neem": 0.29,
+		"palm": 0.03 + 0.36 * pow(dens, 2.6),
+		"amaltas": 0.18,
+		"peepal": 0.42 if route.id != "city" else 0.46,
+	}
+	var total := 0.0
+	for nm in TREE_SPECIES:
+		total += float(weights[nm])
+	var roll := prng.randf() * total
+	var primary := "neem"
+	for nm in TREE_SPECIES:
+		roll -= float(weights[nm])
+		if roll <= 0.0:
+			primary = nm
+			break
+	var accent := ""
+	if prng.randf() < 0.26:
+		var w2 := {}
+		var t2 := 0.0
+		for nm in TREE_SPECIES:
+			if nm != primary:
+				w2[nm] = float(weights[nm])
+				t2 += float(weights[nm])
+		var r2 := prng.randf() * t2
+		for nm in TREE_SPECIES:
+			if w2.has(nm):
+				r2 -= float(w2[nm])
+				if r2 <= 0.0:
+					accent = nm
+					break
+	return {"primary": primary, "accent": accent}
+
+
+## One MultiMesh per species per 200 m route chunk. Near LOD (layer 2, main camera only) and far
+## LOD (layer 1, also feeds the wet-road mirror) use the same 200 m chunks and crossfade with a
+## complementary dither in the tree shader; engine ranges only cut chunks outside the fade band.
+func _tree_lod_multimesh(mesh: Mesh, items: Array, species: String, near: bool, mat: ShaderMaterial) -> void:
+	if items.is_empty() or mesh == null:
+		return
+	var step := TREE_NEAR_STEP if near else TREE_FAR_STEP
+	var groups := {}
+	for e in items:
+		var key := int(floor(clampf(float(e[0]), 0.0, maxf(0.0, route.L - 0.001)) / step))
+		if not groups.has(key):
+			groups[key] = []
+		groups[key].append(e)
+	var keys := groups.keys()
+	keys.sort()
+	for key in keys:
+		var group: Array = groups[key]
+		var mid_s := clampf((float(key) + 0.5) * step, 0.0, route.L)
+		var fr := route.frame_at(mid_s, 0.0)
+		var c := Vector3(fr.x, fr.y, fr.z)
+		var mmi := _multimesh(mesh, group.size(), false, true)
+		mmi.name = ("TreeTrunks_near_%s_%d" if near else "TreeCanopies_far_%s_%d") % [species, int(key)]
+		mmi.material_override = mat
+		mmi.position = c
+		for i in group.size():
+			var e: Array = group[i]
+			var xf: Transform3D = e[1]
+			mmi.multimesh.set_instance_transform(i, Transform3D(xf.basis, xf.origin - c))
+			mmi.multimesh.set_instance_custom_data(i, e[2] if e.size() > 2 else Color(0.0, 0.0, 0.0, 0.0))
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF # alpha-card shadows off: no more shadow casting than the old primitive trees
+		mmi.layers = 2 if near else 1 # main camera only for near; far also feeds the wet mirror
+		mmi.visibility_range_end = TREE_NEAR_RANGE if near else TREE_FAR_RANGE
+		mmi.visibility_range_end_margin = 8.0 if near else 12.0
+
+
 func _build_trees() -> void:
-	# street trees along the pavements (instanced trunk + low-poly canopy), clear of arms / crossings / halts
-	var trunk_items: Array = [] # [route_s, Transform3D]
-	var canopy_items: Array = [] # [route_s, Transform3D]
+	# street trees along the pavements, clear of arms / crossings / halts. Positions and every
+	# existing rng call below are unchanged from the primitive trees; species use separate RNGs.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261
+	var sp_rng := RandomNumberGenerator.new()
+	sp_rng.seed = 481516234
 	var rh := route.road_half
 	var rt := route.right
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/tree.gdshader")
+	var atlas_tex := load(TREE_ATLAS) as Texture2D
+	if atlas_tex != null:
+		mat.set_shader_parameter("atlas", atlas_tex)
+	var meshes := {}
+	var far_meshes := {}
+	var available: Array[String] = []
+	for nm in TREE_SPECIES:
+		var m := _tree_load_mesh(nm)
+		var mf := _tree_load_mesh(nm + "_far")
+		if m != null and mf != null:
+			meshes[nm] = m
+			far_meshes[nm] = mf
+			available.append(nm)
+	if available.is_empty():
+		push_warning("city_world: no tree GLBs found in " + TREE_MESH_DIR)
+		return
+	var near_items := {}
+	var far_items := {}
+	for nm in TREE_SPECIES:
+		near_items[nm] = []
+		far_items[nm] = []
 	for side in [1.0, -1.0]:
 		var s := 22.0 + rng.randf_range(0.0, 10.0)
 		while s < route.L - 16.0:
@@ -2572,35 +2736,38 @@ func _build_trees() -> void:
 				var d: float = (rh + 2.4) * side if side > 0.0 else -(rt + 2.4)
 				var fr := route.frame_at(s, d)
 				var y0 := route.height_at(s) + 0.2
-				var sc := rng.randf_range(0.8, 1.25)
+				var sc_raw := rng.randf_range(0.8, 1.25)
 				var yaw := rng.randf_range(0.0, TAU)
-				_tree_spots.append([s, 0 if side > 0.0 else 1])
-				trunk_items.append([s, Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(sc, sc, sc)), Vector3(fr.x, y0 + 1.6 * sc, fr.z))])
-				canopy_items.append([s, Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(1.35 * sc, 1.15 * sc, 1.35 * sc)), Vector3(fr.x, y0 + (3.2 + 1.3) * sc, fr.z))])
+				var side_idx := 0 if side > 0.0 else 1
+				_tree_spots.append([s, side_idx])
+				var band := int(floor(clampf(s, 0.0, maxf(0.0, route.L - 0.001)) / TREE_BAND_LEN))
+				var pal := _tree_band_palette(band, route.L)
+				var sp := String(pal.primary)
+				var acc := String(pal.accent)
+				if acc != "" and sp_rng.randf() < 0.22:
+					sp = acc
+				if not available.has(sp):
+					sp = available[0]
+				var sc := sc_raw
+				if _tree_near_blade_candidate(s, side_idx):
+					# approaching driver's sight line: slim palm (or neem) with a smaller crown
+					if available.has("palm"):
+						sp = "palm"
+						sc *= 0.86
+					elif available.has("neem"):
+						sp = "neem"
+						sc *= 0.80
+				var xf := Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(sc, sc, sc)),
+					Vector3(fr.x, y0, fr.z))
+				var tint := _tree_neon_tint(s, side_idx)
+				near_items[sp].append([s, xf, tint])
+				far_items[sp].append([s, xf, tint])
 			s += rng.randf_range(16.0, 34.0)
-	if trunk_items.is_empty():
+	if _tree_spots.is_empty():
 		return
-	var tm := CylinderMesh.new()
-	tm.top_radius = 0.12
-	tm.bottom_radius = 0.17
-	tm.height = 3.2
-	tm.radial_segments = 6
-	tm.rings = 1
-	var trunk_mat := StandardMaterial3D.new()
-	trunk_mat.albedo_color = Color(0.09, 0.065, 0.045)
-	trunk_mat.roughness = 0.95
-	tm.material = trunk_mat
-	_chunked_multimesh(tm, trunk_items, "TreeTrunks", false, PROP_VIS_RANGE)
-	var sm := SphereMesh.new()
-	sm.radius = 1.55
-	sm.height = 2.6
-	sm.radial_segments = 7
-	sm.rings = 4
-	var leaf_mat := StandardMaterial3D.new()
-	leaf_mat.albedo_color = Color(0.045, 0.11, 0.065)
-	leaf_mat.roughness = 0.95
-	sm.material = leaf_mat
-	_chunked_multimesh(sm, canopy_items, "TreeCanopies", false, PROP_VIS_RANGE)
+	for nm in available:
+		_tree_lod_multimesh(meshes[nm], near_items[nm], nm, true, mat)
+		_tree_lod_multimesh(far_meshes[nm], far_items[nm], nm, false, mat)
 
 
 
@@ -3282,7 +3449,7 @@ func _setup_wet_reflection() -> void:
 	add_child(_refl_vp)
 	_refl_cam = Camera3D.new()
 	_refl_cam.name = "MirrorCamera"
-	_refl_cam.cull_mask = 0xFFFFF & ~2
+	_refl_cam.cull_mask = 0xFFFFF & ~6 # layer 2 = main-only decals/rain/near trees; layer 3 = main-only flag for the tree LOD fade
 	_refl_cam.keep_aspect = Camera3D.KEEP_HEIGHT
 	_refl_cam.current = true
 	var refl_env := _make_mirror_environment()

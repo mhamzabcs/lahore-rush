@@ -379,6 +379,46 @@ Done when: captures at all four spots and Old City look like the same film, the 
 road, and the HUD colours have not changed.
 ```
 
+## Prompt 8: trees
+
+Target: godot/captures/refs/board_trees.png, approved by the user. The concepts in its top row are the
+minimum quality, not the ceiling.
+
+```text
+Replace the primitive street trees with four Blender models: neem, amaltas, peepal and date palm.
+
+Build them ONE AT A TIME with a new script tools/build_trees.py (bpy, run with blender -b
+--factory-startup, same style as tools/build_traffic.py). For each tree: model, render a preview in
+Blender, compare it with the board, improve it, export, put it in the game, capture it on the street,
+measure, and only then start the next one. Order: neem, date palm, amaltas, peepal.
+
+- Look: a tapered, slightly bent trunk with visible branches; canopy from leaf-cluster cards around
+  several clumps with gaps of sky, never a ball; soft, irregular outline. Neem: fine feathery leaves.
+  Amaltas: hanging yellow flower chains. Peepal: broad heart-shaped leaves, widest crown. Date palm:
+  ringed trunk, about 20 arched feathered fronds, some drooping. Point canopy normals outward from
+  each clump so lamps and neon shade it softly.
+- Leaf textures: draw them yourself in Python into ONE shared atlas, 1024x1024 or smaller, with
+  mipmaps, dilated colour under the transparent area and alpha that still covers at distance. One
+  bark area in the same atlas. No downloads.
+- Budget per tree: at most 650 triangles near and 160 far, ONE surface and ONE shared material for
+  trunk and leaves. Alpha scissor, never alpha blending. No shadow casting beyond what trees do now.
+- In the game: extend _build_trees() with _chunked_multimesh. Keep every tree position and the
+  existing tree rng calls exactly as they are; choose the species with a separate RNG. Palms mainly
+  along the commercial stretches, broad trees elsewhere. Near and far versions switch with
+  visibility ranges and must not pop noticeably. Trees may be fewer draw calls than today, not more
+  than about 10 percent above.
+- Trees must cover fewer signs: raise canopies above shopfronts, and where a tree stands within about
+  5 m of a blade sign use a slim species or a smaller scale. Keep trees clear of lamps and bulbs.
+- Shader: one small tree shader with a gentle wind sway in the vertex stage, faint light coming
+  through leaves, a soft tint from the nearest neon building through instance data if it is nearly
+  free, and the same distance haze as the rest of the street. It must not be black at night and must
+  not glow. It must work in the Compatibility renderer.
+- Mirror: trees in the wet road may use the far version only.
+
+Done when: at S=300 on both maps the trees are recognisable species with leaves and branches, more
+signs are readable than before, and neither map is slower than before this prompt.
+```
+
 ---
 
 ## References
