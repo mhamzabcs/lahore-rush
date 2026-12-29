@@ -355,3 +355,14 @@ online={
 [rendering]
 
 environment/glow/upscale_mode=0
+
+[shader_globals]
+
+cloud_time={
+"type": "float",
+"value": 0.0
+}
+cloud_flash={
+"type": "float",
+"value": 0.0
+}

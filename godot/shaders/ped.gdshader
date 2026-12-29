@@ -27,6 +27,23 @@ vec3 rot_x(vec3 p, float a) {
 	return vec3(p.x, p.y * c - p.z * s, p.y * s + p.z * c);
 }
 
+// warm light of the nearest street lamps, per vertex: a soft cone under each head
+uniform vec3 lamp_pos[10];
+varying vec3 v_lamp;
+
+vec3 lamp_light(vec3 p, vec3 n, vec3 cam) {
+	float sum = 0.0;
+	for (int i = 0; i < 10; i++) {
+		vec3 to = lamp_pos[i] - p;
+		float d2 = dot(to, to);
+		if (d2 < 260.0) {
+			vec3 l = to * inversesqrt(d2 + 0.01);
+			sum += smoothstep(0.30, 0.85, l.y) * (0.35 + 0.65 * max(dot(n, l), 0.0)) * (1.0 - d2 / 260.0);
+		}
+	}
+	return vec3(1.0, 0.66, 0.36) * sum * (1.0 - smoothstep(34.0, 58.0, distance(p, cam)));
+}
+
 void vertex() {
 	v_idx = COLOR;
 	v_accent = INSTANCE_CUSTOM.w;
@@ -85,6 +102,7 @@ void vertex() {
 	}
 	v_role = floor(UV.x * 255.0 + 0.5);
 	v_normal_w = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	v_lamp = lamp_light((MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz, v_normal_w, CAMERA_POSITION_WORLD);
 }
 
 void fragment() {
@@ -113,9 +131,9 @@ void fragment() {
 	float up = clamp(wn.y * 0.5 + 0.5, 0.0, 1.0);
 	float side = clamp(dot(wn, normalize(vec3(0.35, 0.45, 0.82))) * 0.5 + 0.5, 0.0, 1.0);
 	vec3 fill = fill_color * base * fill_strength * (0.55 + 0.45 * up);
-	vec3 warm = warm_color * base * warm_strength * (0.35 + 0.65 * up * up);
+	vec3 warm = warm_color * base * warm_strength * (1.0 - 0.55 * up);
 	vec3 key = vec3(0.55, 0.58, 0.72) * base * key_strength * (0.35 + 0.65 * side);
-	ALBEDO = fill + warm + key;
+	ALBEDO = fill + warm + key + base * v_lamp * 1.3;
 	ROUGHNESS = 0.85;
 	METALLIC = 0.0;
 }

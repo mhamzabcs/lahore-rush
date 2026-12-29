@@ -102,7 +102,7 @@ float neon_fade(float d) {
 vec3 sky_at_height(float h) {
 	// Mirrors shaders/night_sky.gdshader (the non-cubemap branch).
 	if (h >= 0.0) {
-		float t = pow(clamp(h / 0.24, 0.0, 1.0), 0.70);
+		float t = pow(clamp(h / 0.42, 0.0, 1.0), 0.70);
 		vec3 base = mix(sky_horizon_color, sky_zenith_color, t);
 		float glow = pow(clamp(1.0 - h / sky_glow_height, 0.0, 1.0), 2.4);
 		return mix(base, sky_glow_color, glow * 0.97);
@@ -309,7 +309,8 @@ void fragment() {
 		// subtle albedo-shaped night ambient lift for ordinary buildings: plaster grain + paint
 		// colour stay readable, never a flat grey fill, and neon buildings keep their wash lead
 		vec3 albedo_only = plaster_base * (1.0 - clamp(max(glass, frame) + shop_glass * 0.75, 0.0, 1.0));
-		vec3 sky_fill = vec3(0.55, 0.58, 0.80) * non_neon_ambient_lift;
+		// warm bounce from the street low down, cool cloud light higher up
+		vec3 sky_fill = mix(vec3(0.86, 0.60, 0.44), vec3(0.50, 0.57, 0.82), smoothstep(0.0, 11.0, rel_y)) * non_neon_ambient_lift;
 		light_out += albedo_only * sky_fill * (0.85 + 0.15 * clamp(n_g.y * 0.5 + 0.5, 0.0, 1.0));
 	}
 	// distance haze: Forward+ blends toward the sky gradient at this view elevation (engine fog

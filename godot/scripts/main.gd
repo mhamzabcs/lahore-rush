@@ -30,6 +30,14 @@ var net # Node with scripts/net.gd (online rooms over ../server.js)
 var wind_fx # MeshInstance3D with scripts/wind_fx.gd (slipstream ribbons on the car)
 var skids # Node3D with scripts/skids.gd (tyre marks)
 var speed_fx # Control with scripts/hud_fx.gd (screen-space speed streaks / nitro burst)
+const SKY_ZENITH := Vector3(0.034, 0.030, 0.046) # linear colours shared by sky, fog and facade haze
+const SKY_HORIZON := Vector3(0.105, 0.066, 0.058)
+const SKY_GLOW := Vector3(0.36, 0.205, 0.130)
+const SKY_GLOW_HEIGHT := 0.30
+const MOON_ANGLES := Vector3(-46.0, 35.0, 0.0)
+var _sky_time := 0.0
+var _flash_at := 20.0
+var _reduce_motion := DisplayServer.accessibility_should_reduce_animation()
 var screen_fx: ColorRect # vignette + film grain, drawn below every HUD layer
 var fuel := 100.0
 var start_s_override := -1.0 # capture/debug: spawn further down the route (underpass 1063, flyover 5460)
@@ -92,7 +100,7 @@ var _steer := 0.0
 const STEER_INPUT_RATE := 35.0 # fast attack: key press -> 63% front wheel target in ~58 ms total (120 Hz)
 const STEER_RELEASE_RATE := 12.0 # original gentle return-to-centre, keeps high-speed corrections calm
 const RENDER_PIXELS: Array[float] = [1920.0 * 1200.0, 1600.0 * 1000.0, 1440.0 * 900.0, 1280.0 * 720.0]
-var _render_step := 1
+var _render_step := 2 # holds 60 fps full screen on an M1 Pro
 var _gpu_ms := 0.0
 var _gpu_wait := 4.0 # let shaders and buffers settle before judging
 var _jump_cool := 0.0
@@ -187,7 +195,7 @@ func _watch_gpu(delta: float) -> void:
 	if _gpu_wait > 0.0 or get_viewport().scaling_3d_scale >= 1.0 and _render_step == 0:
 		return
 	var step := _render_step
-	if _gpu_ms > 15.5:
+	if _gpu_ms > 15.2:
 		step = mini(step + 1, RENDER_PIXELS.size() - 1)
 	elif _gpu_ms < 11.0 and race_state != "race":
 		step = maxi(step - 1, 0)
@@ -202,15 +210,11 @@ func _watch_gpu(delta: float) -> void:
 func _build_environment() -> void:
 	var env := Environment.new()
 	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
-	# Sky shader gradient on Forward+; Compatibility (Web) keeps the flat dusky fallback colour.
-	if forward_plus:
-		env.background_mode = Environment.BG_SKY
-	else:
-		env.background_mode = Environment.BG_COLOR
-		env.background_color = Color(0.16, 0.11, 0.22)
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.33, 0.35, 0.50)
-	env.ambient_light_energy = 0.80
+	# Monsoon sky; its static cubemap pass is also the ambient light: cool from the cloud above,
+	# warm from the city around, darker from the road below, so shapes read away from the neon.
+	env.background_mode = Environment.BG_SKY
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_energy = 1.0
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_exposure = 1.03
 	env.glow_enabled = true
@@ -227,8 +231,8 @@ func _build_environment() -> void:
 		env.fog_depth_end = 350.0
 		env.fog_depth_curve = 1.05
 		env.fog_density = 1.0
-		env.fog_light_color = Color(0.572, 0.390, 0.299)
-		env.fog_light_energy = 1.35
+		env.fog_light_color = Color(SKY_GLOW.x, SKY_GLOW.y, SKY_GLOW.z).linear_to_srgb()
+		env.fog_light_energy = 1.0
 		env.fog_sky_affect = 0.0 # sky shader carries the matching horizon glow
 		env.volumetric_fog_enabled = true
 		env.volumetric_fog_density = 0.0085
@@ -241,7 +245,7 @@ func _build_environment() -> void:
 		env.volumetric_fog_emission_energy = 0.12
 	else:
 		# Compatibility (Web): no volumetric fog, keep the original depth haze as fallback.
-		env.fog_light_color = Color(0.19, 0.17, 0.25) # violet-grey distance haze (never brown)
+		env.fog_light_color = Color(0.42, 0.31, 0.27) # same family as the cloud glow
 		env.fog_light_energy = 0.6
 		env.fog_density = 0.0022
 		env.fog_sky_affect = 0.0 # keep the fog from tinting the sky
@@ -253,14 +257,20 @@ func _build_environment() -> void:
 	env.adjustment_brightness = 1.0
 	# SSR duplicates the planar wet-road mirror and costs ~0.7 ms; the sky panorama still lights paint/glass
 	env.ssr_enabled = false
-	# sky shader: dusky violet gradient background; cubemap pass samples the painted night-street
-	# panorama for reflections on glossy paint/glass/chrome (web makeEnvTex equivalent)
 	var sky := Sky.new()
 	var sky_mat := ShaderMaterial.new()
 	sky_mat.shader = load("res://shaders/night_sky.gdshader")
 	sky_mat.set_shader_parameter("panorama", JRUtil.make_night_env_tex())
+	sky_mat.set_shader_parameter("cloud_tex", _make_cloud_tex())
+	sky_mat.set_shader_parameter("zenith_color", SKY_ZENITH)
+	sky_mat.set_shader_parameter("horizon_color", SKY_HORIZON)
+	sky_mat.set_shader_parameter("glow_color", SKY_GLOW)
+	sky_mat.set_shader_parameter("glow_height", SKY_GLOW_HEIGHT)
+	sky_mat.set_shader_parameter("moon_dir", Basis.from_euler(MOON_ANGLES * (PI / 180.0)).z)
 	sky.sky_material = sky_mat
-	sky.process_mode = Sky.PROCESS_MODE_AUTOMATIC # radiance rendered once, only rebuilt if sky changes
+	# QUALITY rebuilds the whole reflection map every frame here (moving clouds), about 10 ms
+	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
+	sky.radiance_size = Sky.RADIANCE_SIZE_128
 	env.sky = sky
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	var world_env := WorldEnvironment.new()
@@ -269,14 +279,41 @@ func _build_environment() -> void:
 	add_child(world_env)
 
 
+func _make_cloud_tex() -> ImageTexture:
+	var n := FastNoiseLite.new()
+	n.seed = 1947
+	n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	n.frequency = 0.012
+	n.fractal_octaves = 5
+	n.fractal_gain = 0.55
+	var img := n.get_seamless_image(256, 256)
+	img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+## Clouds drift slowly; every 25 to 60 s a storm far away flickers inside them for half a second.
+func _update_sky(delta: float) -> void:
+	if _reduce_motion:
+		return
+	_sky_time += delta
+	RenderingServer.global_shader_parameter_set("cloud_time", _sky_time)
+	var since := _sky_time - _flash_at
+	if since > 0.7:
+		_flash_at = _sky_time + randf_range(25.0, 60.0)
+	if since > 0.0:
+		var k := maxf(exp(-since * 9.0), 0.7 * exp(-absf(since - 0.28) * 14.0))
+		RenderingServer.global_shader_parameter_set("cloud_flash", k if since <= 0.7 else 0.0)
+
+
 func _build_moon() -> void:
 	var moon := DirectionalLight3D.new()
 	moon.name = "Moon"
-	moon.light_color = Color(0.60, 0.60, 0.86)
-	moon.light_energy = 0.52
-	moon.rotation_degrees = Vector3(-46.0, 35.0, 0.0)
-	moon.shadow_enabled = true
-	moon.directional_shadow_max_distance = 70.0
+	# soft cool key through the cloud; an overcast sky casts no sharp shadows (saves about 1.5 ms)
+	moon.light_color = Color(0.62, 0.70, 0.95)
+	moon.light_energy = 0.42
+	moon.rotation_degrees = MOON_ANGLES
+	moon.light_angular_distance = 8.0
+	moon.shadow_enabled = false
 	moon.light_volumetric_fog_energy = 0.0 # keeps the street from flooding blue in fog
 	add_child(moon)
 
@@ -406,6 +443,7 @@ func _build_peds() -> void:
 	add_child(pn)
 	peds = pn
 	traffic.peds = peds
+	world.peds = peds
 	peds.ped_hit.connect(_on_ped_hit)
 
 
@@ -466,7 +504,7 @@ func _build_screen_fx() -> void:
 	screen_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/screen_fx.gdshader")
-	if DisplayServer.accessibility_should_reduce_animation():
+	if _reduce_motion:
 		mat.set_shader_parameter("grain_amount", 0.0)
 	screen_fx.material = mat
 	layer.add_child(screen_fx)
@@ -1164,6 +1202,7 @@ func _physics_process(delta: float) -> void:
 
 func _process(delta: float) -> void:
 	_watch_gpu(delta)
+	_update_sky(delta)
 	_now += delta
 	# HUD hidden on the title screen (web #hud.hidden)
 	var show_hud: bool = race_state != "title"

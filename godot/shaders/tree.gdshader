@@ -35,6 +35,23 @@ float bayer4(vec2 p) {
 	return (m[idx] + 0.5) / 16.0;
 }
 
+// warm light of the nearest street lamps, per vertex: a soft cone under each head
+uniform vec3 lamp_pos[10];
+varying vec3 v_lamp;
+
+vec3 lamp_light(vec3 p, vec3 n, vec3 cam) {
+	float sum = 0.0;
+	for (int i = 0; i < 10; i++) {
+		vec3 to = lamp_pos[i] - p;
+		float d2 = dot(to, to);
+		if (d2 < 260.0) {
+			vec3 l = to * inversesqrt(d2 + 0.01);
+			sum += smoothstep(0.30, 0.85, l.y) * (0.35 + 0.65 * max(dot(n, l), 0.0)) * (1.0 - d2 / 260.0);
+		}
+	}
+	return vec3(1.0, 0.66, 0.36) * sum * (1.0 - smoothstep(34.0, 58.0, distance(p, cam)));
+}
+
 void vertex() {
 	v_custom = INSTANCE_CUSTOM;
 	v_leaf = COLOR.g;
@@ -53,6 +70,7 @@ void vertex() {
 	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	vec3 nw = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
 	v_normal_w = normalize(nw);
+	v_lamp = lamp_light(v_world, v_normal_w, CAMERA_POSITION_WORLD);
 }
 
 void fragment() {
@@ -97,8 +115,8 @@ void fragment() {
 	// Keeps the cost to one colour expression (no per-pixel light loop) so dense canopies stay
 	// inside the frame budget, and values stay well below HDR bloom.
 	vec3 fill = fill_color * bg * fill_strength * (0.50 + 0.50 * up) * (0.45 + 0.55 * leaf);
-	vec3 warm = warm_fill_color * bg * warm_fill_strength * (0.25 + 0.75 * up * up) * (0.35 + 0.65 * leaf);
+	vec3 warm = warm_fill_color * bg * warm_fill_strength * (1.0 - 0.55 * up) * (0.35 + 0.65 * leaf);
 	vec3 key = vec3(0.48, 0.52, 0.64) * bg * 0.42 * (0.30 + 0.70 * up) * (0.40 + 0.60 * leaf);
 	vec3 neon_add = neon * bg * neon_strength * (0.35 + 0.55 * leaf) * (0.50 + 0.50 * up);
-	ALBEDO = fill + warm + key + neon_add;
+	ALBEDO = fill + warm + key + neon_add + bg * v_lamp * 1.1;
 }

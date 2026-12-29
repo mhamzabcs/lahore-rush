@@ -120,6 +120,8 @@ var _pending_blades: Array = [] # vertical sign candidates -> double-sided blade
 var _pending_sign_mesh: QuadMesh
 # wet-road planar reflection rig (half-res mirror camera -> shader in shaders/wet_asphalt.gdshader)
 var _refl_vp: SubViewport
+var _tree_mat: ShaderMaterial
+var peds = null # peds.gd, set by main
 var _refl_cam: Camera3D
 var _wet_shader: ShaderMaterial
 var env_source: Environment # main WorldEnvironment, passed in by main.gd
@@ -3012,12 +3014,10 @@ func _build_minar() -> void:
 	grp.rotation.y = fr.a
 	grp.scale = Vector3(1.95, 1.95, 1.95)
 	add_child(grp)
-	var sand := StandardMaterial3D.new()
-	sand.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	sand.albedo_color = Color(0.58, 0.51, 0.42)
-	var sand_dark := StandardMaterial3D.new()
-	sand_dark.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	sand_dark.albedo_color = Color(0.4, 0.34, 0.27)
+	var sand := ShaderMaterial.new()
+	sand.shader = load("res://shaders/floodlit.gdshader")
+	var sand_dark := sand.duplicate() as ShaderMaterial
+	sand_dark.set_shader_parameter("stone", Color(0.4, 0.34, 0.27))
 	var gold := StandardMaterial3D.new()
 	gold.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	gold.albedo_color = Color(1.0, 0.72, 0.25)
@@ -3251,6 +3251,7 @@ func _build_trees() -> void:
 	var rt := route.right
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/tree.gdshader")
+	_tree_mat = mat
 	var atlas_tex := load(TREE_ATLAS) as Texture2D
 	if atlas_tex != null:
 		mat.set_shader_parameter("atlas", atlas_tex)
@@ -3758,9 +3759,10 @@ func _build_lamps() -> void:
 	for i in 10:
 		var l := SpotLight3D.new()
 		l.light_color = Color(1.0, 0.66, 0.36)
-		l.light_energy = 8.0
-		l.spot_range = 14.0
-		l.spot_angle = 52.0
+		l.light_energy = 13.0
+		l.spot_range = 19.0
+		l.spot_angle = 62.0
+		l.spot_angle_attenuation = 0.8
 		l.spot_attenuation = 1.0
 		l.rotation_degrees = Vector3(-90.0, 0.0, 0.0) # point straight down
 		l.light_volumetric_fog_energy = 1.6
@@ -3798,9 +3800,9 @@ func _build_glow_pools() -> void:
 				continue
 			var fr := route.frame_at(s, 0.0)
 			var y_base := route.height_at(s)
-			var basis := Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(6.2, 1.0, 9.0))
+			var basis := Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(10.5, 1.0, 15.0))
 			pool_mmi.multimesh.set_instance_transform(i * 2 + side, Transform3D(basis, Vector3(hp.x, y_base + 0.035, hp.z)))
-			var pool_alpha := (0.3 if side == 0 else 0.2) if route.divided else (0.26 if side == 0 else 0.0)
+			var pool_alpha := (0.30 if side == 0 else 0.24) if route.divided else (0.28 if side == 0 else 0.0)
 			pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(1.0, 0.72, 0.42, pool_alpha))
 
 	# neon spill washes along both kerbs (coloured by a neon building when one is alongside)
@@ -3996,8 +3998,6 @@ void fragment() {
 
 
 func _update_rain_lamp_positions() -> void:
-	if _rain_mat == null:
-		return
 	var arr := PackedVector3Array()
 	arr.resize(10)
 	for i in 10:
@@ -4005,7 +4005,10 @@ func _update_rain_lamp_positions() -> void:
 			arr[i] = _lamp_lights[i].position
 		else:
 			arr[i] = Vector3(0.0, -9999.0, 0.0)
-	_rain_mat.set_shader_parameter("lamp_pos", arr)
+	# rain streaks, trees and people are unshaded, so they get the nearest lamps by position
+	for m in [_rain_mat, _tree_mat, peds._ped_mat if peds != null else null]:
+		if m != null:
+			m.set_shader_parameter("lamp_pos", arr)
 
 
 func _update_rain() -> void:
