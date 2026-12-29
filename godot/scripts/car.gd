@@ -635,7 +635,16 @@ func _substep(dt: float) -> void:
 		y = clampf(y, -cap, cap)
 	var att := (K_GROUND_ATT if grounded_now else K_AIR_ATT) + 0.6 # +0.6 = Rapier chassis angular damping
 	var damp_f := exp(-att * dt)
-	angular_velocity = Vector3(av.x * damp_f, y, av.z * damp_f)
+	# Settle onto the road. `av` is the velocity from before this tick's suspension impulses, so writing
+	# it back drops their torque; without this the car kept any lean a collision gave it.
+	var up := Vector3.UP
+	if contacts_now == WHEEL_COUNT:
+		up = (hit_points[3] - hit_points[0]).cross(hit_points[1] - hit_points[2]).normalized()
+		if up.y < 0.0:
+			up = -up
+	var level := xf.basis.y.cross(up) * (8.0 if grounded_now else 1.5)
+	var settle := 1.0 - exp(-(14.0 if grounded_now else 2.0) * dt)
+	angular_velocity = Vector3(lerpf(av.x * damp_f, level.x, settle), y, lerpf(av.z * damp_f, level.z, settle))
 
 	# ---- bookkeeping for next tick
 	_prev_vy_before_step = linear_velocity.y
