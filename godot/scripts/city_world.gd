@@ -20,6 +20,14 @@ const SIGN_V_GROW := 1.5
 const SIGN_BOTTOM_Y := 3.45 # clears street-level shop bays (glass ends 2.95, awnings 3.24)
 const ROOF_TUBE_OFF := 0.35 # roof outline tube height above the roof line (must match facade.gdshader)
 const TUBE_Z := 0.135 # outline tubes sit just proud of the facade plane
+const TEX_ASPHALT := "res://assets/textures/asphalt/asphalt_02_"
+const TEX_PLASTER := "res://assets/textures/plaster/painted_plaster_wall_"
+const TEX_CONCRETE := "res://assets/textures/concrete/concrete_wall_008_"
+# building plaster paint palette: cream, ochre, faded green, pale blue, brick
+const FACADE_PAINTS: Array[Color] = [
+	Color(0.78, 0.70, 0.55), Color(0.74, 0.49, 0.20), Color(0.37, 0.53, 0.39),
+	Color(0.41, 0.52, 0.67), Color(0.59, 0.30, 0.21),
+]
 const NEON_BUILDING_WEIGHTS: Array[float] = [0.30, 0.25, 0.25, 0.16, 0.04] # pink, violet, teal, amber, electric blue
 const NEON_BUILDING_COLORS: Array = [
 	[Color(1.0, 0.10, 0.52), Color(1.0, 0.16, 0.66)], # magenta-pink
@@ -117,11 +125,11 @@ const MIRROR_EXCLUDED := [
 
 # materials shared across builders
 var _asphalt_mat: ShaderMaterial
-var _concrete_mat: StandardMaterial3D
-var _kerb_mat: StandardMaterial3D
+var _concrete_mat: ShaderMaterial
+var _kerb_mat: ShaderMaterial
 var _paint_mat: StandardMaterial3D
 var _dark_metal: StandardMaterial3D
-var _wall_mat: StandardMaterial3D
+var _wall_mat: ShaderMaterial
 
 
 func _ready() -> void:
@@ -178,38 +186,30 @@ func _collect_arms() -> Array:
 
 # ============================================================ materials / textures
 
-func _make_asphalt_tex() -> ImageTexture:
-	var sz := 256
-	var img := Image.create(sz, sz, false, Image.FORMAT_RGB8)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 1337
-	for y in sz:
-		for x in sz:
-			var n := rng.randf_range(0.4, 0.6)
-			if rng.randf() < 0.02:
-				n += 0.16
-			img.set_pixel(x, y, Color(n, n, n))
-	return ImageTexture.create_from_image(img)
+func _load_tex(path: String) -> Texture2D:
+	var tex := load(path) as Texture2D
+	if tex == null:
+		push_error("Missing required texture: " + path)
+	return tex
 
 
-func _make_rough_tex() -> ImageTexture:
-	var sz := 128
-	var noise := FastNoiseLite.new()
-	noise.seed = 42
-	noise.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	noise.frequency = 0.035
-	noise.fractal_octaves = 3
-	var img := Image.create(sz, sz, false, Image.FORMAT_RGB8)
-	for y in sz:
-		for x in sz:
-			var a1 := float(x) / float(sz) * TAU
-			var a2 := float(y) / float(sz) * TAU
-			var n := noise.get_noise_3d(cos(a1) * 18.0, sin(a1) * 18.0, cos(a2) * 18.0 + sin(a2) * 18.0)
-			var v := clampf(0.62 + 0.55 * n, 0.12, 0.95)
-			if n < -0.18:
-				v = lerpf(v, 0.06, smoothstep(-0.18, -0.45, n))
-			img.set_pixel(x, y, Color(v, v, v))
-	return ImageTexture.create_from_image(img)
+func _palette_color(roll: float, shade: float) -> Color:
+	var idx := clampi(int(roll * float(FACADE_PAINTS.size())), 0, FACADE_PAINTS.size() - 1)
+	var c: Color = FACADE_PAINTS[idx]
+	return Color(c.r * shade, c.g * shade, c.b * shade, 1.0)
+
+
+func _make_concrete_mat(tint: Color, base_roughness: float, kerb: bool) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load("res://shaders/concrete.gdshader")
+	m.set_shader_parameter("diff_tex", _load_tex(TEX_CONCRETE + "diff_1k.jpg"))
+	m.set_shader_parameter("normal_tex", _load_tex(TEX_CONCRETE + "nor_gl_1k.jpg"))
+	m.set_shader_parameter("rough_tex", _load_tex(TEX_CONCRETE + "rough_1k.jpg"))
+	m.set_shader_parameter("ao_tex", _load_tex(TEX_CONCRETE + "ao_1k.jpg"))
+	m.set_shader_parameter("albedo_tint", tint)
+	m.set_shader_parameter("base_roughness", base_roughness)
+	m.set_shader_parameter("kerb_blocks", 1.0 if kerb else 0.0)
+	return m
 
 
 func _std_mat(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3D:
@@ -223,22 +223,22 @@ func _std_mat(albedo: Color, metallic: float, roughness: float) -> StandardMater
 func _make_materials() -> void:
 	_asphalt_mat = ShaderMaterial.new()
 	_asphalt_mat.shader = load("res://shaders/wet_asphalt.gdshader")
-	_asphalt_mat.set_shader_parameter("albedo_tex", _make_asphalt_tex())
-	_asphalt_mat.set_shader_parameter("rough_tex", _make_rough_tex())
-	_asphalt_mat.set_shader_parameter("albedo_tint", Color(0.20, 0.195, 0.20))
-	_asphalt_mat.set_shader_parameter("metallic", 0.12)
+	_asphalt_mat.set_shader_parameter("albedo_tex", _load_tex(TEX_ASPHALT + "diff_1k.jpg"))
+	_asphalt_mat.set_shader_parameter("normal_tex", _load_tex(TEX_ASPHALT + "nor_gl_1k.jpg"))
+	_asphalt_mat.set_shader_parameter("rough_tex", _load_tex(TEX_ASPHALT + "rough_1k.jpg"))
+	_asphalt_mat.set_shader_parameter("ao_tex", _load_tex(TEX_ASPHALT + "ao_1k.jpg"))
+	_asphalt_mat.set_shader_parameter("albedo_tint", Color(0.52, 0.52, 0.525))
+	_asphalt_mat.set_shader_parameter("metallic", 0.0)
 	_asphalt_mat.set_shader_parameter("specular", 0.55)
 	_asphalt_mat.set_shader_parameter("wetness", 0.78)
+	_asphalt_mat.set_shader_parameter("normal_strength", 1.1)
 	_wet_shader = _asphalt_mat
-	_concrete_mat = _std_mat(Color(0.12, 0.115, 0.13), 0.05, 0.72)
-	_concrete_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_kerb_mat = _std_mat(Color(0.24, 0.235, 0.25), 0.05, 0.6)
-	_kerb_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_concrete_mat = _make_concrete_mat(Color(0.48, 0.48, 0.51), 0.78, false)
+	_kerb_mat = _make_concrete_mat(Color(0.60, 0.60, 0.64), 0.64, true)
 	_paint_mat = _std_mat(Color(0.70, 0.70, 0.72), 0.08, 0.22) # wet lane paint, near-neutral
 	_paint_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_dark_metal = _std_mat(Color(0.07, 0.075, 0.09), 0.6, 0.45)
-	_wall_mat = _std_mat(Color(0.14, 0.135, 0.155), 0.05, 0.78)
-	_wall_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_wall_mat = _make_concrete_mat(Color(0.44, 0.44, 0.50), 0.80, false)
 
 
 func _multimesh(mesh: Mesh, count: int, use_colors := false, use_custom_data := false) -> MultiMeshInstance3D:
@@ -588,6 +588,10 @@ func _build_edges_and_walls() -> void:
 func _build_buildings_and_signs() -> void:
 	var facade_mat := ShaderMaterial.new()
 	facade_mat.shader = load("res://shaders/facade.gdshader")
+	facade_mat.set_shader_parameter("plaster_diff_tex", _load_tex(TEX_PLASTER + "diff_1k.jpg"))
+	facade_mat.set_shader_parameter("plaster_normal_tex", _load_tex(TEX_PLASTER + "nor_gl_1k.jpg"))
+	facade_mat.set_shader_parameter("plaster_rough_tex", _load_tex(TEX_PLASTER + "rough_1k.jpg"))
+	facade_mat.set_shader_parameter("plaster_ao_tex", _load_tex(TEX_PLASTER + "ao_1k.jpg"))
 	facade_mat.set_shader_parameter("lit_fraction", 0.09)
 	facade_mat.set_shader_parameter("energy", 0.30)
 	facade_mat.set_shader_parameter("shop_energy", 0.045)
@@ -650,7 +654,7 @@ func _build_buildings_and_signs() -> void:
 				var box_xf := Transform3D(basis, Vector3(fr.x, 0.2 + h * 0.5, fr.z))
 				var b := _rng.randf_range(0.45, 1.05)
 				var tp := _rng.randf()
-				var bcol := Color(b * (0.86 if tp > 0.5 else 1.0), b * (0.96 if tp < 0.3 else 1.0), b * (1.12 if tp > 0.4 else 1.0), 1.0)
+				var bcol := _palette_color(tp, 0.78 + (b - 0.45) * 0.45)
 				var spec := _make_facade_spec(s_mid, box_xf, Vector3(-dirx, 0.0, 0.0), w, h, depth, 0.2)
 				spec["neon"] = false
 				var item_idx := building_items.size()
@@ -749,14 +753,14 @@ func _build_buildings_and_signs() -> void:
 				var mt := bt + blen * 0.5
 				var br := _rng.randf_range(0.5, 1.0)
 				var arm_xf := Transform3D(ab * Basis.from_scale(Vector3(bdep, bh, blen)), Vector3(arm.x + atx * mt + anx * lat, abase + bh * 0.5, arm.z + atz * mt + anz * lat))
-				building_items.append([arm_s, arm_xf, Color(br * 0.92, br * 0.98, br * 1.06, 1.0)])
+				building_items.append([arm_s, arm_xf, _palette_color(fposmod(br * 7.31, 1.0), 0.76 + (br - 0.5) * 0.5)])
 			bt += blen + _rng.randf_range(1.0, 2.5)
 		# closing building across the far end of the side street
 		var ch := _rng.randf_range(11.0, 22.0)
 		var cdep := _rng.randf_range(8.0, 12.0)
 		var endt: float = alt + cdep * 0.5 - 1.0
 		var close_xf := Transform3D(ab * Basis.from_scale(Vector3(aw + 14.0, ch, cdep)), Vector3(arm.x + atx * endt, abase + ch * 0.5, arm.z + atz * endt))
-		building_items.append([arm_s, close_xf, Color(0.85, 0.9, 1.0, 1.0)])
+		building_items.append([arm_s, close_xf, _palette_color(0.62, 0.92)])
 
 	# choose the neon buildings (clusters 2-4 with dark gaps, denser on commercial stretches)
 	_assign_neon_buildings(road_records)
@@ -1729,7 +1733,7 @@ func _build_arms() -> void:
 	# barricades closing the side streets + a few lane dashes
 	var bar_mesh := BoxMesh.new()
 	bar_mesh.size = Vector3(1.0, 1.0, 1.0)
-	bar_mesh.material = _kerb_mat
+	bar_mesh.material = _concrete_mat
 	var bar_mmi := _multimesh(bar_mesh, _arm_spots.size())
 	bar_mmi.name = "SideStreetBarricades"
 	for i in _arm_spots.size():
