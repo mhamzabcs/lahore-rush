@@ -89,6 +89,10 @@ signal landed(impact: float)
 signal scraped(speed: float)
 
 const CAR_COLOR_PAINT := Color(0.62, 0.025, 0.035)
+const CAR_DARK_COLOR := Color(0.072, 0.072, 0.080)
+const CAR_TEX_DIR := "res://assets/textures/car/"
+const CAR_PAINT_SHADER := "res://shaders/car_paint.gdshader"
+const DAMAGE_PER_HIT := 0.032 # dent(): uniform damage added per m/s of closing speed
 const HUD_CYAN := Color("5fe3f0")
 
 # ============================ inputs (set by Main each physics tick) ============================
@@ -149,6 +153,7 @@ var _was_grounded := true
 var _prev_vy_before_step := 0.0
 
 # visuals
+var damage := 0.0 # uniform paint damage 0..1, raised by dent(), cleared by reset_at()
 var _visual: Node3D
 var _body_pivot: Node3D
 var _wheel_pivots: Array[Node3D] = []
@@ -156,6 +161,9 @@ var _wheel_spins: Array[Node3D] = []
 var _shell_mi: MeshInstance3D
 var _orig_shell_mesh: ArrayMesh
 var _dent_count := 0
+var _paint_mats: Array[ShaderMaterial] = []
+var _city_world: Node = null
+var _rim_t := 0.0
 var _led_rear_mat: StandardMaterial3D
 var _tail_glow_mat: StandardMaterial3D
 var _head_beam_mat: StandardMaterial3D
@@ -224,6 +232,8 @@ func reset_at(ground_pos: Vector3, yaw: float) -> void:
 	if _dent_count > 0 and _shell_mi != null and _orig_shell_mesh != null:
 		_shell_mi.mesh = _orig_shell_mesh.duplicate()
 		_dent_count = 0
+	damage = 0.0
+	_apply_damage_uniform()
 	in_throttle = 0.0
 	in_brake = 0.0
 	in_steer = 0.0
@@ -641,6 +651,9 @@ func _apply_impulse_at(impulse: Vector3, world_point: Vector3) -> void:
 # ============================ visuals ============================
 
 func _build_visuals() -> void:
+	_paint_mats.clear()
+	_city_world = null
+	_rim_t = 0.0
 	_visual = Node3D.new()
 	_visual.name = "Visual"
 	_visual.position = Vector3(0.0, -REST_H, 0.0)
@@ -668,11 +681,24 @@ func _build_shell() -> Node3D:
 	var model := packed.instantiate()
 	holder.add_child(model)
 
+	var paint := _paint_mat(CAR_COLOR_PAINT, 0.42, 0.30, 1.0, 0.08, 1.0, 1.0, 1.0)
+	# "dark" also runs the paint shader at albedo ~0.07 so the wing/rear panel read at
+	# night and carry the rear racing number, scratches and wear.
+	var dark := _paint_mat(CAR_DARK_COLOR, 0.0, 0.62, 0.25, 0.28, 0.0, 0.0, 1.0)
+	dark.set_shader_parameter("flake_strength", 0.0)
+	dark.set_shader_parameter("clean_scratch", 0.32)
+	dark.set_shader_parameter("bead_strength", 0.30)
+	dark.set_shader_parameter("neon_rim_gain", 0.0)
+	# chrome grille slats also carry the rear racing number so the digits read across the panel
+	var chrome := _paint_mat(Color(0.8, 0.82, 0.86), 1.0, 0.15, 0.0, 0.08, 0.0, 0.0, 1.0)
+	chrome.set_shader_parameter("flake_strength", 0.0)
+	chrome.set_shader_parameter("clean_scratch", 0.25)
+	chrome.set_shader_parameter("neon_rim_gain", 0.0)
 	var mats := {
-		"paint": _paint_mat(),
+		"paint": paint,
+		"dark": dark,
 		"glass": _std_mat(Color(0.04, 0.06, 0.1), 0.75, 0.05),
-		"dark": _std_mat(Color(0.02, 0.02, 0.026), 0.0, 0.6),
-		"chrome": _std_mat(Color(0.8, 0.82, 0.86), 1.0, 0.15),
+		"chrome": chrome,
 		"ledF": _emit_mat(Color(0.76, 0.9, 1.0), 4.6),
 		"ledR": _emit_mat(Color(1.0, 0.07, 0.035), 2.2),
 		"amber": _emit_mat(Color(1.0, 0.5, 0.06), 1.8),
@@ -685,6 +711,7 @@ func _build_shell() -> Node3D:
 		if _shell_mi == null:
 			_shell_mi = mi
 			mi.mesh = mi.mesh.duplicate()
+			_ensure_mesh_normals(mi)
 			_orig_shell_mesh = (mi.mesh as ArrayMesh).duplicate() if mi.mesh is ArrayMesh else null
 		for s in mi.mesh.get_surface_count():
 			var mat := mi.mesh.surface_get_material(s)
@@ -708,6 +735,53 @@ func _find_meshes(node: Node) -> Array[MeshInstance3D]:
 	return out
 
 
+## car.glb stores positions/indices only. The object-space paint shader and clearcoat need real
+## vertex normals, so build smooth area-weighted normals once on the player's own mesh copy
+## (rivals keep using the shared GLB mesh with their standard materials).
+func _ensure_mesh_normals(mi: MeshInstance3D) -> void:
+	var src := mi.mesh as ArrayMesh
+	if src == null:
+		return
+	var need := false
+	for s in src.get_surface_count():
+		var arr := src.surface_get_arrays(s)
+		var vn: Variant = arr[Mesh.ARRAY_NORMAL]
+		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		if vn == null or (vn as PackedVector3Array).size() != verts.size():
+			need = true
+			break
+	if not need:
+		return
+	var out := ArrayMesh.new()
+	for s in src.get_surface_count():
+		var arr := src.surface_get_arrays(s)
+		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+		var vn: Variant = arr[Mesh.ARRAY_NORMAL]
+		if vn == null or (vn as PackedVector3Array).size() != verts.size():
+			var normals := PackedVector3Array()
+			normals.resize(verts.size())
+			var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+			if idx.size() >= 3:
+				var i := 0
+				while i + 2 < idx.size():
+					var ia := idx[i]
+					var ib := idx[i + 1]
+					var ic := idx[i + 2]
+					# Godot front faces wind clockwise: outward normal is (c - a) x (b - a).
+					var fn := (verts[ic] - verts[ia]).cross(verts[ib] - verts[ia])
+					normals[ia] += fn
+					normals[ib] += fn
+					normals[ic] += fn
+					i += 3
+			for k in normals.size():
+				var n := normals[k]
+				normals[k] = n.normalized() if n.length_squared() > 1e-12 else Vector3.UP
+			arr[Mesh.ARRAY_NORMAL] = normals
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		out.surface_set_material(s, src.surface_get_material(s))
+	mi.mesh = out
+
+
 func _std_mat(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = albedo
@@ -716,12 +790,31 @@ func _std_mat(albedo: Color, metallic: float, roughness: float) -> StandardMater
 	return m
 
 
-func _paint_mat() -> StandardMaterial3D:
-	var m := _std_mat(CAR_COLOR_PAINT, 0.42, 0.3)
-	m.clearcoat_enabled = true
-	m.clearcoat = 1.0
-	m.clearcoat_roughness = 0.08
+func _paint_mat(base: Color, metal: float, rough: float, cc: float, cc_rough: float,
+		stripe_on: float, side_number_on: float, rear_number_on: float) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load(CAR_PAINT_SHADER)
+	m.set_shader_parameter("scratch_mask_tex", load(CAR_TEX_DIR + "Scratches004_1K-JPG_Opacity.jpg"))
+	m.set_shader_parameter("scratch_normal_tex", load(CAR_TEX_DIR + "Scratches004_1K-JPG_NormalGL.jpg"))
+	m.set_shader_parameter("imperf_mask_tex", load(CAR_TEX_DIR + "SurfaceImperfections013_1K-JPG_Opacity.jpg"))
+	m.set_shader_parameter("imperf_normal_tex", load(CAR_TEX_DIR + "SurfaceImperfections013_1K-JPG_NormalGL.jpg"))
+	m.set_shader_parameter("base_color", base)
+	m.set_shader_parameter("metallic", metal)
+	m.set_shader_parameter("roughness", rough)
+	m.set_shader_parameter("clearcoat", cc)
+	m.set_shader_parameter("clearcoat_roughness", cc_rough)
+	m.set_shader_parameter("stripe_on", stripe_on)
+	m.set_shader_parameter("side_number_on", side_number_on)
+	m.set_shader_parameter("rear_number_on", rear_number_on)
+	m.set_shader_parameter("damage", damage)
+	_paint_mats.append(m)
 	return m
+
+
+func _apply_damage_uniform() -> void:
+	for m in _paint_mats:
+		if m != null:
+			m.set_shader_parameter("damage", damage)
 
 
 func _emit_mat(color: Color, energy: float) -> StandardMaterial3D:
@@ -891,11 +984,12 @@ func _build_lights() -> void:
 	# soft city bounce so the body never goes fully black between lamps (replaces the web env map)
 	var fill := OmniLight3D.new()
 	fill.name = "BodyFill"
-	fill.position = Vector3(0.0, 2.6, 1.2)
-	fill.light_color = Color(0.74, 0.8, 1.0)
-	fill.light_energy = 1.3
-	fill.omni_range = 8.5
+	fill.position = Vector3(0.0, 2.2, 4.2)
+	fill.light_color = Color(1.0, 0.84, 0.70)
+	fill.light_energy = 3.2
+	fill.omni_range = 9.0
 	fill.omni_attenuation = 1.2
+	fill.light_volumetric_fog_energy = 0.0
 	fill.shadow_enabled = false
 	_visual.add_child(fill)
 
@@ -962,7 +1056,11 @@ func _build_flames() -> void:
 ## Crumple the shell around a road-coordinate impact: (ds, dd) = contact offset from the car centre
 ## (along the road / to the left), (push_s, push_d) = push direction on the car, hit = closing speed m/s.
 func dent(ds: float, dd: float, push_s: float, push_d: float, hit: float) -> void:
-	if _shell_mi == null or not (_shell_mi.mesh is ArrayMesh) or hit < 2.0:
+	if hit < 2.0:
+		return
+	damage = clampf(damage + hit * DAMAGE_PER_HIT, 0.0, 1.0)
+	_apply_damage_uniform()
+	if _shell_mi == null or not (_shell_mi.mesh is ArrayMesh):
 		return
 	var mesh := _shell_mi.mesh as ArrayMesh
 	var impact := Vector3(ds, 0.52, -dd) # shell/model frame: +X forward, +Y up, +Z = right (-dd)
@@ -993,6 +1091,51 @@ func dent(ds: float, dd: float, push_s: float, push_d: float, hit: float) -> voi
 func _process(delta: float) -> void:
 	_t += delta
 	_sync_visual_pose(delta)
+	_update_neon_rim(delta)
+
+
+## Cheap coloured rim from the nearest neon building on the flank facing it (no extra lights).
+func _update_neon_rim(delta: float) -> void:
+	_rim_t -= delta
+	if _rim_t > 0.0:
+		return
+	_rim_t = 0.12
+	if _paint_mats.is_empty():
+		return
+	if _city_world == null and get_parent() != null:
+		_city_world = get_parent().get_node_or_null("CityWorld")
+	if _city_world == null:
+		return
+	var spots: Variant = _city_world.get("_neon_spots")
+	if not (spots is Array) or (spots as Array).is_empty():
+		return
+	var best_w := 0.0
+	var best_col := Color(1.0, 0.28, 0.58)
+	var best_side := 0.0
+	for ns in (spots as Array):
+		var s0 := float(ns.s0)
+		var s1 := float(ns.s1)
+		var ds := 0.0
+		if road_s < s0:
+			ds = s0 - road_s
+		elif road_s > s1:
+			ds = road_s - s1
+		if ds >= 34.0:
+			continue
+		var w := 1.0 - ds / 34.0
+		w *= w
+		if w <= best_w:
+			continue
+		best_w = w
+		var col: Color = ns.color
+		# soft pink or teal rim, from the nearest building's neon family
+		best_col = Color(1.0, 0.28, 0.58) if col.r >= col.b else Color(0.16, 0.82, 0.88)
+		best_side = -1.0 if int(ns.side) == 0 else 1.0
+	for m in _paint_mats:
+		if m != null:
+			m.set_shader_parameter("neon_rim_color", best_col)
+			m.set_shader_parameter("neon_rim_side", best_side)
+			m.set_shader_parameter("neon_rim_strength", best_w * 0.85)
 
 
 func _sync_visual_pose(delta: float) -> void:
