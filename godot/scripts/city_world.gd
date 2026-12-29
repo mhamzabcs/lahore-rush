@@ -2427,6 +2427,7 @@ func _build_furniture() -> void:
 	_build_bus_shelters()
 	_build_gate()
 	_build_flyovers()
+	_build_deck()
 	_build_billboards()
 	_build_bazaar_bulbs()
 	_build_minar()
@@ -2803,6 +2804,78 @@ func _build_flyovers() -> void:
 			cap.mesh = cm
 			cap.transform = Transform3D(basis, Vector3(pp.x, y0 + 7.95, pp.z))
 			add_child(cap)
+
+
+func _emissive_mat(col: Color, energy: float) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color.BLACK
+	m.emission_enabled = true
+	m.emission = col
+	m.emission_energy_multiplier = energy
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return m
+
+
+## Shaukat Ali Road flyover between the two legs of the U-turn (web buildJunctions / deckPath)
+func _build_deck() -> void:
+	var path := route.deck_path()
+	if path.is_empty():
+		return
+	var conc := SurfaceTool.new()
+	conc.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var strip := SurfaceTool.new()
+	strip.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var at := func(q: Array, d: float, y: float) -> Vector3:
+		return Vector3(q[0] + cos(q[2]) * d, q[3] + y, q[1] - sin(q[2]) * d)
+	var quad := func(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3) -> void:
+		for v in ([a, b, c, a, c, d] if (b - a).cross(c - a).dot(n) < 0.0 else [a, c, b, a, d, c]):
+			st.set_normal(n)
+			st.add_vertex(v)
+	var box := BoxMesh.new()
+	box.size = Vector3.ONE
+	box.material = _concrete_mat
+	var piers: Array = []
+	var posts: Array = []
+	var heads: Array = []
+	for i in range(path.size() - 1):
+		var p: Array = path[i]
+		var q: Array = path[i + 1]
+		var side := Vector3(cos(p[2]), 0.0, -sin(p[2]))
+		quad.call(conc, at.call(p, 7.5, 0.0), at.call(p, -7.5, 0.0), at.call(q, -7.5, 0.0), at.call(q, 7.5, 0.0), Vector3.UP)
+		quad.call(conc, at.call(p, 7.5, -1.2), at.call(p, -7.5, -1.2), at.call(q, -7.5, -1.2), at.call(q, 7.5, -1.2), Vector3.DOWN)
+		for e in [7.5, -7.5]:
+			var n: Vector3 = side * signf(e)
+			var inner: float = e - 0.3 * signf(e)
+			quad.call(conc, at.call(p, e, -1.2), at.call(p, e, 1.0), at.call(q, e, 1.0), at.call(q, e, -1.2), n)
+			quad.call(conc, at.call(p, inner, 0.0), at.call(p, inner, 1.0), at.call(q, inner, 1.0), at.call(q, inner, 0.0), -n)
+			quad.call(conc, at.call(p, e, 1.0), at.call(p, inner, 1.0), at.call(q, inner, 1.0), at.call(q, e, 1.0), Vector3.UP)
+			var o: float = e + 0.04 * signf(e)
+			quad.call(strip, at.call(p, o, 0.54), at.call(p, o, 0.66), at.call(q, o, 0.66), at.call(q, o, 0.54), n)
+		var basis := Basis(Vector3.UP, p[2])
+		var h: float = p[3]
+		var ax := Vector2(side.x, side.z)
+		# piers every other span, but never on the road the flyover crosses
+		if i % 2 == 1 and h > 3.5 and not _clear.overlaps(p[0], p[1], ax, Vector2(-ax.y, ax.x), 1.6, 0.85, 0.0, h, 2, 0.5, _clear.DECK_SRC):
+			piers.append(Transform3D(basis * Basis.from_scale(Vector3(3.2, h - 1.2, 1.7)), Vector3(p[0], (h - 1.2) * 0.5, p[1])))
+			piers.append(Transform3D(basis * Basis.from_scale(Vector3(9.0, 0.9, 1.9)), Vector3(p[0], h - 1.6, p[1])))
+		if i % 3 == 0:
+			posts.append(Transform3D(basis * Basis.from_scale(Vector3(0.2, 8.0, 0.2)), Vector3(p[0], h + 4.0, p[1])))
+			posts.append(Transform3D(basis * Basis.from_scale(Vector3(5.4, 0.14, 0.14)), Vector3(p[0], h + 7.95, p[1])))
+			for e in [2.4, -2.4]:
+				heads.append(Transform3D(basis * Basis.from_scale(Vector3(1.0, 0.1, 0.35)), at.call(p, e, 7.85)))
+	var lamp := box.duplicate() as BoxMesh
+	lamp.material = _emissive_mat(Color(1.0, 0.72, 0.40), 3.0)
+	for part in [[conc.commit(), _concrete_mat, "Flyover"], [strip.commit(), _emissive_mat(Color(1.0, 0.70, 0.35), 1.6), "FlyoverEdgeLights"]]:
+		var mi := MeshInstance3D.new()
+		mi.name = part[2]
+		mi.mesh = part[0]
+		mi.material_override = part[1]
+		add_child(mi)
+	for part in [[box, piers + posts, "FlyoverPiers"], [lamp, heads, "FlyoverLamps"]]:
+		var mmi := _multimesh(part[0], part[1].size())
+		mmi.name = part[2]
+		for i in part[1].size():
+			mmi.multimesh.set_instance_transform(i, part[1][i])
 
 
 const BILLBOARDS := [

@@ -240,6 +240,23 @@ func in_one_way(s: float, pad: float = 0.0) -> bool:
 	return within(one_way, s, pad)
 
 
+## Elevated road beside the route (MAP.deck, web deckPath): [x, z, yaw, deck height] every 12 m. It
+## climbs from the kerb over 120 m, then runs straight on above the U-turn.
+func deck_path() -> Array:
+	var out: Array = []
+	if deck.size() < 2:
+		return out
+	var s := float(deck[0])
+	while s <= float(deck[1]):
+		var fr := frame_at(s, -19.7)
+		out.append([float(fr.x), float(fr.z), float(fr.a), 0.4 + 7.8 * smoothstep(0.0, 120.0, s - float(deck[0]))])
+		s += 12.0
+	var e: Array = out[-1]
+	for k in range(12, 265, 12):
+		out.append([e[0] + sin(e[2]) * k, e[1] + cos(e[2]) * k, e[2], 8.2])
+	return out
+
+
 func road_angle(s: float) -> float:
 	var i := clampi(int(floor(s)), 0, N - 2)
 	var f := clampf(s - float(i), 0.0, 1.0)

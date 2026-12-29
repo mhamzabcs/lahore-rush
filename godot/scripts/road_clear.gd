@@ -8,6 +8,7 @@ extends RefCounted
 const CLEARANCE_H := 4.5 # vertical envelope of traffic / road structure above the road surface
 const EPS := 0.04 # metres of penetration ignored (touching edges are not an overlap)
 const CELL := 4.0
+const DECK_SRC := 9000
 const STRIDE := 8 # x0,z0,x1,z1,x2,z2,ymin,ymax
 
 var _v := PackedFloat32Array()
@@ -24,6 +25,7 @@ static func build(route: Route, arms: Array):
 	rc._build_route(route)
 	for i in arms.size():
 		rc._build_arm(arms[i], i + 1)
+	rc._build_deck(route)
 	rc._seen.resize(rc.tri_count)
 	return rc
 
@@ -115,6 +117,17 @@ func _build_route(route: Route) -> void:
 			_add_quad(prev[i0], prev[i1], curr[i1], curr[i0], int(st[2]), 0)
 		prev = curr
 		s = s2
+
+
+## The flyover keeps its whole column of air free: nothing may stand under or poke through it.
+func _build_deck(route: Route) -> void:
+	var path := route.deck_path()
+	for i in range(path.size() - 1):
+		var c: Array = []
+		for q in [path[i], path[i + 1]]:
+			for d in [8.0, -8.0]:
+				c.append({"x": q[0] + cos(q[2]) * d, "z": q[1] - sin(q[2]) * d, "y": 0.0})
+		_add_quad(c[0], c[1], c[3], c[2], 3, DECK_SRC)
 
 
 func _build_arm(arm: Dictionary, src: int) -> void:
