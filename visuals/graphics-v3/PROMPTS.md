@@ -419,6 +419,60 @@ Done when: at S=300 on both maps the trees are recognisable species with leaves 
 signs are readable than before, and neither map is slower than before this prompt.
 ```
 
+## Prompt 9: people and vehicles
+
+Target: godot/captures/refs/board_shapes.png, approved by the user. The people in its top row are the
+minimum quality. For vehicles, keep today's body shapes and add what the board's captions say.
+
+```text
+Replace the box people and refine the four traffic vehicles, modelled in Blender. Build them ONE AT A
+TIME: model, preview, compare with the board, improve, export, put in the game, capture at night,
+measure, and only then start the next. Order: people, rickshaw, truck, hatchback, bus.
+
+People (scripts/peds.gd, new script tools/build_people.py):
+- Four bodies: kameez with cap, kameez with waistcoat, woman with kameez and dupatta, shirt with
+  trousers. About 650 to 980 triangles each. Rounded head, neck, shoulders, sleeves, hands, shoes, and
+  a kameez that flares to the knee. Simple faces: no eyes needed, a hint of nose and hairline is enough.
+- Movement stays exactly as it is: walk, fly and down states, speeds, hit sizes, and the leg and arm
+  pivots in Ped (leg_l, leg_r, arm_l, arm_r; hips at y 0.86, shoulders at y 1.38). Bake each body with
+  a limb id and weight in vertex data and swing the limbs in one vertex shader, or keep the pivots with
+  fewer meshes: choose whichever is faster when measured. The kameez hem must follow the legs a little,
+  with no leg poking through it.
+- Today each person is about nine meshes. Aim for one mesh and one draw per person, or fewer draws with
+  a MultiMesh per body. Colours come from instance data: clothes from the existing PED_ palettes,
+  existing random calls unchanged so the same people appear in the same places. Any new choice uses a
+  separate RNG.
+- They must be readable at night against dark walls: same soft night fill as the trees, no glow.
+
+Vehicles (scripts/traffic.gd, extend tools/build_traffic.py):
+- Rickshaw: painted back panel with flowers, borders and Urdu lettering; decorated side panels and
+  hood trim. It has 9,116 triangles today; reduce hidden and tiny parts while adding this.
+- Truck: taller, forward-leaning crown over the cab, painted truck-art panels on the crown, sides and
+  tailgate, mirror-work dots, hanging chain fringe. Peacock, flower, heart and border motifs.
+- Hatchback: same shape, rounder edges, better headlamps, tail lamps, grille, door lines, plate.
+- Bus: same shape, rounder edges, window frames, lit destination board, better lamps, door detail.
+- Art: draw all patterns yourself in Python into ONE shared texture atlas, 2048x2048 or smaller, with
+  mipmaps. Pakistani truck-art style, original designs, nothing copied from the photos. No brand names,
+  no real slogans. Urdu must be real words, spelled correctly, joined and right to left: use only the
+  words already on the shop signs in the game, rendered the same way tools/bake_signs.gd does it.
+- Surfaces: today 9 to 14 per vehicle. Join them down to 3 or fewer (paint and art, glass, lamps) with
+  colour in vertex data or the atlas. The colour variants in TRAFFIC_DEFS must still work.
+- TRAFFIC_DEFS sizes, masses and speeds, TRAFFIC_WHEELS axles, collision, lights at night, headlight
+  and tail-lamp behaviour do not change. Everything, including the truck crown, stays inside the
+  collision box.
+- Write the new files only under godot/assets/. The web build in the repository root uses
+  assets/*.glb: leave those exactly as they are.
+- Leave the player car, the rivals' cars, the trees and the street look alone.
+
+Budget: no model above 7,000 triangles. At S=300 on both maps, and at one busy spot per map with many
+people and vehicles in view, the frame median must not rise by more than 0.15 ms and draw calls must
+fall. If it rises, simplify.
+
+Done when: at night on the street a person reads as a person in Pakistani clothes, the rickshaw and
+truck are clearly Pakistani, all of them still move, crash and light up as before, and neither map is
+slower.
+```
+
 ---
 
 ## References

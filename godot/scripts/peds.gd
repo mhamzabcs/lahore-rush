@@ -2,7 +2,10 @@ extends Node3D
 ## Pedestrians (ported from src/35_peds.js in spirit): low-poly locals strolling the pavements,
 ## walkers in the kerb lane and jaywalkers crossing the carriageway. Traffic brakes for crossers;
 ## hit one (player or rival) and they fly, tumble, lie for a moment and walk off again — cartoonish,
-## with an "OOPS!" callout and the recorded scream. Bodies are built from primitives (~1.7 m tall).
+## with an "OOPS!" callout and the recorded scream.
+## Graphics v3 prompt 9: four Blender bodies (kameez+cap, kameez+waistcoat, dupatta, shirt+trousers)
+## drawn as four MultiMeshes (one draw per body). Limbs swing in shaders/ped.gdshader from baked
+## UV2 limb ids/weights; cloth colours come from the existing PED_ palettes through instance data.
 
 signal ped_hit(world_pos: Vector3, by_player: bool)
 
@@ -13,7 +16,9 @@ const PED_SHIRTS: Array[Color] = [
 const PED_PANTS: Array[Color] = [Color("#27364d"), Color("#1c1e22"), Color("#5b5345"), Color("#3d4a5a"), Color("#6b6f75"), Color("#d8d2c4")]
 const PED_SKINS: Array[Color] = [Color("#f1c27d"), Color("#e0ac69"), Color("#c68642"), Color("#a36a3d"), Color("#8d5524")]
 const PED_HAIR: Array[Color] = [Color("#17181a"), Color("#2e2118"), Color("#4a3524"), Color("#d6d2c8")]
+const PED_CAPS: Array[Color] = [Color("#e8e2d4"), Color("#f0ece2"), Color("#dcd6c8"), Color("#cfc8b8")]
 const PED_FAR := 150.0
+const BODY_FILES: Array[String] = ["ped_cap", "ped_waistcoat", "ped_dupatta", "ped_shirt"]
 
 var route: Route
 var peds: Array[Ped] = []
@@ -22,6 +27,10 @@ var active := true
 
 var _rng := RandomNumberGenerator.new()
 var _t := 0.0
+var _mms: Array = [] # Array[MultiMesh], one per body
+var _mm_nodes: Array = [] # Array[MultiMeshInstance3D]
+var _ped_mat: ShaderMaterial
+var _hidden_xf := Transform3D(Basis.IDENTITY.scaled(Vector3(0.001, 0.001, 0.001)), Vector3(0.0, -2000.0, 0.0))
 
 
 class Ped:
@@ -56,6 +65,15 @@ class Ped:
 	var hit_cool := 0.0
 	var ground_y := 0.0
 	var visible := false
+	var body_kind := 0
+	var mm_idx := 0
+	var shown := false
+	var shirt_i := 0
+	var pants_i := 0
+	var skin_i := 0
+	var hair_i := 0
+	var accent_i := 0
+	# legacy fields kept for scripts that probe pedestrians
 	var node: Node3D
 	var body: Node3D
 	var leg_l: Node3D
@@ -79,6 +97,11 @@ func spawn() -> void:
 		if p.node != null and is_instance_valid(p.node):
 			p.node.queue_free()
 	peds.clear()
+	for n in _mm_nodes:
+		if n != null and is_instance_valid(n):
+			n.queue_free()
+	_mm_nodes.clear()
+	_mms.clear()
 	_rng.seed = 777001
 	var rh := route.road_half
 	var rt := route.right
@@ -109,6 +132,7 @@ func spawn() -> void:
 		if absf(route.height_at(s)) < 0.05 and not route.in_ring(s, 12.0):
 			_add_ped("crosser", s + _rng.randf() * 30.0, d, side, true, 1.15 + _rng.randf() * 0.45, 0.0, 1.0 + _rng.randf() * 7.0)
 		s += 120.0 + _rng.randf() * 55.0
+	_build_multimeshes()
 	update_crossers()
 	_place_all()
 
@@ -128,127 +152,120 @@ func _add_ped(kind: String, s: float, d: float, side: float, forward: bool, spee
 	pd.s_max = minf(route.L - 8.0, s + strip)
 	pd.pause_t = pause_t
 	pd.hit_cool = 0.0
-	pd.node = _make_ped_node(pd)
-	add_child(pd.node)
+	_assign_look(pd)
 	peds.append(pd)
 
 
-func _pm(color: Color, rough := 0.85) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = color
-	m.roughness = rough
-	m.metallic = 0.0
-	return m
-
-
-func _make_ped_node(pd: Ped) -> Node3D:
+func _assign_look(pd: Ped) -> void:
+	# Existing palette draws: same calls, same order, so the same people keep their colours.
 	var r := mulberry32(pd.id * 7919 + 5)
-	var shirt: Color = PED_SHIRTS[r.randi() % PED_SHIRTS.size()]
-	var pants: Color = PED_PANTS[r.randi() % PED_PANTS.size()]
-	var skin: Color = PED_SKINS[r.randi() % PED_SKINS.size()]
-	var hair: Color = PED_HAIR[r.randi() % PED_HAIR.size()]
+	var shirt_i := r.randi() % PED_SHIRTS.size()
+	var pants_i := r.randi() % PED_PANTS.size()
+	var skin_i := r.randi() % PED_SKINS.size()
+	var hair_i := r.randi() % PED_HAIR.size()
 	var desi: bool = r.randf() < 0.62
-	if desi:
-		pants = shirt
-	var root := Node3D.new()
-	root.name = "Ped%d" % pd.id
-	var body := Node3D.new()
-	root.add_child(body)
-	pd.body = body
-	var shirt_mat := _pm(shirt.lerp(Color(0.3, 0.28, 0.25), 0.22))
-	var pants_mat := _pm(pants.lerp(Color(0.3, 0.28, 0.25), 0.22))
-	var skin_mat := _pm(skin * 0.85, 0.7)
-	var hair_mat := _pm(hair, 0.9)
-	# legs (pivot at hip y=0.86, mesh hangs down)
-	for side_i in [-1, 1]:
-		var leg := Node3D.new()
-		leg.position = Vector3(0.105 * float(side_i), 0.86, 0.0)
-		body.add_child(leg)
-		var lm := BoxMesh.new()
-		lm.size = Vector3(0.16, 0.84, 0.18)
-		lm.material = pants_mat
-		var leg_mi := MeshInstance3D.new()
-		leg_mi.mesh = lm
-		leg_mi.position = Vector3(0.0, -0.42, 0.0)
-		leg_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		leg.add_child(leg_mi)
-		if side_i < 0:
-			pd.leg_l = leg
-		else:
-			pd.leg_r = leg
-	# torso (kameez / shirt)
-	var tm := BoxMesh.new()
-	tm.size = Vector3(0.46, 0.66, 0.28)
-	tm.material = shirt_mat
-	var torso := MeshInstance3D.new()
-	torso.mesh = tm
-	torso.position = Vector3(0.0, 1.17, 0.0)
-	torso.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	body.add_child(torso)
-	# kameez skirt for desi outfits
-	if desi:
-		var km := BoxMesh.new()
-		km.size = Vector3(0.48, 0.36, 0.32)
-		km.material = shirt_mat
-		var skirt := MeshInstance3D.new()
-		skirt.mesh = km
-		skirt.position = Vector3(0.0, 0.78, 0.0)
-		skirt.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		body.add_child(skirt)
-	# arms (pivot at shoulder y=1.38)
-	var arm_mat := shirt_mat if not desi else shirt_mat
-	for side_i in [-1, 1]:
-		var arm := Node3D.new()
-		arm.position = Vector3(0.285 * float(side_i), 1.38, 0.0)
-		body.add_child(arm)
-		var am := BoxMesh.new()
-		am.size = Vector3(0.115, 0.56, 0.13)
-		am.material = arm_mat
-		var arm_mi := MeshInstance3D.new()
-		arm_mi.mesh = am
-		arm_mi.position = Vector3(0.0, -0.27, 0.0)
-		arm_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		arm.add_child(arm_mi)
-		# hand
-		var hm := BoxMesh.new()
-		hm.size = Vector3(0.095, 0.1, 0.1)
-		hm.material = skin_mat
-		var hand := MeshInstance3D.new()
-		hand.mesh = hm
-		hand.position = Vector3(0.0, -0.58, 0.0)
-		hand.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		arm.add_child(hand)
-		if side_i < 0:
-			pd.arm_l = arm
-		else:
-			pd.arm_r = arm
-	# head + hair
-	var hm2 := SphereMesh.new()
-	hm2.radius = 0.105
-	hm2.height = 0.23
-	hm2.radial_segments = 10
-	hm2.rings = 6
-	hm2.material = skin_mat
-	var head := MeshInstance3D.new()
-	head.mesh = hm2
-	head.position = Vector3(0.0, 1.61, 0.0)
-	head.scale = Vector3(0.95, 1.05, 0.95)
-	head.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	body.add_child(head)
-	var hm3 := SphereMesh.new()
-	hm3.radius = 0.112
-	hm3.height = 0.17
-	hm3.radial_segments = 10
-	hm3.rings = 5
-	hm3.material = hair_mat
-	var hair_mi := MeshInstance3D.new()
-	hair_mi.mesh = hm3
-	hair_mi.position = Vector3(0.0, 1.672, -0.012)
-	hair_mi.scale = Vector3(1.0, 0.82, 1.0)
-	hair_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	body.add_child(hair_mi)
-	root.visible = false
-	return root
+	pd.shirt_i = shirt_i
+	pd.pants_i = pants_i
+	pd.skin_i = skin_i
+	pd.hair_i = hair_i
+	# New choices (body, accent cloth) use their own RNG.
+	var r2 := mulberry32(pd.id * 104729 + 17)
+	var pick := r2.randf()
+	var bk := 3
+	if pick < 0.28:
+		bk = 0
+	elif pick < 0.52:
+		bk = 1
+	elif pick < 0.76:
+		bk = 2
+	pd.body_kind = bk
+	if bk == 3:
+		# shirt + trousers always keep the separate trousers palette colour
+		pd.pants_i = pants_i
+		pd.accent_i = 0
+	elif bk == 2:
+		pd.pants_i = shirt_i
+		# dupatta in a different shirt-palette colour from the kameez
+		pd.accent_i = (shirt_i + 1 + r2.randi() % (PED_SHIRTS.size() - 1)) % PED_SHIRTS.size()
+	elif bk == 1:
+		pd.pants_i = shirt_i
+		pd.accent_i = 12 + r2.randi() % PED_PANTS.size() # waistcoat colours (dark cloth)
+	else:
+		pd.pants_i = shirt_i
+		pd.accent_i = 27 + r2.randi() % PED_CAPS.size() # cap colours
+
+
+func _make_palette_tex() -> ImageTexture:
+	var cols: Array[Color] = []
+	for c in PED_SHIRTS:
+		cols.append(c)
+	for c in PED_PANTS:
+		cols.append(c)
+	for c in PED_SKINS:
+		cols.append(c)
+	for c in PED_HAIR:
+		cols.append(c)
+	for c in PED_CAPS:
+		cols.append(c)
+	while cols.size() < 32:
+		cols.append(Color(0.5, 0.5, 0.5))
+	var img := Image.create(32, 1, false, Image.FORMAT_RGBA8)
+	for i in 32:
+		img.set_pixel(i, 0, cols[i])
+	var tex := ImageTexture.create_from_image(img)
+	return tex
+
+
+func _body_mesh(file: String) -> Mesh:
+	var scene := load("res://assets/models/people/%s.glb" % file) as PackedScene
+	if scene == null:
+		return null
+	var inst := scene.instantiate()
+	var mi := _find_mesh(inst)
+	var mesh: Mesh = mi.mesh if mi != null else null
+	inst.free()
+	return mesh
+
+
+func _find_mesh(node: Node) -> MeshInstance3D:
+	if node is MeshInstance3D and (node as MeshInstance3D).mesh != null:
+		return node as MeshInstance3D
+	for c in node.get_children():
+		var r := _find_mesh(c)
+		if r != null:
+			return r
+	return null
+
+
+func _build_multimeshes() -> void:
+	_ped_mat = ShaderMaterial.new()
+	_ped_mat.shader = load("res://shaders/ped.gdshader") as Shader
+	_ped_mat.set_shader_parameter("palette", _make_palette_tex())
+	var counts: Array[int] = [0, 0, 0, 0]
+	for pd in peds:
+		pd.mm_idx = counts[pd.body_kind]
+		counts[pd.body_kind] += 1
+	for bk in 4:
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = true
+		mm.use_custom_data = true
+		mm.mesh = _body_mesh(BODY_FILES[bk])
+		mm.instance_count = counts[bk]
+		mm.visible_instance_count = 0
+		mm.set("custom_aabb", AABB(Vector3(-12000.0, -2000.0, -12000.0), Vector3(24000.0, 2300.0, 24000.0)))
+		for i in counts[bk]:
+			mm.set_instance_transform(i, _hidden_xf)
+			mm.set_instance_color(i, Color(0, 0, 0, 0))
+			mm.set_instance_custom_data(i, Color(0, 0, 0, 0))
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "PedBody%d" % bk
+		mmi.multimesh = mm
+		mmi.material_override = _ped_mat
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mmi)
+		_mms.append(mm)
+		_mm_nodes.append(mmi)
 
 
 static func mulberry32(seed_value: int) -> RandomNumberGenerator:
@@ -418,26 +435,26 @@ func _check_hits(car: RigidBody3D, rivals) -> void:
 
 func _update_visuals(car: RigidBody3D, dt: float) -> void:
 	var ps: float = car.road_s
+	var slots: Array[int] = [0, 0, 0, 0]
 	for pd in peds:
 		var vis: bool = absf(pd.s - ps) < PED_FAR or (pd.state != "walk" and absf(pd.s - ps) < PED_FAR + 20.0)
-		if pd.node.visible != vis:
-			pd.node.visible = vis
 		if not vis:
+			pd.shown = false
+			pd.visible = false
 			continue
+		pd.visible = true
+		var slot: int = slots[pd.body_kind]
+		slots[pd.body_kind] = slot + 1
+		pd.mm_idx = slot
 		var bob := -0.045 * absf(sin(pd.phase)) * pd.move_amt
-		pd.node.transform = Transform3D(Basis(Vector3.UP, pd.yaw) * Basis(Vector3.RIGHT, pd.rot_x) * Basis(Vector3.BACK, pd.rot_z), Vector3(pd.px, pd.py, pd.pz))
-		if pd.body != null:
-			pd.body.position.y = bob
-			var swing: float = sin(pd.phase) * 0.55 * pd.move_amt
-			if pd.state == "walk":
-				if pd.leg_l != null:
-					pd.leg_l.rotation.x = swing
-					pd.leg_r.rotation.x = -swing
-					pd.arm_l.rotation.x = -swing * 0.7
-					pd.arm_r.rotation.x = swing * 0.7
-			else:
-				if pd.leg_l != null:
-					pd.leg_l.rotation.x = 0.6
-					pd.leg_r.rotation.x = -0.4
-					pd.arm_l.rotation.x = -1.2
-					pd.arm_r.rotation.x = 1.1
+		var basis := Basis(Vector3.UP, pd.yaw) * Basis(Vector3.RIGHT, pd.rot_x) * Basis(Vector3.BACK, pd.rot_z)
+		var xf := Transform3D(basis, Vector3(pd.px, pd.py + bob, pd.pz))
+		var mm = _mms[pd.body_kind]
+		mm.set_instance_transform(slot, xf)
+		mm.set_instance_color(slot, Color(float(pd.shirt_i) / 255.0, float(pd.pants_i) / 255.0, float(pd.skin_i) / 255.0, float(pd.hair_i) / 255.0))
+		mm.set_instance_custom_data(slot, Color(pd.phase, pd.move_amt, 0.0 if pd.state == "walk" else 1.0, float(pd.accent_i)))
+		pd.shown = true
+	for bk in 4:
+		var mmv = _mms[bk]
+		if mmv != null:
+			mmv.visible_instance_count = slots[bk]
