@@ -46,9 +46,10 @@ CELLS = dict(FULL_CELLS)
 CELLS.update({
     'neem_a':   (18,  336, 220, 164),
     'neem_b':   (274, 336, 220, 164),
-    'peepal_a': (18,  590, 208, 160),
-    'peepal_b': (270, 590, 210, 160),
-    'peepal_c': (524, 594, 222, 158),
+    'peepal_a': (19,  515, 165, 211),
+    'peepal_b': (309, 515, 182, 219),
+    'peepal_c': (553, 514, 190, 194),
+    'far_peepal': (771, 512, 252, 207),
     'palm_a':   (8,   805, 504, 182),
     'palm_b':   (520, 805, 504, 182),
 })
@@ -384,7 +385,8 @@ def paint_amaltas_flower(rng):
     return c
 
 
-def paint_peepal(rng, variant):
+def _paint_peepal_legacy(rng, variant):
+    """Legacy rosette painter: called only to advance the shared atlas RNG for other cells."""
     """Tight cluster of 24 small smooth heart leaves with long thin tips (about 15-25 cm in game)."""
     w = h = 256
     if variant == 0:
@@ -449,6 +451,156 @@ def paint_peepal(rng, variant):
                    noise=noise, tip_drip=True, edge_col=(0.40, 0.52, 0.22), edge_amt=0.26)
     return c
 
+
+
+def _pp_poly_pts(ctrl):
+    """Sample a quadratic/cubic-ish polyline through control points (smooth Catmull-like)."""
+    pts = []
+    n = len(ctrl)
+    for i in range(n - 1):
+        p0 = ctrl[max(0, i - 1)]; p1 = ctrl[i]; p2 = ctrl[i + 1]; p3 = ctrl[min(n - 1, i + 2)]
+        for k in range(10):
+            t = k / 10.0
+            t2 = t * t; t3 = t2 * t
+            x = 0.5 * ((2 * p1[0]) + (-p0[0] + p2[0]) * t + (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 + (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3)
+            y = 0.5 * ((2 * p1[1]) + (-p0[1] + p2[1]) * t + (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 + (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
+            pts.append((x, y))
+    pts.append(ctrl[-1])
+    return pts
+
+
+def _pp_poly_at(pts, t):
+    # cumulative arc-length lookup
+    total = 0.0
+    lens = []
+    for a, b in zip(pts, pts[1:]):
+        d = math.hypot(b[0] - a[0], b[1] - a[1])
+        lens.append(d); total += d
+    t = max(0.0, min(1.0, t))
+    target = t * total
+    acc = 0.0
+    for i, d in enumerate(lens):
+        if acc + d >= target or i == len(lens) - 1:
+            u = 0.0 if d <= 1e-6 else (target - acc) / d
+            a, b = pts[i], pts[i + 1]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            return (a[0] + dx * u, a[1] + dy * u, dx, dy)
+        acc += d
+    a, b = pts[-2], pts[-1]
+    return (b[0], b[1], b[0] - a[0], b[1] - a[1])
+
+
+_PEEPAL_GREENS = [
+    [(0.15, 0.32, 0.10), (0.19, 0.38, 0.12), (0.23, 0.43, 0.14), (0.17, 0.35, 0.11), (0.21, 0.40, 0.13)],
+    [(0.11, 0.26, 0.11), (0.14, 0.32, 0.14), (0.18, 0.37, 0.16), (0.12, 0.29, 0.13), (0.20, 0.40, 0.17)],
+    [(0.18, 0.35, 0.11), (0.23, 0.42, 0.14), (0.27, 0.46, 0.16), (0.20, 0.39, 0.13), (0.25, 0.44, 0.15)],
+]
+_PEEPAL_LIGHTS = [(0.30, 0.45, 0.15), (0.35, 0.49, 0.18), (0.28, 0.43, 0.13), (0.38, 0.50, 0.20)]
+_PEEPAL_COPPER = [(0.38, 0.34, 0.17), (0.34, 0.30, 0.15), (0.41, 0.37, 0.19)]
+
+
+def _pp_draw_twig(c, noise, rng, ctrl, n_leaves, variant, copper_roll=0.0, copper_k=-1,
+                  start_side=1.0, length_range=(52.0, 63.0), width_mult=1.0, thick=1.8):
+    """A twig running along the card with alternating hanging heart leaves + short stalks.
+    copper_roll keeps the historical RNG call pattern (geometry/alpha unchanged); copper_k is a
+    deterministic single leaf per twig that gets the muted copper-green young colour."""
+    pts = _pp_poly_pts(ctrl)
+    vein = (0.58, 0.68, 0.36) if variant != 1 else (0.48, 0.64, 0.42)
+    stem_col = (0.30, 0.28, 0.14)
+    stem_vein = (0.40, 0.37, 0.19)
+    for i in range(0, len(pts) - 1, 2):
+        x0, y0 = pts[i]; x1, y1 = pts[i + 1]
+        paint_leaf(c, x0, y0, math.atan2(y1 - y0, x1 - x0), 4.2, thick, stem_col, stem_vein, shape='oval', noise=noise)
+    side = start_side
+    leaves_done = 0
+    for k in range(n_leaves):
+        t = 0.04 + 0.94 * (float(k) + 0.5) / float(n_leaves)
+        px, py, dx, dy = _pp_poly_at(pts, t)
+        ang = math.pi * 0.5 + side * rng.uniform(0.40, 0.84) + rng.uniform(-0.08, 0.08)
+        stalk = rng.uniform(4.0, 7.5)
+        sx = px + math.cos(ang) * stalk
+        sy = py + math.sin(ang) * stalk
+        paint_leaf(c, px, py, ang, stalk + 2.0, 1.55, stem_col, stem_vein, shape='oval', noise=noise)
+        u1 = rng.uniform(0.0, 1.0)
+        was_copper = u1 < copper_roll
+        if was_copper:
+            ci = int(rng.integers(0, len(_PEEPAL_COPPER)))
+            col = _PEEPAL_COPPER[ci]
+            vcol = (0.64, 0.62, 0.40)
+        else:
+            u2 = rng.uniform(0.0, 1.0)
+            if u2 < 0.24:
+                ci = int(rng.integers(0, len(_PEEPAL_LIGHTS)))
+                col = _PEEPAL_LIGHTS[ci]
+                vcol = (0.66, 0.72, 0.40)
+            else:
+                pal = _PEEPAL_GREENS[variant % len(_PEEPAL_GREENS)]
+                ci = int(rng.integers(0, len(pal)))
+                col = pal[ci]
+                vcol = vein
+        # deterministic young-leaf selection: about 1 in 15, muted light copper-green
+        is_young = (k == copper_k)
+        if is_young:
+            col = _PEEPAL_COPPER[(ci + variant) % len(_PEEPAL_COPPER)]
+            vcol = (0.64, 0.62, 0.40)
+        elif was_copper:
+            pal = _PEEPAL_GREENS[variant % len(_PEEPAL_GREENS)]
+            col = pal[ci % len(pal)]
+            vcol = vein
+        col = tuple(np.clip(np.array(col) * rng.uniform(0.90, 1.10), 0, 1))
+        llen = rng.uniform(*length_range) * (0.82 + 0.18 * math.sin(math.pi * min(1.0, 0.2 + 0.8 * t)))
+        lw = llen * rng.uniform(0.34, 0.40) * width_mult
+        paint_leaf(c, sx, sy, ang, llen, lw, col, vcol, shape='heart', serr=0.0, noise=noise,
+                   tip_drip=True, edge_col=tuple(np.clip(np.array(vcol) * 0.82, 0, 1)), edge_amt=0.30)
+        side = -side
+        leaves_done += 1
+    return leaves_done
+
+
+def _pp_new_cell(variant):
+    w = h = 256
+    base = (0.12, 0.22, 0.08)
+    c = new_cell(w, h, base)
+    rng = np.random.default_rng(905101 + variant * 7919)
+    noise = fbm(h, w, rng, (34, 14, 6), (0.5, 0.3, 0.2))
+    if variant == 0:
+        # layout A: twig running diagonally from upper-left down-right, leaves alternating left/right
+        _pp_draw_twig(c, noise, rng, [(54, 6), (68, 38), (86, 72), (108, 106), (130, 140), (148, 172)], 21, 0,
+                      copper_roll=0.04, copper_k=12, start_side=1.0, length_range=(54.0, 65.0))
+    elif variant == 1:
+        # layout B: twig running from upper-right down-left, deeper greens, different leaf rhythm
+        _pp_draw_twig(c, noise, rng, [(200, 6), (184, 40), (160, 74), (134, 108), (106, 142), (86, 174)], 21, 1,
+                      copper_roll=0.0, copper_k=7, start_side=-1.0, length_range=(54.0, 65.0))
+    else:
+        # layout C: short main stem forking into two hanging branches, lighter young leaves + copper tips
+        _pp_draw_twig(c, noise, rng, [(128, 5), (127, 30), (128, 56)], 0, 2, copper_roll=0.0)
+        _pp_draw_twig(c, noise, rng, [(128, 52), (106, 76), (82, 102), (60, 132)], 10, 2,
+                      copper_roll=0.09, copper_k=4, start_side=1.0, length_range=(54.0, 64.0))
+        _pp_draw_twig(c, noise, rng, [(128, 52), (152, 78), (178, 106), (200, 146)], 11, 2,
+                      copper_roll=0.09, copper_k=7, start_side=-1.0, length_range=(54.0, 64.0))
+    return c
+
+
+def paint_peepal_new(variant):
+    return _pp_new_cell(variant)
+
+
+def paint_far_peepal_new():
+    """Dense far cluster of the same hanging twig leaves/colours for the 52-68 m crossfade."""
+    w = h = 256
+    c = new_cell(w, h, (0.11, 0.22, 0.08))
+    rng = np.random.default_rng(905999)
+    noise = fbm(h, w, rng, (34, 14, 6), (0.5, 0.3, 0.2))
+    # four hanging twigs across the full card, overlapping alternating leaves
+    _pp_draw_twig(c, noise, rng, [(28, 4), (36, 40), (50, 82), (68, 124), (82, 168)], 15, 0,
+                  copper_roll=0.05, copper_k=7, start_side=1.0, length_range=(46, 57), width_mult=1.10, thick=2.2)
+    _pp_draw_twig(c, noise, rng, [(94, 2), (92, 42), (98, 84), (112, 126), (124, 170)], 15, 2,
+                  copper_roll=0.06, copper_k=7, start_side=-1.0, length_range=(46, 57), width_mult=1.10, thick=2.2)
+    _pp_draw_twig(c, noise, rng, [(158, 2), (164, 44), (152, 86), (146, 128), (142, 170)], 15, 1,
+                  copper_roll=0.05, copper_k=7, start_side=1.0, length_range=(46, 57), width_mult=1.10, thick=2.2)
+    _pp_draw_twig(c, noise, rng, [(224, 4), (214, 46), (204, 86), (196, 126), (190, 168)], 14, 0,
+                  copper_roll=0.05, copper_k=7, start_side=-1.0, length_range=(46, 57), width_mult=1.10, thick=2.2)
+    return c
 
 def paint_far_cluster(rng, kind):
     w = h = 256
@@ -544,15 +696,23 @@ def build_atlas(path=ATLAS_PATH):
         'neem_b': lambda: paint_neem(rng, 1),
         'amaltas_leaf': lambda: paint_amaltas_leaf(rng),
         'amaltas_flower': lambda: paint_amaltas_flower(rng),
-        'peepal_a': lambda: paint_peepal(rng, 0),
-        'peepal_b': lambda: paint_peepal(rng, 1),
-        'peepal_c': lambda: paint_peepal(rng, 2),
+        'peepal_a': lambda: _paint_peepal_legacy(rng, 0),
+        'peepal_b': lambda: _paint_peepal_legacy(rng, 1),
+        'peepal_c': lambda: _paint_peepal_legacy(rng, 2),
         'far_peepal': lambda: paint_far_cluster(rng, 'peepal'),
         'palm_a': lambda: paint_palm_frond(rng, 0),
         'palm_b': lambda: paint_palm_frond(rng, 1),
     }
+    new_peepal = {
+        'peepal_a': lambda: paint_peepal_new(0),
+        'peepal_b': lambda: paint_peepal_new(1),
+        'peepal_c': lambda: paint_peepal_new(2),
+        'far_peepal': lambda: paint_far_peepal_new(),
+    }
     for name, (x, y, w, h) in FULL_CELLS.items():
-        cell = artists[name]()
+        cell = artists[name]()  # advances the shared RNG exactly as before for every cell
+        if name in new_peepal:
+            cell = new_peepal[name]()  # peepal uses its own RNGs so other cells stay identical
         atlas[y:y + h, x:x + w] = cell
         cov = float((cell[:, :, 3] > 0.4).mean())
         print('ATLAS cell %-15s %dx%d coverage %.1f%%' % (name, w, h, cov * 100))
@@ -809,7 +969,7 @@ def build_neem(far=False):
                 jitter = Vector((r.normal(0, 1), r.normal(0, 1), r.normal(0, 1))) * 0.55
                 nh = (out + jitter).normalized()
                 cell = cells[int(r.integers(0, len(cells)))]
-                size = float(r.uniform(0.78, 0.98))
+                size = float(r.uniform(0.82, 1.02))
                 asp = float(CELLS[cell][2]) / float(CELLS[cell][3])
                 var = float(r.uniform(0.86, 1.12))
                 b.card(p, nh, size * asp * float(r.uniform(0.95, 1.05)), size, cell, cc,
@@ -1025,14 +1185,20 @@ def build_amaltas(far=False):
 # ---- peepal
 PEEPAL_HEIGHT = 10.4
 PEEPAL_CLUMPS = [
-    ((0.10, 8.15, 0.00), 1.85, 1.55, 1.80, 24, ('peepal_a', 'peepal_b')),
-    ((-2.75, 7.25, 0.45), 1.75, 1.45, 1.65, 23, ('peepal_a', 'peepal_b')),
-    ((2.70, 7.35, -0.35), 1.75, 1.45, 1.65, 28, ('peepal_a', 'peepal_b')),
-    ((-1.15, 6.95, -2.10), 1.60, 1.35, 1.55, 21, ('peepal_a', 'peepal_c')),
-    ((1.20, 7.05, 2.05), 1.60, 1.35, 1.55, 18, ('peepal_a', 'peepal_b')),
-    ((-0.15, 9.10, 0.35), 1.35, 1.20, 1.30, 15, ('peepal_a', 'peepal_c')),
-    ((2.15, 6.75, 1.45), 1.35, 1.15, 1.30, 11, ('peepal_b',)),
+    ((0.10, 8.15, 0.00), 1.82, 1.50, 1.75, 44, ('peepal_a', 'peepal_b')),
+    ((-2.30, 7.45, 0.35), 1.82, 1.48, 1.70, 44, ('peepal_a', 'peepal_b', 'peepal_c')),
+    ((2.32, 7.50, -0.32), 1.82, 1.48, 1.70, 44, ('peepal_a', 'peepal_b')),
+    ((-1.12, 7.05, -1.78), 1.62, 1.35, 1.55, 38, ('peepal_a', 'peepal_c')),
+    ((1.24, 7.12, 1.78), 1.62, 1.35, 1.55, 38, ('peepal_a', 'peepal_b')),
+    ((-0.12, 8.98, 0.22), 1.48, 1.28, 1.42, 32, ('peepal_a', 'peepal_c')),
+    ((1.98, 6.88, 1.15), 1.48, 1.25, 1.42, 22, ('peepal_b', 'peepal_a')),
 ]
+
+
+def _peepal_card_variation(center_y, rad_factor, r):
+    clump_top = max(0.0, min(1.0, (center_y - 6.7) / (9.0 - 6.7)))
+    v = 0.16 + 0.56 * clump_top + 0.34 * rad_factor + r.uniform(-0.07, 0.07)
+    return max(0.0, min(1.0, v))
 
 
 def build_peepal(far=False):
@@ -1041,20 +1207,20 @@ def build_peepal(far=False):
         b.lod_a = 0.0
     r = rnd(401 if not far else 402)
     if not far:
-        trunk = [(0.0, -0.05, 0.0), (0.04, 0.7, 0.01), (0.12, 1.8, 0.02), (0.20, 3.0, -0.03), (0.12, 4.0, 0.0), (0.03, 4.65, 0.02)]
-        b.tube(trunk, [0.40, 0.28, 0.23, 0.19, 0.145, 0.09], 6, 'bark_broad', 1.0)
+        trunk = [(0.0, -0.05, 0.0), (0.06, 0.9, 0.01), (0.16, 2.4, 0.0), (0.15, 3.6, 0.0), (0.03, 4.65, 0.02)]
+        b.tube(trunk, [0.40, 0.26, 0.20, 0.14, 0.09], 6, 'bark_broad', 1.0)
         branches = [
-            ((0.08, 3.55, 0.0), (-2.75, 7.15, 0.45), 0.105, 0.035),
-            ((0.10, 3.75, 0.0), (2.70, 7.30, -0.35), 0.110, 0.038),
-            ((0.14, 4.05, 0.0), (-1.15, 6.85, -2.10), 0.095, 0.034),
-            ((0.08, 4.15, 0.0), (1.20, 6.95, 2.05), 0.095, 0.034),
-            ((0.03, 4.45, 0.0), (0.10, 8.05, 0.0), 0.100, 0.040),
-            ((0.12, 3.9, 0.0), (2.15, 6.70, 1.45), 0.075, 0.030),
+            ((0.08, 3.55, 0.0), (-2.30, 7.40, 0.35), 0.105, 0.035),
+            ((0.10, 3.75, 0.0), (2.32, 7.45, -0.32), 0.110, 0.038),
+            ((0.14, 4.05, 0.0), (-1.12, 7.00, -1.78), 0.095, 0.034),
+            ((0.08, 4.15, 0.0), (1.24, 7.07, 1.78), 0.095, 0.034),
+            ((0.03, 4.45, 0.0), (-0.12, 8.92, 0.22), 0.100, 0.040),
+            ((0.12, 3.9, 0.0), (1.98, 6.83, 1.15), 0.075, 0.030),
         ]
         for (a, c, r0, r1) in branches:
             a = Vector(a); c = Vector(c)
             mid = a.lerp(c, 0.5) + Vector((0, 0.45, 0))
-            b.tube([a, mid, c], [r0, (r0 + r1) * 0.55, r1], 4, 'bark_broad', 1.0, twist=0.18)
+            b.tube([a, mid, c], [r0, (r0 + r1) * 0.55, r1], 3, 'bark_broad', 1.0, twist=0.18)
         for (center, rx, ry, rz, n, cells) in PEEPAL_CLUMPS:
             cc = Vector(center)
             for i in range(n):
@@ -1062,39 +1228,54 @@ def build_peepal(far=False):
                 if d.length < 1e-4:
                     d = Vector((0, 1, 0))
                 d = d.normalized()
-                rad = 0.55 + 0.48 * math.sqrt(float(r.random()))
+                # half the cards form the outer shell silhouette, half fill the interior so the
+                # clump has depth and overlapping leaves instead of a thin hollow layer
+                if i % 2 == 0:
+                    rad = 0.64 + 0.38 * float(r.random())
+                else:
+                    rad = 0.12 + 0.56 * float(r.random())
                 p = cc + Vector((d.x * rx, d.y * ry, d.z * rz)) * rad
                 out = (p - cc).normalized()
-                jitter = Vector((r.normal(0, 1), r.normal(0, 1), r.normal(0, 1))) * 0.55
+                jitter = Vector((r.normal(0, 1), r.normal(0, 1), r.normal(0, 1))) * 0.34
                 nh = (out + jitter).normalized()
                 cell = cells[int(r.integers(0, len(cells)))]
-                size = float(r.uniform(0.62, 0.76))
+                size = float(r.uniform(0.82, 1.02))
                 asp = float(CELLS[cell][2]) / float(CELLS[cell][3])
+                # mostly upright cards (leaves hang down), some roll and mirrored copies
+                roll = float(r.uniform(-0.58, 0.58))
+                varv = _peepal_card_variation(float(center[1]), max(0.0, min(1.0, rad)), r)
                 b.card(p, nh, size * asp * float(r.uniform(0.95, 1.05)), size, cell, cc,
-                       roll=float(r.uniform(0, math.tau)), flip=bool(r.random() < 0.5), variation=float(r.uniform(0.88, 1.10)))
+                       roll=roll, flip=bool(r.random() < 0.5), variation=varv)
     else:
         trunk = [(0.0, -0.05, 0.0), (0.08, 1.8, 0.01), (0.16, 3.5, -0.02), (0.03, 4.65, 0.02)]
         b.tube(trunk, [0.39, 0.24, 0.15, 0.07], 4, 'bark_broad', 1.0)
-        for (a, c) in [((0.08, 3.8, 0.0), (-2.75, 7.15, 0.45)), ((0.10, 3.95, 0.0), (2.70, 7.30, -0.35)),
-                       ((0.12, 4.15, 0.0), (-1.15, 6.85, -2.10)), ((0.08, 4.25, 0.0), (1.20, 6.95, 2.05)),
-                       ((0.03, 4.45, 0.0), (0.10, 8.05, 0.0))]:
+        for (a, c) in [((0.08, 3.8, 0.0), (-2.30, 7.40, 0.35)), ((0.10, 3.95, 0.0), (2.32, 7.45, -0.32)),
+                       ((0.12, 4.15, 0.0), (-1.12, 7.00, -1.78)), ((0.08, 4.25, 0.0), (1.24, 7.07, 1.78)),
+                       ((0.03, 4.45, 0.0), (-0.12, 8.92, 0.22)), ((0.12, 4.0, 0.0), (1.98, 6.83, 1.15))]:
             a = Vector(a); c = Vector(c)
             b.tube([a, a.lerp(c, 0.55) + Vector((0, 0.25, 0)), c], [0.095, 0.055, 0.028], 3, 'bark_broad')
         for (center, rx, ry, rz, n, cells) in PEEPAL_CLUMPS:
             cc = Vector(center)
-            fn = max(2, int(round(n * 0.16)))
+            fn = max(2, int(round(n * 0.12)))
             for i in range(fn):
                 d = Vector((r.normal(0.0, 1.0), r.normal(0.0, 1.0), r.normal(0.0, 1.0)))
                 if d.length < 1e-4:
                     d = Vector((0, 1, 0))
                 d = d.normalized()
-                p = cc + Vector((d.x * rx, d.y * ry, d.z * rz)) * (0.30 + 0.45 * float(r.random()))
-                nh = (d + Vector((r.normal(0, 1), r.normal(0, 1), r.normal(0, 1))) * 0.35).normalized()
-                size = float(r.uniform(2.85, 3.55))
-                b.card(p, nh, size, size * float(r.uniform(0.85, 1.05)), 'far_peepal', cc,
-                       roll=float(r.uniform(0, math.tau)), flip=bool(r.random() < 0.5), variation=float(r.uniform(0.9, 1.08)))
+                if i % 2 == 0:
+                    rad = 0.62 + 0.40 * float(r.random())
+                else:
+                    rad = 0.14 + 0.55 * float(r.random())
+                p = cc + Vector((d.x * rx, d.y * ry, d.z * rz)) * rad
+                out = (p - cc).normalized()
+                nh = (out + Vector((r.normal(0, 1), r.normal(0, 1), r.normal(0, 1))) * 0.25).normalized()
+                size = float(r.uniform(2.45, 2.95))
+                asp = float(CELLS['far_peepal'][2]) / float(CELLS['far_peepal'][3])
+                roll = float(r.uniform(-0.55, 0.55))
+                varv = _peepal_card_variation(float(center[1]), max(0.0, min(1.0, rad)), r)
+                b.card(p, nh, size * asp * float(r.uniform(0.95, 1.05)), size, 'far_peepal', cc,
+                       roll=roll, flip=bool(r.random() < 0.5), variation=varv)
     return b
-
 
 SPECIES = {
     'neem': (build_neem, lambda: build_neem(True)),

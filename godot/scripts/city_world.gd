@@ -2653,7 +2653,11 @@ func _tree_lod_multimesh(mesh: Mesh, items: Array, species: String, near: bool, 
 		var mid_s := clampf((float(key) + 0.5) * step, 0.0, route.L)
 		var fr := route.frame_at(mid_s, 0.0)
 		var c := Vector3(fr.x, fr.y, fr.z)
-		var mmi := _multimesh(mesh, group.size(), false, true)
+		# Compatibility multiplies mesh vertex COLOR by the MultiMesh instance-colour stream; with
+		# use_colors=false that stream is unset/zero there and every tree vertex colour becomes
+		# black (no sway/leaf/near flags, near cards discarded). Enable colours with white
+		# instances so both renderers keep the mesh colours unchanged.
+		var mmi := _multimesh(mesh, group.size(), true, true)
 		mmi.name = ("TreeTrunks_near_%s_%d" if near else "TreeCanopies_far_%s_%d") % [species, int(key)]
 		mmi.material_override = mat
 		mmi.position = c
@@ -2661,6 +2665,7 @@ func _tree_lod_multimesh(mesh: Mesh, items: Array, species: String, near: bool, 
 			var e: Array = group[i]
 			var xf: Transform3D = e[1]
 			mmi.multimesh.set_instance_transform(i, Transform3D(xf.basis, xf.origin - c))
+			mmi.multimesh.set_instance_color(i, Color(1.0, 1.0, 1.0, 1.0))
 			mmi.multimesh.set_instance_custom_data(i, e[2] if e.size() > 2 else Color(0.0, 0.0, 0.0, 0.0))
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF # alpha-card shadows off: no more shadow casting than the old primitive trees
 		mmi.layers = 2 if near else 1 # main camera only for near; far also feeds the wet mirror
