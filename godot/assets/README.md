@@ -8,6 +8,8 @@ Assets are reused from the web build in `../../assets/`, copied here as Godot im
     - `sfx/crash_light_1.wav`, `sfx/crash_light_2.wav` — source: sound 321482 "Metal Hit 2" by dslrguide, CC0, https://freesound.org/people/dslrguide/sounds/321482/
     - `sfx/gear_clunk.wav` — a short, low-passed piece of the same recording (gear change)
     - `sfx/nitro_burst.wav`, `sfx/nitro_loop.wav`, `sfx/nitro_end.wav` — source: sound 404333 "Nitro Activation" by strexet, CC0, https://freesound.org/people/strexet/sounds/404333/
+    - `sfx/splash_1..3.wav` — source: sound 381698 "Car driving through burst water main on Wilton Way" by bengomori, CC0, https://freesound.org/people/bengomori/sounds/381698/
+    - `sfx/wet_road_loop.wav` — source: sound 462862 "Passing Car (Wet road)" by Breviceps, CC0, https://freesound.org/people/Breviceps/sounds/462862/
     - `sfx/crash_medium_1.wav`, `sfx/crash_medium_2.wav` — source: sound 592388 "Car Crash with Glass" by magnuswaker, CC0, https://freesound.org/people/magnuswaker/sounds/592388/
     - `sfx/crash_heavy_glass.wav` — source: sound 237375 "Car Crash" by squareal, CC0, https://freesound.org/people/squareal/sounds/237375/
     - `sfx/crash_heavy_metal_1.wav`, `sfx/crash_heavy_metal_2.wav`, `sfx/crash_heavy_metal_3.wav` — source: sound 40158 "crash.wav" by sagetyrtle, CC0, https://freesound.org/people/sagetyrtle/sounds/40158/

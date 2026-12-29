@@ -61,6 +61,17 @@ func _run() -> void:
 		last = key
 	_check(cat_ok, "crash() picks light / medium / heavy by power")
 	_check(alt_ok, "crash() never plays the same clip twice in a row")
+	# puddle splashes: rate-limited, never the same clip twice in a row
+	var splash_ok := true
+	for i in 8:
+		a._t += 0.2
+		var before: int = a._splash_i
+		a.splash(0.5)
+		splash_ok = splash_ok and a._splash_i != before and a._sfx["splash_%d" % a._splash_i] != null
+		var held: int = a._splash_i
+		a.splash(0.5)
+		splash_ok = splash_ok and a._splash_i == held
+	_check(splash_ok, "splash() rotates clips and is rate-limited")
 	# rate limit
 	a._t = 20.0
 	a.crash(0.6)

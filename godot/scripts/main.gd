@@ -1242,6 +1242,10 @@ func _process(delta: float) -> void:
 
 	if splash != null:
 		splash.tick(delta)
+		if audio != null:
+			audio.wet_now = maxf(splash._wet[0], splash._wet[1])
+			if splash.hit > 0.0:
+				audio.splash(splash.hit)
 
 	# rear-tyre drift smoke
 	if effects != null and car != null:

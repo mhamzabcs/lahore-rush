@@ -43,6 +43,9 @@ var _load_cur := 0.25
 var _rev_cur := 0.0
 var _boost_cur := 0.0
 var _boosting := false
+var wet_now := 0.0 # 0..1, how much water the tyres are throwing right now (set by main)
+var _splash_t := -9.0
+var _splash_i := 0
 var _scrape_player: AudioStreamPlayer
 var _scrape_cur := 0.0
 var _scrape_pitch := 1.0
@@ -209,6 +212,10 @@ func _build_layers() -> void:
 	rush.loop_mode = AudioStreamWAV.LOOP_FORWARD
 	rush.loop_end = int(round(rush.get_length() * float(rush.mix_rate)))
 	_layers["nitro"] = _make_layer(rush)
+	var wet := load(CRASH_DIR + "wet_road_loop.wav") as AudioStreamWAV
+	wet.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wet.loop_end = int(round(wet.get_length() * float(wet.mix_rate)))
+	_layers["wet"] = _make_layer(wet)
 	_layers["amb"] = _make_layer(_gen_noise_loop(1.6, "lowpass", 260.0, 0.0, 0.8))
 
 
@@ -316,6 +323,8 @@ func _build_sfx() -> void:
 	_sfx["jump"] = _gen_sfx(0.26, "jump")
 	_sfx["nitro_burst"] = load(CRASH_DIR + "nitro_burst.wav")
 	_sfx["nitro_end"] = load(CRASH_DIR + "nitro_end.wav")
+	for i in 3:
+		_sfx["splash_%d" % i] = load(CRASH_DIR + "splash_%d.wav" % (i + 1))
 	_sfx["gear"] = load(CRASH_DIR + "gear_clunk.wav")
 	_sfx["chime"] = _gen_sfx(0.5, "chime")
 	_sfx["beep"] = _gen_sfx(0.25, "beep")
@@ -375,6 +384,15 @@ func land(impact: float) -> void:
 ## mechanical clunk of the gear going in.
 func shift_engage(up: bool, _gear: int) -> void:
 	_play_stream(_sfx["gear"], -11.0 if up else -13.0, randf_range(0.92, 1.0) if up else randf_range(1.02, 1.1))
+
+
+## A wheel hits a puddle: k 0..1 from depth and speed.
+func splash(k: float) -> void:
+	if _t - _splash_t < 0.14:
+		return
+	_splash_t = _t
+	_splash_i = (_splash_i + randi_range(1, 2)) % 3 # never the same clip twice in a row
+	_play_stream(_sfx["splash_%d" % _splash_i], linear_to_db(clampf(0.25 + 0.65 * k, 0.05, 0.9)), randf_range(0.9, 1.1))
 
 
 func crash(power: float) -> void:
@@ -542,6 +560,8 @@ func update(dt: float, car: RigidBody3D, throttle: float, boosting: bool, rivals
 	# continuous layers
 	var sp := clampf(kmh / 190.0, 0.0, 1.2)
 	_set_layer("wind", 0.16 * pow(sp, 2.1), 1.0 + 0.6 * sp)
+	# tyres on wet asphalt, louder in standing water
+	_set_layer("wet", (0.30 * pow(clampf(kmh / 150.0, 0.0, 1.1), 1.4) + 0.22 * wet_now) if car.grounded else 0.0, 0.88 + 0.22 * sp)
 	_set_layer("road", 0.1 * minf(1.0, sp * 2.0), 1.0 + 0.3 * sp)
 	var slip: float = absf(car.v_lat_left)
 	var skid: float = 0.0
