@@ -49,7 +49,7 @@ func _run() -> void:
 	_check(playing_loops == 5, "five V8 engine loops loaded and playing (%d)" % playing_loops)
 	_check(audio._voice_streams.has("three") and audio._voice_streams.has("two") and audio._voice_streams.has("one") and audio._voice_streams.has("go"), "countdown voice clips loaded (3/2/1/GO)")
 	_check(audio._ped_stream != null, "pedestrian scream clip loaded")
-	_check(audio._sfx.has("chime") and audio._sfx.has("shift_engage"), "synthesised SFX built")
+	_check(audio._sfx.has("chime") and audio._sfx.get("gear") != null, "synthesised SFX built")
 
 	# walk animation / movement over 2 s
 	var pd0 = peds.peds[0]

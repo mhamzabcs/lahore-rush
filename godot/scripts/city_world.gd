@@ -47,6 +47,8 @@ const NEON_BUILDING_COLORS: Array = [
 const LAMP_SPACING := 26.0
 const LAMP_FIRST_S := 20.0
 const LAMP_MEDIAN_D := -1.5
+const LAMP_H := 10.45 # lamp head height above the median / pavement
+const LAMP_WHITE := Color(1.0, 0.95, 0.86)
 const LAMP_HEAD_OFFSET := 4.1 # heads at d = -1.5 +- 4.1 (race 2.6 / oncoming -5.6)
 const NEON_COLORS: Array[Color] = [
 	Color(0.1, 0.8, 1.0), Color(0.1, 0.9, 0.85), Color(0.25, 0.45, 1.0),
@@ -121,6 +123,7 @@ var _pending_sign_mesh: QuadMesh
 # wet-road planar reflection rig (half-res mirror camera -> shader in shaders/wet_asphalt.gdshader)
 var _refl_vp: SubViewport
 var _tree_mat: ShaderMaterial
+var puddle_lattice: Image # random lattice behind the puddles, read by the road shader and splash.gd
 var peds = null # peds.gd, set by main
 var _refl_cam: Camera3D
 var _wet_shader: ShaderMaterial
@@ -299,6 +302,8 @@ func _make_materials() -> void:
 	_asphalt_mat.set_shader_parameter("wetness", 0.78)
 	_asphalt_mat.set_shader_parameter("normal_strength", 1.1)
 	_wet_shader = _asphalt_mat
+	puddle_lattice = load("res://scripts/splash.gd").make_lattice()
+	_asphalt_mat.set_shader_parameter("puddle_lattice", ImageTexture.create_from_image(puddle_lattice))
 	_concrete_mat = _make_concrete_mat(Color(0.52, 0.50, 0.48), 0.78, false)
 	_kerb_mat = _make_concrete_mat(Color(0.60, 0.58, 0.55), 0.64, true)
 	_paint_mat = _std_mat(Color(0.70, 0.70, 0.72), 0.08, 0.22) # wet lane paint, near-neutral
@@ -3430,7 +3435,7 @@ func _build_lamp_shafts() -> void:
 	sh.code = """
 shader_type spatial;
 render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabled, fog_disabled;
-uniform vec3 tint = vec3(1.0, 0.72, 0.42);
+uniform vec3 tint = vec3(1.0, 0.95, 0.86);
 uniform float strength = 0.3;
 varying float h;
 void vertex() {
@@ -3449,7 +3454,7 @@ void fragment() {
 	mat.shader = sh
 	# Forward+ gets real volumetric scattering from the SpotLight3Ds; keep the cones subtle.
 	# The Compatibility (Web) renderer has no volumetric fog, so the cones carry the shafts.
-	mat.set_shader_parameter("strength", 0.16 if RenderingServer.get_current_rendering_method() == "forward_plus" else 0.30)
+	mat.set_shader_parameter("strength", 0.085 if RenderingServer.get_current_rendering_method() == "forward_plus" else 0.30)
 	var cone := CylinderMesh.new()
 	cone.top_radius = 0.22
 	cone.bottom_radius = 2.7
@@ -3751,7 +3756,7 @@ func _lamp_positions() -> void:
 			var base_y := route.height_at(s) + 0.2
 			var pole_d: float = LAMP_MEDIAN_D if route.divided else ((1.0 if (idx % 2 == 0) else -1.0) * (route.road_half + 1.3))
 			var fc := route.frame_at(s, pole_d)
-			if _clear.overlaps(fc.x, fc.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + 8.8, 2):
+			if _clear.overlaps(fc.x, fc.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + LAMP_H + 0.3, 2):
 				clearance_log.append({"map": route.id, "kind": "prop", "prop": "lamp", "s": s, "action": "drop"})
 			else:
 				_lamps.append(s)
@@ -3759,29 +3764,58 @@ func _lamp_positions() -> void:
 		s += LAMP_SPACING
 
 
+func _tube(st: SurfaceTool, pts: Array, radii: Array, sides: int) -> void:
+	for i in pts.size() - 1:
+		var a: Vector3 = pts[i]
+		var b: Vector3 = pts[i + 1]
+		var dir := (b - a).normalized()
+		var u := dir.cross(Vector3.BACK).normalized()
+		var w := u.cross(dir)
+		for k in sides:
+			var n0 := u * cos(TAU * k / sides) + w * sin(TAU * k / sides)
+			var n1 := u * cos(TAU * (k + 1) / sides) + w * sin(TAU * (k + 1) / sides)
+			var q := [[a + n0 * radii[i], n0], [b + n0 * radii[i + 1], n0], [b + n1 * radii[i + 1], n1], [a + n1 * radii[i], n1]]
+			for v in [0, 2, 1, 0, 3, 2]:
+				st.set_normal(q[v][1])
+				st.add_vertex(q[v][0])
+
+
+## Tall slim steel post whose arms sweep up and out to flat LED heads; the origin is its foot.
+func _lamp_post_mesh(two_arms: bool) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var neck := LAMP_H - 1.25
+	_tube(st, [Vector3.ZERO, Vector3(0, 0.5, 0), Vector3(0, 0.52, 0), Vector3(0, neck, 0)], [0.19, 0.19, 0.125, 0.075], 8)
+	_tube(st, [Vector3(0, neck - 0.22, 0), Vector3(0, neck + 0.08, 0)], [0.12, 0.12], 8)
+	for sx in ([1.0, -1.0] if two_arms else [1.0]):
+		var pts: Array = []
+		var radii: Array = []
+		for i in 9:
+			var t := i / 8.0
+			pts.append(Vector3(0, neck, 0).bezier_interpolate(Vector3(0.35 * sx, neck + 1.1, 0),
+				Vector3(1.7 * sx, LAMP_H + 0.28, 0), Vector3((LAMP_HEAD_OFFSET - 0.4) * sx, LAMP_H + 0.09, 0), t))
+			radii.append(lerpf(0.062, 0.04, t))
+		_tube(st, pts, radii, 6)
+		var box := BoxMesh.new()
+		box.size = Vector3(0.95, 0.11, 0.32)
+		var f := box.get_faces()
+		for i in range(0, f.size(), 3):
+			st.set_normal(-(f[i + 1] - f[i]).cross(f[i + 2] - f[i]).normalized())
+			for v in 3:
+				st.add_vertex(f[i + v] + Vector3(LAMP_HEAD_OFFSET * sx, LAMP_H + 0.08, 0))
+	return st.commit()
+
+
 func _build_lamps() -> void:
 	_lamp_positions()
-	var lamp_mat := StandardMaterial3D.new()
-	lamp_mat.albedo_color = Color(0.05, 0.04, 0.03)
-	lamp_mat.emission_enabled = true
-	lamp_mat.emission = Color(1.0, 0.72, 0.42)
-	lamp_mat.emission_energy_multiplier = 4.0
-
-	var pole_mesh := CylinderMesh.new()
-	pole_mesh.top_radius = 0.07
-	pole_mesh.bottom_radius = 0.12
-	pole_mesh.height = 8.8
-	pole_mesh.radial_segments = 8
-	pole_mesh.material = _dark_metal
-	var arm_mesh := BoxMesh.new()
-	arm_mesh.size = Vector3(8.6, 0.1, 0.14)
-	arm_mesh.material = _dark_metal
-	var head_mesh := BoxMesh.new()
-	head_mesh.size = Vector3(0.8, 0.1, 0.36)
-	head_mesh.material = lamp_mat
+	var steel := _std_mat(Color(0.46, 0.48, 0.51), 0.55, 0.42)
+	var pole_mesh := _lamp_post_mesh(route.divided)
+	pole_mesh.surface_set_material(0, steel)
+	var head_mesh := BoxMesh.new() # the lit lens under each head
+	head_mesh.size = Vector3(0.62, 0.05, 0.24)
+	head_mesh.material = _emissive_mat(LAMP_WHITE, 7.0)
 
 	var pole_items: Array = []
-	var arm_items: Array = []
 	var head_items: Array = []
 	var heads: Array = []
 	for i in _lamps.size():
@@ -3789,21 +3823,20 @@ func _build_lamps() -> void:
 		var base_y := route.height_at(s) + 0.2
 		if route.divided:
 			var fc := route.frame_at(s, LAMP_MEDIAN_D)
-			if _clear.overlaps(fc.x, fc.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + 8.8, 2):
+			if _clear.overlaps(fc.x, fc.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + LAMP_H + 0.3, 2):
 				clearance_log.append({"map": route.id, "kind": "prop", "prop": "lamp", "s": s, "action": "drop"})
 				var far := Vector3(99999.0, -9999.0, 99999.0)
 				heads.append([far, far])
 				continue
-			_record_prop("lamp", "Lamp_s%.1f" % s, fc.x, fc.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + 8.8)
+			_record_prop("lamp", "Lamp_s%.1f" % s, fc.x, fc.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + LAMP_H + 0.3)
 			var A: float = fc.a
 			var up_basis := Basis(Vector3.UP, A)
-			pole_items.append([s, Transform3D(up_basis, Vector3(fc.x, base_y + 4.4, fc.z))])
-			arm_items.append([s, Transform3D(up_basis, Vector3(fc.x, base_y + 8.73, fc.z))])
+			pole_items.append([s, Transform3D(up_basis, Vector3(fc.x, base_y, fc.z))])
 			var hp: Array = []
 			for side in 2:
 				var hd: float = LAMP_MEDIAN_D + (LAMP_HEAD_OFFSET if side == 0 else -LAMP_HEAD_OFFSET)
 				var fh := route.frame_at(s, hd)
-				var hpv := Vector3(fh.x, base_y + 8.65, fh.z)
+				var hpv := Vector3(fh.x, base_y + LAMP_H, fh.z)
 				hp.append(hpv)
 				head_items.append([s, Transform3D(up_basis, hpv)])
 			heads.append(hp)
@@ -3812,33 +3845,40 @@ func _build_lamps() -> void:
 			var side_sign := 1.0 if (i % 2 == 0) else -1.0
 			var d_pole: float = side_sign * (route.road_half + 1.3)
 			var fc2 := route.frame_at(s, d_pole)
-			if _clear.overlaps(fc2.x, fc2.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + 8.8, 2):
+			if _clear.overlaps(fc2.x, fc2.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + LAMP_H + 0.3, 2):
 				clearance_log.append({"map": route.id, "kind": "prop", "prop": "lamp", "s": s, "action": "drop"})
 				var far2 := Vector3(99999.0, -9999.0, 99999.0)
 				heads.append([far2, far2])
 				continue
-			_record_prop("lamp", "Lamp_s%.1f" % s, fc2.x, fc2.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + 8.8)
+			_record_prop("lamp", "Lamp_s%.1f" % s, fc2.x, fc2.z, Vector2.RIGHT, Vector2(0, 1), 0.22, 0.22, base_y, base_y + LAMP_H + 0.3)
 			var up_basis2 := Basis(Vector3.UP, fc2.a)
-			pole_items.append([s, Transform3D(up_basis2, Vector3(fc2.x, base_y + 4.4, fc2.z))])
-			arm_items.append([s, Transform3D(up_basis2, Vector3(fc2.x, base_y + 8.73, fc2.z))])
+			# the single arm points along local +X, towards the road
+			pole_items.append([s, Transform3D(up_basis2.rotated(Vector3.UP, PI if side_sign > 0.0 else 0.0), Vector3(fc2.x, base_y, fc2.z))])
 			var fh2 := route.frame_at(s, d_pole - side_sign * LAMP_HEAD_OFFSET)
-			var hpv2 := Vector3(fh2.x, base_y + 8.65, fh2.z)
-			head_items.append([s, Transform3D(up_basis2, hpv2)])
+			var hpv2 := Vector3(fh2.x, base_y + LAMP_H, fh2.z)
 			head_items.append([s, Transform3D(up_basis2, hpv2)])
 			heads.append([hpv2, hpv2])
 	_chunked_multimesh(pole_mesh, pole_items, "LampPoles", false, PROP_VIS_RANGE)
-	_chunked_multimesh(arm_mesh, arm_items, "LampArms", false, PROP_VIS_RANGE)
 	_chunked_multimesh(head_mesh, head_items, "LampHeads", false, PROP_VIS_RANGE)
+	var glare_quad := QuadMesh.new()
+	var glare_mat := ShaderMaterial.new()
+	glare_mat.shader = load("res://shaders/lamp_glare.gdshader")
+	glare_quad.material = glare_mat
+	var glare := _multimesh(glare_quad, head_items.size())
+	glare.name = "LampGlare"
+	glare.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for i in head_items.size():
+		glare.multimesh.set_instance_transform(i, Transform3D(Basis.IDENTITY, (head_items[i][1] as Transform3D).origin))
 	for i in 10:
 		var l := SpotLight3D.new()
-		l.light_color = Color(1.0, 0.66, 0.36)
-		l.light_energy = 13.0
+		l.light_color = LAMP_WHITE
+		l.light_energy = 19.0
 		l.spot_range = 19.0
-		l.spot_angle = 62.0
+		l.spot_angle = 55.0
 		l.spot_angle_attenuation = 0.8
 		l.spot_attenuation = 1.0
 		l.rotation_degrees = Vector3(-90.0, 0.0, 0.0) # point straight down
-		l.light_volumetric_fog_energy = 1.6
+		l.light_volumetric_fog_energy = 0.9
 		l.shadow_enabled = false
 		l.visible = false
 		add_child(l)
@@ -3860,7 +3900,14 @@ func _build_glow_pools() -> void:
 	quad.material = glow_shader
 
 	# sodium/LED pools under each lamp head, oriented along the road (flat on ground/road height)
-	var pool_mmi := _multimesh(quad, _lamps.size() * 2, true)
+	var hdr := RenderingServer.get_current_rendering_method() == "forward_plus"
+	var pool_quad := quad
+	if hdr:
+		pool_quad = quad.duplicate() as PlaneMesh
+		var pool_mat := ShaderMaterial.new()
+		pool_mat.shader = load("res://shaders/lamp_pool.gdshader")
+		pool_quad.material = pool_mat
+	var pool_mmi := _multimesh(pool_quad, _lamps.size() * 2, true)
 	pool_mmi.name = "LampPools"
 	pool_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for i in _lamps.size():
@@ -3873,10 +3920,14 @@ func _build_glow_pools() -> void:
 				continue
 			var fr := route.frame_at(s, 0.0)
 			var y_base := route.height_at(s)
-			var basis := Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(10.5, 1.0, 15.0))
+			var basis := Basis(Vector3.UP, fr.a) * Basis.from_scale(Vector3(26.0 if route.divided else 19.0, 1.0, 27.0) if hdr else Vector3(10.5, 1.0, 15.0))
 			pool_mmi.multimesh.set_instance_transform(i * 2 + side, Transform3D(basis, Vector3(hp.x, y_base + 0.035, hp.z)))
 			var pool_alpha := (0.30 if side == 0 else 0.24) if route.divided else (0.28 if side == 0 else 0.0)
-			pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(1.0, 0.72, 0.42, pool_alpha))
+			if hdr: # one wide patch per post, centred between its two heads
+				pool_alpha = 1.0 if side == 0 else 0.0
+				var mid: Vector3 = (hp + (_lamp_head_positions[i][1] as Vector3)) * 0.5
+				pool_mmi.multimesh.set_instance_transform(i * 2 + side, Transform3D(basis if side == 0 else Basis.from_scale(Vector3.ONE * 0.001), Vector3(mid.x, y_base + 0.035, mid.z)))
+			pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(1.0, 0.95, 0.86, pool_alpha))
 
 	# neon spill washes along both kerbs (coloured by a neon building when one is alongside)
 	var spills: Array = []
@@ -4278,7 +4329,7 @@ func _process(delta: float) -> void:
 							shaft.visible = false
 						else:
 							shaft.visible = true
-							shaft.position = _lamp_head_positions[i2][side] + Vector3(0.0, -3.95, 0.0)
+							shaft.position = _lamp_head_positions[i2][side] + Vector3(0.0, -4.0, 0.0)
 					li += 1
 					if i2 < 0 or i2 >= _lamps.size():
 						light.visible = false

@@ -39,6 +39,10 @@ var _crash_last_key := ""
 var last_crash_clip := "" # test/inspection: last chosen clip key (category:index)
 var _crash_last_t := -99.0
 var _scrape_stream: AudioStream
+var _load_cur := 0.25
+var _rev_cur := 0.0
+var _boost_cur := 0.0
+var _boosting := false
 var _scrape_player: AudioStreamPlayer
 var _scrape_cur := 0.0
 var _scrape_pitch := 1.0
@@ -201,7 +205,10 @@ func _build_layers() -> void:
 	_layers["wind"] = _make_layer(_gen_noise_loop(1.4, "bandpass", 420.0, 1400.0, 0.7))
 	_layers["road"] = _make_layer(_gen_noise_loop(1.2, "lowpass", 150.0, 0.0, 0.9))
 	_layers["skid"] = _make_layer(_gen_noise_loop(1.0, "bandpass", 850.0, 1500.0, 0.6))
-	_layers["nitro"] = _make_layer(_gen_noise_loop(1.0, "bandpass", 600.0, 3600.0, 0.4))
+	var rush := load(CRASH_DIR + "nitro_loop.wav") as AudioStreamWAV
+	rush.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	rush.loop_end = int(round(rush.get_length() * float(rush.mix_rate)))
+	_layers["nitro"] = _make_layer(rush)
 	_layers["amb"] = _make_layer(_gen_noise_loop(1.6, "lowpass", 260.0, 0.0, 0.8))
 
 
@@ -287,15 +294,6 @@ func _gen_sfx(seconds: float, kind: String) -> AudioStreamWAV:
 				var a := 1.0 - exp(-TAU * (450.0 + 1300.0 * u) / SR)
 				lp2 += a * (x - lp2)
 				v = lp2 * 1.1 * sin(PI * u)
-			"shift_cut":
-				lp2 += (1.0 - exp(-TAU * (900.0 + 900.0 * u) / SR)) * (x - lp2)
-				v = lp2 * 1.2 * (1.0 - u) * (1.0 - u)
-			"shift_engage":
-				lp2 += (1.0 - exp(-TAU * 1800.0 / SR)) * (x - lp2)
-				v = (x - lp2) * 0.5 * exp(-t * 60.0) + sin(TAU * 135.0 * t) * 0.55 * exp(-t * 26.0) + lp2 * 0.8 * exp(-t * 24.0)
-			"nitro":
-				lp2 += (1.0 - exp(-TAU * (700.0 + 2200.0 * u) / SR)) * (x - lp2)
-				v = lp2 * 1.3 * pow(sin(PI * clampf(u + 0.08, 0.0, 1.0)), 0.7) * (1.0 - 0.3 * u)
 			"chime":
 				v = sin(TAU * 880.0 * t) * 0.5 * exp(-t * 7.0) + sin(TAU * 1320.0 * t) * 0.35 * exp(-t * 9.0) + sin(TAU * 1760.0 * t) * 0.2 * exp(-t * 12.0)
 			"beep":
@@ -316,9 +314,9 @@ func _build_sfx() -> void:
 	# crash and scrape are recorded clips (see _load_crash_assets / crash / scrape)
 	_sfx["land"] = _gen_sfx(0.24, "land")
 	_sfx["jump"] = _gen_sfx(0.26, "jump")
-	_sfx["shift_cut"] = _gen_sfx(0.13, "shift_cut")
-	_sfx["shift_engage"] = _gen_sfx(0.2, "shift_engage")
-	_sfx["nitro"] = _gen_sfx(0.55, "nitro")
+	_sfx["nitro_burst"] = load(CRASH_DIR + "nitro_burst.wav")
+	_sfx["nitro_end"] = load(CRASH_DIR + "nitro_end.wav")
+	_sfx["gear"] = load(CRASH_DIR + "gear_clunk.wav")
 	_sfx["chime"] = _gen_sfx(0.5, "chime")
 	_sfx["beep"] = _gen_sfx(0.25, "beep")
 	_sfx["finish"] = _gen_sfx(1.4, "finish")
@@ -373,12 +371,10 @@ func land(impact: float) -> void:
 	_play_stream(_sfx["land"], linear_to_db(clampf(0.35 + 0.55 * k, 0.05, 1.0)), randf_range(0.92, 1.05))
 
 
-func shift_cut(up: bool) -> void:
-	_play_stream(_sfx["shift_cut"], -11.0, 1.0 if up else 0.82)
-
-
-func shift_engage(up: bool, gear: int) -> void:
-	_play_stream(_sfx["shift_engage"], linear_to_db(0.32 + 0.03 * float(clampi(gear, 2, 6))), 1.0 if up else 0.85)
+## The gear change is carried by the engine note itself (see update); this is only the quiet
+## mechanical clunk of the gear going in.
+func shift_engage(up: bool, _gear: int) -> void:
+	_play_stream(_sfx["gear"], -11.0 if up else -13.0, randf_range(0.92, 1.0) if up else randf_range(1.02, 1.1))
 
 
 func crash(power: float) -> void:
@@ -449,10 +445,6 @@ func _update_scrape(delta: float) -> void:
 	_scrape_player.pitch_scale = _scrape_pitch
 
 
-func nitro_on() -> void:
-	_play_stream(_sfx["nitro"], -5.0, 1.0)
-
-
 func chime() -> void:
 	_play_stream(_sfx["chime"], -9.0, 1.0)
 
@@ -507,12 +499,26 @@ func update(dt: float, car: RigidBody3D, throttle: float, boosting: bool, rivals
 	_t += dt
 	_update_scrape(dt)
 	var kmh := absf(car.v_f) * 3.6
-	var load: float = 0.06 if car.shifting else (1.0 if (throttle > 0.0 or boosting) else 0.25)
+	# gear changes: the throttle eases off for an upshift and blips for a downshift, and the revs
+	# glide to the next gear instead of jumping there
+	var load_to: float = 1.0 if (throttle > 0.0 or boosting) else 0.25
+	if car.shifting:
+		load_to = 0.30 if car.shift_dir > 0 else 0.75
+	_load_cur = lerpf(_load_cur, load_to, 1.0 - exp(-22.0 * dt))
+	var load := _load_cur
 	# the rev counter falls to idle on every upshift; a real engine only drops to the next gear's revs
 	var gear := maxi(car.gear, 1)
 	var rev: float = 0.95 * kmh / GEAR_TOPS[clampi(gear, 1, 6) - 1] + (0.12 if (kmh < 8.0 and load >= 0.99) else 0.0)
 	rev = clampf(rev, 0.0, 1.05)
-	_drive_bank(_v8_loops, rev, load, V8_GAIN, true)
+	_rev_cur = lerpf(_rev_cur, rev, 1.0 - exp(-13.0 * dt))
+	# nitro: burst of gas, a rush that lasts as long as the boost, a short tail on release; the engine
+	# strains a little higher and louder underneath
+	if boosting != _boosting:
+		_boosting = boosting
+		_play_stream(_sfx["nitro_burst" if boosting else "nitro_end"], -3.0 if boosting else -9.0, randf_range(0.97, 1.03))
+	_set_layer("nitro", 0.55 if boosting else 0.0, 1.0)
+	_boost_cur = lerpf(_boost_cur, 1.0 if boosting else 0.0, 1.0 - exp(-(9.0 if boosting else 4.0) * dt))
+	_drive_bank(_v8_loops, _rev_cur + 0.10 * _boost_cur, load, V8_GAIN * (1.0 + 0.2 * _boost_cur), true)
 	# rival bank: nearest rival within ~38 m
 	var rival_rev := 0.0
 	var rival_load := 0.25
@@ -544,7 +550,6 @@ func update(dt: float, car: RigidBody3D, throttle: float, boosting: bool, rivals
 		if car.in_handbrake and kmh > 10.0 and slip <= 3.0:
 			skid = 0.35
 	_set_layer("skid", skid * 0.5, 0.9 + 0.25 * clampf(slip / 8.0, 0.0, 1.0))
-	_set_layer("nitro", 0.5 if boosting else 0.0, 1.0)
 	_set_layer("amb", 0.22 if race_state != "countdown" else 0.12, 1.0)
 
 

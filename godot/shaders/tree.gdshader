@@ -44,12 +44,12 @@ vec3 lamp_light(vec3 p, vec3 n, vec3 cam) {
 	for (int i = 0; i < 10; i++) {
 		vec3 to = lamp_pos[i] - p;
 		float d2 = dot(to, to);
-		if (d2 < 260.0) {
+		if (d2 < 340.0) {
 			vec3 l = to * inversesqrt(d2 + 0.01);
-			sum += smoothstep(0.30, 0.85, l.y) * (0.35 + 0.65 * max(dot(n, l), 0.0)) * (1.0 - d2 / 260.0);
+			sum += smoothstep(0.30, 0.85, l.y) * (0.35 + 0.65 * max(dot(n, l), 0.0)) * (1.0 - d2 / 340.0);
 		}
 	}
-	return vec3(1.0, 0.66, 0.36) * sum * (1.0 - smoothstep(34.0, 58.0, distance(p, cam)));
+	return vec3(1.0, 0.95, 0.86) * sum * (1.0 - smoothstep(34.0, 58.0, distance(p, cam)));
 }
 
 void vertex() {

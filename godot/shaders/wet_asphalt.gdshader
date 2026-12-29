@@ -22,6 +22,7 @@ uniform vec3 plane_n = vec3(0.0, 1.0, 0.0);
 uniform vec3 cam_pos = vec3(0.0, 0.0, 0.0);
 uniform float planar_on : hint_range(0.0, 1.0) = 0.0;
 uniform float time_sec = 0.0;
+uniform sampler2D puddle_lattice : filter_nearest, repeat_enable; // shared with scripts/splash.gd
 uniform float ripple_on : hint_range(0.0, 1.0) = 1.0;
 
 varying vec3 world_pos;
@@ -36,6 +37,18 @@ float wn(vec2 p) {
 	vec2 f = fract(p);
 	f = f * f * (3.0 - 2.0 * f);
 	return mix(mix(wh(i), wh(i + vec2(1.0, 0.0)), f.x), mix(wh(i + vec2(0.0, 1.0)), wh(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// value noise on a small shared lattice instead of sin() hashing, which no CPU can reproduce
+float pl(ivec2 i) {
+	return texelFetch(puddle_lattice, i & ivec2(63), 0).r;
+}
+
+float pn(vec2 p) {
+	ivec2 i = ivec2(floor(p));
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(pl(i), pl(i + ivec2(1, 0)), f.x), mix(pl(i + ivec2(0, 1)), pl(i + ivec2(1, 1)), f.x), f.y);
 }
 
 // Small expanding raindrop rings in world XZ. Random drop centres/phases per cell (not a regular
@@ -121,9 +134,9 @@ void fragment() {
 	// It has just rained: the whole road is wet in three levels with soft ~0.5-1 m transitions.
 	// 1) puddles in broad low spots (~17%), 2) damp film default (~65%), 3) drying patches
 	// (~18%) only along tyre tracks. The remaining weight is damp film.
-	float low = wn(p * 0.13 + vec2(4.0, 1.0)) * 0.64
-		+ wn(p * 0.39 + vec2(1.0, 7.0)) * 0.30
-		+ wn(p * 1.70 + vec2(9.0, 2.0)) * 0.06;
+	float low = pn(p * 0.13 + vec2(4.0, 1.0)) * 0.64
+		+ pn(p * 0.39 + vec2(1.0, 7.0)) * 0.30
+		+ pn(p * 1.70 + vec2(9.0, 2.0)) * 0.06;
 	float puddle = smoothstep(0.628, 0.683, low);
 
 	// lane tyre tracks (route-space so they follow the bends)

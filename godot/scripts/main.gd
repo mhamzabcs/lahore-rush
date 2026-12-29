@@ -24,6 +24,7 @@ var overlays # Control with scripts/hud_overlays.gd
 var traffic # Node3D with scripts/traffic.gd
 var rivals # Node3D with scripts/rivals.gd
 var effects # Node3D with scripts/effects.gd
+var splash # Node3D with scripts/splash.gd (puddles)
 var peds # Node3D with scripts/peds.gd
 var audio # Node with scripts/audio.gd
 var net # Node with scripts/net.gd (online rooms over ../server.js)
@@ -377,7 +378,6 @@ func _build_car() -> void:
 	car.route = route
 	car.reset_on_route(START_S, START_D)
 	world.target = car
-	car.shift_cut.connect(func(up: bool) -> void: audio.shift_cut(up))
 	car.shift_engaged.connect(func(up: bool, gear: int) -> void: audio.shift_engage(up, gear))
 	car.landed.connect(func(impact: float) -> void: audio.land(impact))
 	car.scraped.connect(func(speed: float) -> void: audio.scrape(speed))
@@ -430,6 +430,11 @@ func _build_effects() -> void:
 	en.set_script(load("res://scripts/effects.gd"))
 	add_child(en)
 	effects = en
+	var spl := Node3D.new()
+	spl.set_script(load("res://scripts/splash.gd"))
+	spl.main = self
+	add_child(spl)
+	splash = spl
 	traffic.player_hit.connect(_on_player_hit)
 	rivals.player_hit.connect(_on_player_hit)
 	rivals.net_bump.connect(_on_net_bump)
@@ -1138,8 +1143,6 @@ func _physics_process(delta: float) -> void:
 			audio.jump()
 	if boosting and not _was_boosting:
 		line_burst = 1.0 # nitro engage: crisp radial speed-line burst (web P.lineBurst = 1)
-		if audio != null:
-			audio.nitro_on()
 	_was_boosting = boosting
 
 	# slipstream: tucked in close behind another vehicle at speed, the air pulls you along (web 30_game.js)
@@ -1236,6 +1239,9 @@ func _process(delta: float) -> void:
 		if skids != null:
 			var skid_on: bool = race_state == "race" and car.grounded and ((car.in_handbrake and absf(car.v_f) > 5.0) or absf(car.v_lat_left) > 3.0 or (car.in_brake > 0.0 and car.v_f > 11.0))
 			skids.lay(skid_on, car.get_global_transform_interpolated(), car.road_y)
+
+	if splash != null:
+		splash.tick(delta)
 
 	# rear-tyre drift smoke
 	if effects != null and car != null:
