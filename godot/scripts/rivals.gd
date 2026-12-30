@@ -32,6 +32,8 @@ const AI_DEFS := [
 	{"name": "YOGA", "color": Color(0.55, 0.33, 0.78), "plate": "LEB 7520"},
 ]
 
+const RaceCar := preload("res://scripts/race_car.gd")
+
 var route: Route
 var traffic # traffic.gd node
 var player: RigidBody3D
@@ -55,8 +57,6 @@ var _plan_from: PackedInt32Array
 var _ai_lo := AI_LO_DIVIDED
 var _ai_vmax := 52.0
 var _ai_vmax_boost := 68.0
-var _car_mesh: Mesh
-var _car_mats_cache: Dictionary = {}
 var _shadow_mat: StandardMaterial3D
 var _t := 0.0
 var _rng := RandomNumberGenerator.new()
@@ -207,11 +207,6 @@ func _grid_slot(i: int) -> Dictionary:
 func _build_racers() -> void:
 	if not rivals.is_empty():
 		return
-	var scene := load("res://assets/models/car.glb") as PackedScene
-	var inst := scene.instantiate()
-	var mi := _find_mesh(inst)
-	_car_mesh = mi.mesh if mi != null else null
-	inst.free()
 	for i in AI_DEFS.size():
 		var def: Dictionary = AI_DEFS[i]
 		var r := Racer.new()
@@ -229,65 +224,6 @@ func _build_racers() -> void:
 		ai_racers.append(r)
 
 
-func _find_mesh(node: Node) -> MeshInstance3D:
-	if node is MeshInstance3D and (node as MeshInstance3D).mesh != null:
-		return node as MeshInstance3D
-	for c in node.get_children():
-		var r := _find_mesh(c)
-		if r != null:
-			return r
-	return null
-
-
-func _variant_mats(color: Color) -> Array:
-	var key := color.to_html()
-	if _car_mats_cache.has(key):
-		return _car_mats_cache[key]
-	var by_name := {}
-	var paint := StandardMaterial3D.new()
-	paint.albedo_color = color
-	paint.metallic = 0.42
-	paint.roughness = 0.3
-	paint.clearcoat_enabled = true
-	paint.clearcoat = 1.0
-	paint.clearcoat_roughness = 0.08
-	by_name["paint"] = paint
-	by_name["glass"] = _tm(Color(0.04, 0.06, 0.1), 0.75, 0.05)
-	by_name["dark"] = _tm(Color(0.02, 0.02, 0.026), 0.0, 0.6)
-	by_name["chrome"] = _tm(Color(0.8, 0.82, 0.86), 1.0, 0.15)
-	by_name["ledF"] = _te(Color(0.82, 0.92, 1.0), 4.2)
-	by_name["ledR"] = _te(Color(1.0, 0.07, 0.035), 2.2)
-	by_name["amber"] = _te(Color(1.0, 0.5, 0.06), 1.8)
-	var out: Array = []
-	for si in _car_mesh.get_surface_count():
-		var src := _car_mesh.surface_get_material(si)
-		var nm := src.resource_name if src != null else ""
-		if by_name.has(nm):
-			out.append(by_name[nm])
-		else:
-			out.append(src)
-	_car_mats_cache[key] = out
-	return out
-
-
-func _tm(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = albedo
-	m.metallic = metallic
-	m.roughness = roughness
-	return m
-
-
-func _te(color: Color, energy: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.02, 0.02, 0.02)
-	m.roughness = 0.4
-	m.emission_enabled = true
-	m.emission = color
-	m.emission_energy_multiplier = energy
-	return m
-
-
 func _make_racer_visual(r: Racer) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Rival_" + r.name
@@ -300,15 +236,14 @@ func _make_racer_visual(r: Racer) -> Node3D:
 	holder.rotation.y = PI * 0.5 # car.glb +X forward -> Godot -Z forward
 	body.add_child(holder)
 	var mi := MeshInstance3D.new()
-	mi.mesh = _car_mesh
+	mi.mesh = RaceCar.mesh(RaceCar.BODY)
+	mi.lod_bias = 4.0 # keep lamps, slats and numbers intact at racing distance
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var mats := _variant_mats(r.color)
-	for si in mats.size():
-		mi.set_surface_override_material(si, mats[si])
+	# racing number: first two digits of the plate, or the grid slot for an online racer
+	var digits := r.plate.get_slice(" ", 1)
+	var number := int(digits.left(2)) if digits.length() >= 2 else 11 * (r.idx + 1)
+	RaceCar.dress(mi, RaceCar.body_mats(r.color, clampi(number, 10, 99), 0.10 + 0.04 * float(r.idx % 4)))
 	holder.add_child(mi)
-	# wheels (front pivots steer, spins roll)
-	var tyre_mat := _tm(Color(0.075, 0.08, 0.09), 0.0, 0.9)
-	var rim_mat := _tm(Color(0.68, 0.7, 0.74), 0.85, 0.3)
 	for wi in 4:
 		var front := wi < 2
 		var side := 1.0 if (wi % 2 == 0) else -1.0
@@ -316,32 +251,8 @@ func _make_racer_visual(r: Racer) -> Node3D:
 		# visual root sits at road level; wheel pivots are children of root
 		pivot.position = Vector3(side * TRACK, WHEEL_R, -FRONT_Z if front else -REAR_Z)
 		root.add_child(pivot)
-		var spin := Node3D.new()
-		pivot.add_child(spin)
-		var tm := CylinderMesh.new()
-		tm.top_radius = WHEEL_R
-		tm.bottom_radius = WHEEL_R
-		tm.height = 0.2
-		tm.radial_segments = 16
-		tm.rings = 1
-		tm.material = tyre_mat
-		var tyre := MeshInstance3D.new()
-		tyre.mesh = tm
-		tyre.rotation.z = PI * 0.5
-		tyre.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		spin.add_child(tyre)
-		var rm := CylinderMesh.new()
-		rm.top_radius = 0.2
-		rm.bottom_radius = 0.2
-		rm.height = 0.21
-		rm.radial_segments = 16
-		rm.material = rim_mat
-		var rim := MeshInstance3D.new()
-		rim.mesh = rm
-		rim.rotation.z = PI * 0.5
-		rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		spin.add_child(rim)
-		r.wheels.append({"pivot": pivot, "spin": spin, "front": front})
+		r.wheels.append({"pivot": pivot, "spin": RaceCar.add_wheel(pivot, side), "front": front})
+	RaceCar.add_headlight_glow(root)
 	# contact shadow on the road
 	var sh := MeshInstance3D.new()
 	sh.layers = 2

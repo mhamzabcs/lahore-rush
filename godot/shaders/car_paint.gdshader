@@ -1,6 +1,6 @@
 shader_type spatial;
 render_mode cull_back, diffuse_burley, specular_schlick_ggx;
-// Player car paint: object-space triplanar overlays (the car mesh has no UVs), fine scratches,
+// Race car paint (player and rivals): object-space triplanar overlays (the car mesh has no UVs), fine scratches,
 // road grime, procedural water beads and metal flake, damage (primer + bare metal), a white
 // racing number / side stripe by object-space projection, and a cheap neon rim tint.
 // VERTEX / NORMAL here are in the car model's own space (+X forward, +Y up, +Z right), so the
@@ -30,6 +30,7 @@ uniform float bead_scale = 36.0;
 uniform float flake_strength = 0.40;
 uniform float flake_scale = 110.0;
 
+uniform int number = 27; // two digits
 uniform float stripe_on = 1.0;
 uniform float rear_number_on = 1.0;
 uniform float side_number_on = 1.0;
@@ -80,33 +81,33 @@ float gouge_layer(vec2 uv, float seed) {
 	return m * (0.55 + 0.45 * h);
 }
 
-float digit_2(vec2 p) {
-	float d = seg_box(p, vec2(0.31, 0.915), vec2(0.225, 0.085));
-	d = min(d, seg_box(p, vec2(0.535, 0.710), vec2(0.085, 0.195)));
-	d = min(d, seg_box(p, vec2(0.31, 0.500), vec2(0.225, 0.085)));
-	d = min(d, seg_box(p, vec2(0.085, 0.290), vec2(0.085, 0.195)));
-	d = min(d, seg_box(p, vec2(0.31, 0.085), vec2(0.225, 0.085)));
-	return d;
+const int SEGMENTS[10] = int[10](63, 6, 91, 79, 102, 109, 125, 7, 127, 111);
+
+// seven-segment digit in a 0..0.62 x 0..1 cell
+float digit(vec2 p, int d) {
+	int m = SEGMENTS[d];
+	float r = 1e3;
+	if ((m & 1) != 0) r = min(r, seg_box(p, vec2(0.31, 0.915), vec2(0.225, 0.085)));
+	if ((m & 2) != 0) r = min(r, seg_box(p, vec2(0.535, 0.710), vec2(0.085, 0.215)));
+	if ((m & 4) != 0) r = min(r, seg_box(p, vec2(0.535, 0.290), vec2(0.085, 0.215)));
+	if ((m & 8) != 0) r = min(r, seg_box(p, vec2(0.31, 0.085), vec2(0.225, 0.085)));
+	if ((m & 16) != 0) r = min(r, seg_box(p, vec2(0.085, 0.290), vec2(0.085, 0.215)));
+	if ((m & 32) != 0) r = min(r, seg_box(p, vec2(0.085, 0.710), vec2(0.085, 0.215)));
+	if ((m & 64) != 0) r = min(r, seg_box(p, vec2(0.31, 0.500), vec2(0.225, 0.085)));
+	return r;
 }
 
-float digit_7(vec2 p) {
-	float d = seg_box(p, vec2(0.31, 0.915), vec2(0.225, 0.085));
-	d = min(d, seg_box(p, vec2(0.535, 0.715), vec2(0.085, 0.215)));
-	d = min(d, seg_box(p, vec2(0.535, 0.275), vec2(0.085, 0.220)));
-	return d;
-}
-
-// uv in metres relative to the centre of the two-digit "27", height = digit height in metres.
+// uv in metres relative to the centre of the two-digit number, height = digit height in metres.
 float racing_number(vec2 uv, float height) {
 	float half_w = height * 1.39 * 0.5;
 	float inside = (1.0 - smoothstep(half_w - 0.004, half_w + 0.004, abs(uv.x)))
 		* (1.0 - smoothstep(height * 0.5 - 0.004, height * 0.5 + 0.004, abs(uv.y)));
 	vec2 q = uv / height + vec2(0.695, 0.5);
-	vec2 p2 = q;
-	p2.x -= (p2.y - 0.5) * 0.09;
-	vec2 p7 = q - vec2(0.77, 0.0);
-	p7.x -= (p7.y - 0.5) * 0.09;
-	float d = min(digit_2(p2), digit_7(p7)) * height;
+	vec2 pa = q;
+	pa.x -= (pa.y - 0.5) * 0.09;
+	vec2 pb = q - vec2(0.77, 0.0);
+	pb.x -= (pb.y - 0.5) * 0.09;
+	float d = min(digit(pa, number / 10), digit(pb, number % 10)) * height;
 	float aa = max(fwidth(d) * 0.75, 0.0012);
 	return (1.0 - smoothstep(-aa, aa, d)) * inside;
 }
@@ -162,7 +163,7 @@ void fragment() {
 		+ vec3(in_y.x, 0.0, in_y.y) * aw.y
 		+ vec3(in_z.x, in_z.y, 0.0) * aw.z;
 
-	// ---- base paint + livery (white side stripe and racing number 27)
+	// ---- base paint + livery (side stripe and racing number)
 	vec3 albedo = base_color;
 	float metal = metallic;
 	float rough = roughness;

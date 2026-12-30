@@ -89,10 +89,8 @@ signal shift_engaged(up: bool, gear: int)
 signal landed(impact: float)
 signal scraped(speed: float)
 
+const RaceCar := preload("res://scripts/race_car.gd")
 const CAR_COLOR_PAINT := Color(0.62, 0.025, 0.035)
-const CAR_DARK_COLOR := Color(0.072, 0.072, 0.080)
-const CAR_TEX_DIR := "res://assets/textures/car/"
-const CAR_PAINT_SHADER := "res://shaders/car_paint.gdshader"
 const DAMAGE_PER_HIT := 0.032 # dent(): uniform damage added per m/s of closing speed
 const HUD_CYAN := Color("5fe3f0")
 
@@ -165,7 +163,7 @@ var _dent_count := 0
 var _paint_mats: Array[ShaderMaterial] = []
 var _city_world: Node = null
 var _rim_t := 0.0
-var _led_rear_mat: StandardMaterial3D
+var _led_rear_mat: ShaderMaterial
 var _tail_glow_mat: StandardMaterial3D
 var _head_beam_mat: StandardMaterial3D
 var _flames: Array[Node3D] = []
@@ -688,110 +686,18 @@ func _build_shell() -> Node3D:
 	var holder := Node3D.new()
 	holder.name = "Shell"
 	holder.position = Vector3(0.0, -0.42, 0.0)
-	holder.rotation.y = PI * 0.5 # car.glb: +X forward -> Godot -Z forward
-	var packed := load("res://assets/models/car.glb") as PackedScene
-	var model := packed.instantiate()
-	holder.add_child(model)
-
-	var paint := _paint_mat(CAR_COLOR_PAINT, 0.42, 0.30, 1.0, 0.08, 1.0, 1.0, 1.0)
-	# "dark" also runs the paint shader at albedo ~0.07 so the wing/rear panel read at
-	# night and carry the rear racing number, scratches and wear.
-	var dark := _paint_mat(CAR_DARK_COLOR, 0.0, 0.62, 0.25, 0.28, 0.0, 0.0, 1.0)
-	dark.set_shader_parameter("flake_strength", 0.0)
-	dark.set_shader_parameter("clean_scratch", 0.32)
-	dark.set_shader_parameter("bead_strength", 0.30)
-	dark.set_shader_parameter("neon_rim_gain", 0.0)
-	# chrome grille slats also carry the rear racing number so the digits read across the panel
-	var chrome := _paint_mat(Color(0.8, 0.82, 0.86), 1.0, 0.15, 0.0, 0.08, 0.0, 0.0, 1.0)
-	chrome.set_shader_parameter("flake_strength", 0.0)
-	chrome.set_shader_parameter("clean_scratch", 0.25)
-	chrome.set_shader_parameter("neon_rim_gain", 0.0)
-	var mats := {
-		"paint": paint,
-		"dark": dark,
-		"glass": _std_mat(Color(0.04, 0.06, 0.1), 0.75, 0.05),
-		"chrome": chrome,
-		"ledF": _emit_mat(Color(0.76, 0.9, 1.0), 4.6),
-		"ledR": _emit_mat(Color(1.0, 0.07, 0.035), 2.2),
-		"amber": _emit_mat(Color(1.0, 0.5, 0.06), 1.8),
-	}
-	_led_rear_mat = mats["ledR"]
-	for mi in _find_meshes(model):
-		# give the player's shell its own mesh copy so dents never touch the shared GLB used by rivals
-		for s in range(mi.mesh.get_surface_count()):
-			pass
-		if _shell_mi == null:
-			_shell_mi = mi
-			mi.mesh = mi.mesh.duplicate()
-			_ensure_mesh_normals(mi)
-			_orig_shell_mesh = (mi.mesh as ArrayMesh).duplicate() if mi.mesh is ArrayMesh else null
-		for s in mi.mesh.get_surface_count():
-			var mat := mi.mesh.surface_get_material(s)
-			if mat != null and mats.has(mat.resource_name):
-				mi.set_surface_override_material(s, mats[mat.resource_name])
-			elif mat is BaseMaterial3D:
-				# unknown material name: keep tint but make it night-friendly
-				var bm := (mat as BaseMaterial3D).duplicate() as BaseMaterial3D
-				bm.metallic = 0.3
-				bm.roughness = 0.5
-				mi.set_surface_override_material(s, bm)
+	holder.rotation.y = PI * 0.5 # model: +X forward -> Godot -Z forward
+	# the player's shell gets its own mesh copy so dents never touch the one the rivals share
+	_shell_mi = MeshInstance3D.new()
+	_shell_mi.mesh = RaceCar.mesh(RaceCar.BODY).duplicate()
+	_orig_shell_mesh = _shell_mi.mesh.duplicate() as ArrayMesh
+	_shell_mi.lod_bias = 4.0
+	holder.add_child(_shell_mi)
+	var mats := RaceCar.body_mats(CAR_COLOR_PAINT, 27, damage)
+	_paint_mats.assign([mats.paint, mats.dark, mats.chrome])
+	_led_rear_mat = mats.ledR
+	RaceCar.dress(_shell_mi, mats)
 	return holder
-
-
-func _find_meshes(node: Node) -> Array[MeshInstance3D]:
-	var out: Array[MeshInstance3D] = []
-	if node is MeshInstance3D and (node as MeshInstance3D).mesh != null:
-		out.append(node as MeshInstance3D)
-	for c in node.get_children():
-		out.append_array(_find_meshes(c))
-	return out
-
-
-## car.glb stores positions/indices only. The object-space paint shader and clearcoat need real
-## vertex normals, so build smooth area-weighted normals once on the player's own mesh copy
-## (rivals keep using the shared GLB mesh with their standard materials).
-func _ensure_mesh_normals(mi: MeshInstance3D) -> void:
-	var src := mi.mesh as ArrayMesh
-	if src == null:
-		return
-	var need := false
-	for s in src.get_surface_count():
-		var arr := src.surface_get_arrays(s)
-		var vn: Variant = arr[Mesh.ARRAY_NORMAL]
-		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		if vn == null or (vn as PackedVector3Array).size() != verts.size():
-			need = true
-			break
-	if not need:
-		return
-	var out := ArrayMesh.new()
-	for s in src.get_surface_count():
-		var arr := src.surface_get_arrays(s)
-		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var vn: Variant = arr[Mesh.ARRAY_NORMAL]
-		if vn == null or (vn as PackedVector3Array).size() != verts.size():
-			var normals := PackedVector3Array()
-			normals.resize(verts.size())
-			var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if arr[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
-			if idx.size() >= 3:
-				var i := 0
-				while i + 2 < idx.size():
-					var ia := idx[i]
-					var ib := idx[i + 1]
-					var ic := idx[i + 2]
-					# Godot front faces wind clockwise: outward normal is (c - a) x (b - a).
-					var fn := (verts[ic] - verts[ia]).cross(verts[ib] - verts[ia])
-					normals[ia] += fn
-					normals[ib] += fn
-					normals[ic] += fn
-					i += 3
-			for k in normals.size():
-				var n := normals[k]
-				normals[k] = n.normalized() if n.length_squared() > 1e-12 else Vector3.UP
-			arr[Mesh.ARRAY_NORMAL] = normals
-		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-		out.surface_set_material(s, src.surface_get_material(s))
-	mi.mesh = out
 
 
 func _std_mat(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3D:
@@ -802,50 +708,14 @@ func _std_mat(albedo: Color, metallic: float, roughness: float) -> StandardMater
 	return m
 
 
-func _paint_mat(base: Color, metal: float, rough: float, cc: float, cc_rough: float,
-		stripe_on: float, side_number_on: float, rear_number_on: float) -> ShaderMaterial:
-	var m := ShaderMaterial.new()
-	m.shader = load(CAR_PAINT_SHADER)
-	m.set_shader_parameter("scratch_mask_tex", load(CAR_TEX_DIR + "Scratches004_1K-JPG_Opacity.jpg"))
-	m.set_shader_parameter("scratch_normal_tex", load(CAR_TEX_DIR + "Scratches004_1K-JPG_NormalGL.jpg"))
-	m.set_shader_parameter("imperf_mask_tex", load(CAR_TEX_DIR + "SurfaceImperfections013_1K-JPG_Opacity.jpg"))
-	m.set_shader_parameter("imperf_normal_tex", load(CAR_TEX_DIR + "SurfaceImperfections013_1K-JPG_NormalGL.jpg"))
-	m.set_shader_parameter("base_color", base)
-	m.set_shader_parameter("metallic", metal)
-	m.set_shader_parameter("roughness", rough)
-	m.set_shader_parameter("clearcoat", cc)
-	m.set_shader_parameter("clearcoat_roughness", cc_rough)
-	m.set_shader_parameter("stripe_on", stripe_on)
-	m.set_shader_parameter("side_number_on", side_number_on)
-	m.set_shader_parameter("rear_number_on", rear_number_on)
-	m.set_shader_parameter("damage", damage)
-	_paint_mats.append(m)
-	return m
-
-
 func _apply_damage_uniform() -> void:
 	for m in _paint_mats:
 		if m != null:
 			m.set_shader_parameter("damage", damage)
 
 
-func _emit_mat(color: Color, energy: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.02, 0.02, 0.02)
-	m.roughness = 0.4
-	m.emission_enabled = true
-	m.emission = color
-	m.emission_energy_multiplier = energy
-	return m
-
-
 func _build_wheels() -> void:
-	var tyre_mat := _std_mat(Color(0.075, 0.08, 0.09), 0.0, 0.9)
-	var rim_mat := _std_mat(Color(0.68, 0.7, 0.74), 0.85, 0.3)
-	var hole_mat := _std_mat(Color(0.02, 0.02, 0.025), 0.2, 0.7)
-	var cap_mat := _std_mat(Color(0.85, 0.87, 0.9), 1.0, 0.12)
-	var caliper_mat := _std_mat(Color(0.62, 0.4, 0.08), 0.45, 0.5)
-
+	var caliper_mat := _std_mat(Color(0.72, 0.42, 0.05), 0.45, 0.4)
 	for i in WHEEL_COUNT:
 		var w: Dictionary = WHEELS[i]
 		var side := 1.0 if w.x > 0.0 else -1.0
@@ -854,71 +724,15 @@ func _build_wheels() -> void:
 		pivot.position = Vector3(w.x, WHEEL_R, w.z)
 		_visual.add_child(pivot)
 		_wheel_pivots.append(pivot)
-
-		var spin := Node3D.new()
-		spin.name = "Spin"
-		pivot.add_child(spin)
-		_wheel_spins.append(spin)
-
-		# tyre: cylinder along X (0.62 m diameter, 0.20 m wide)
-		var tyre_mesh := CylinderMesh.new()
-		tyre_mesh.top_radius = WHEEL_R
-		tyre_mesh.bottom_radius = WHEEL_R
-		tyre_mesh.height = 0.2
-		tyre_mesh.radial_segments = 24
-		tyre_mesh.rings = 2
-		tyre_mesh.material = tyre_mat
-		var tyre := MeshInstance3D.new()
-		tyre.mesh = tyre_mesh
-		tyre.rotation.z = PI * 0.5
-		spin.add_child(tyre)
-
-		# rim face parts on the outward side
-		var face := Node3D.new()
-		face.name = "RimFace"
-		face.position.x = side * 0.042
-		if side < 0.0:
-			face.rotation.y = PI
-		spin.add_child(face)
-		for part in [
-			[0.205, 0.07, -0.042, rim_mat],
-			[0.218, 0.03, 0.012, rim_mat],
-			[0.165, 0.018, -0.02, hole_mat],
-			[0.052, 0.045, 0.018, cap_mat],
-		]:
-			var cm := CylinderMesh.new()
-			cm.top_radius = part[0]
-			cm.bottom_radius = part[0]
-			cm.height = part[1]
-			cm.radial_segments = 24
-			cm.material = part[3]
-			var mi := MeshInstance3D.new()
-			mi.mesh = cm
-			mi.rotation.z = PI * 0.5
-			mi.position.x = part[2]
-			face.add_child(mi)
-		# five "telephone dial" holes: visible rotation cue
-		for k in 5:
-			var a := TAU * float(k) / 5.0 + 0.25
-			var hm := CylinderMesh.new()
-			hm.top_radius = 0.046
-			hm.bottom_radius = 0.046
-			hm.height = 0.02
-			hm.radial_segments = 12
-			hm.material = hole_mat
-			var hole := MeshInstance3D.new()
-			hole.mesh = hm
-			hole.rotation.z = PI * 0.5
-			hole.position = Vector3(0.036, 0.106 * cos(a), 0.106 * sin(a))
-			face.add_child(hole)
-
-		# brake caliper (fixed to the pivot, does not spin)
+		_wheel_spins.append(RaceCar.add_wheel(pivot, side))
+		# brake caliper: fixed to the pivot, seen through the spokes
 		var cal_mesh := BoxMesh.new()
-		cal_mesh.size = Vector3(0.04, 0.105, 0.165)
+		cal_mesh.size = Vector3(0.045, 0.10, 0.12)
 		cal_mesh.material = caliper_mat
 		var cal := MeshInstance3D.new()
 		cal.mesh = cal_mesh
-		cal.position = Vector3(side * 0.052, 0.098, 0.072)
+		cal.position = Vector3(side * 0.018, 0.08, 0.095)
+		cal.rotation.x = -0.75
 		pivot.add_child(cal)
 
 
@@ -1179,7 +993,7 @@ func _sync_visual_pose(delta: float) -> void:
 	var brake_target := 1.7 if (in_brake > 0.0 and v_f > 0.4) or (in_handbrake and v_f > 0.5) else 0.5
 	_brake_glow = JRUtil.damp(_brake_glow, brake_target, 30.0 if brake_target > 1.0 else 9.0, delta)
 	if _led_rear_mat != null:
-		_led_rear_mat.emission_energy_multiplier = 2.2 * _brake_glow
+		_led_rear_mat.set_shader_parameter("energy", 2.4 * _brake_glow)
 	if _tail_glow_mat != null:
 		var g2 := _brake_glow * _brake_glow
 		_tail_glow_mat.albedo_color = Color(0.9 * g2, 0.05 * g2, 0.12 * g2)

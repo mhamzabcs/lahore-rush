@@ -3879,6 +3879,7 @@ func _build_lamps() -> void:
 		l.spot_attenuation = 1.0
 		l.rotation_degrees = Vector3(-90.0, 0.0, 0.0) # point straight down
 		l.light_volumetric_fog_energy = 0.9
+		l.light_specular = 0.22 # a full-size highlight blooms into a white blob on wet paint
 		l.shadow_enabled = false
 		l.visible = false
 		add_child(l)

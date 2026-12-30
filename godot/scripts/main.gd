@@ -183,6 +183,7 @@ func _apply_render_scale() -> void:
 	var fsr := RenderingServer.get_current_rendering_method() == "forward_plus"
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if fsr else Viewport.SCALING_3D_MODE_BILINEAR
 	vp.fsr_sharpness = 0.6
+	vp.msaa_3d = Viewport.MSAA_2X if _render_step == RENDER_PIXELS.size() - 1 else Viewport.MSAA_4X
 	vp.scaling_3d_scale = clampf(sqrt(RENDER_PIXELS[_render_step] / (sz.x * sz.y)), 0.25, 1.0)
 	RenderingServer.viewport_set_measure_render_time(vp.get_viewport_rid(), true)
 
@@ -196,7 +197,8 @@ func _watch_gpu(delta: float) -> void:
 	if _gpu_wait > 0.0 or get_viewport().scaling_3d_scale >= 1.0 and _render_step == 0:
 		return
 	var step := _render_step
-	if _gpu_ms > 15.2:
+	# the packed starting grid is the heaviest view of a race and lasts seconds: do not judge by it
+	if _gpu_ms > 15.2 and race_state == "race" and race_time > 8.0:
 		step = mini(step + 1, RENDER_PIXELS.size() - 1)
 	elif _gpu_ms < 11.0 and race_state != "race":
 		step = maxi(step - 1, 0)
