@@ -7,9 +7,11 @@ render_mode cull_back;
 uniform sampler2D atlas : source_color, filter_linear_mipmap, repeat_disable;
 
 varying vec2 v_uv2;
+varying vec3 v_p;
 
 void vertex() {
 	v_uv2 = UV2;
+	v_p = VERTEX;
 }
 
 void fragment() {
@@ -18,9 +20,13 @@ void fragment() {
 		tex = texture(atlas, UV).rgb;
 	}
 	vec3 c = COLOR.rgb * tex;
+	if (COLOR.a > 0.4) {
+		// moulded lens: fine vertical flutes crossed by a few steps
+		c *= 0.62 + 0.38 * cos(v_p.x * 260.0) * cos(v_p.x * 260.0) + 0.22 * step(0.5, fract(v_p.y * 38.0));
+	}
 	ALBEDO = c * 0.06;
 	EMISSION = c * max(v_uv2.x, 0.0);
-	ROUGHNESS = 0.45;
+	ROUGHNESS = 0.15;
 	METALLIC = 0.0;
-	SPECULAR = 0.12;
+	SPECULAR = 0.5;
 }

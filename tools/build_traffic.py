@@ -350,7 +350,7 @@ def render_vehicle_preview(ob, file, out_dir):
     sc.world = None
 
 
-def add_wheels(m, axles, r, w, n=12):
+def add_wheels(m, axles, r, w, n=20):
     """Bake a pair of wheels on every axle (x = half track, z = axle) into the body mesh.
     Low-poly tyre + recessed steel rim + hub, bottom touching y=0; uses wheel role mats so the
     traffic_body vertex shader spins them from distance travelled."""
@@ -375,7 +375,10 @@ def add_wheels(m, axles, r, w, n=12):
             for k in range(n):
                 a = vr[k]; b = vr[(k + 1) % n]
                 for j in range(len(prof) - 1):
-                    m.face([a[j][0], a[j + 1][0], b[j + 1][0], b[j][0]], a[j + 1][1], (xc, yc, zc))
+                    mat = a[j + 1][1]
+                    if j == 9:  # steel disc with five cooling holes
+                        mat = 'w_dark' if k % 4 < 2 else 'w_rim'
+                    m.face([a[j][0], a[j + 1][0], b[j + 1][0], b[j][0]], mat, (xc, yc, zc))
             # flat inner wall (hidden) and hub centre cap
             for (off, rad, mat) in ((prof[0][0], prof[0][1], 'w_tyre'), (prof[-1][0], prof[-1][1], 'w_chrome')):
                 pts = []
@@ -461,7 +464,7 @@ def finish_godot(body, file, size, limit, axles, r, w, own_wheel=False, soft=.01
     tris = len(me.polygons)
     dims = [round(max(c[i] for c in co) - min(c[i] for c in co), 3) for i in range(3)]
     print(file, 'GODOT tris', tris, 'surfaces=3 legacy', counts, 'dims', dims, 'verts', len(me.vertices))
-    assert tris <= min(limit, 7000) and all(abs(c.x) <= size[0] / 2 + .001 and abs(c.y) <= size[1] / 2 + .001 and -0.002 <= c.z <= size[2] + .001 for c in co), 'bigger than TRAFFIC_DEFS or too many triangles: %s tris=%d dims=%s' % (file, tris, dims)
+    assert tris <= min(limit, 8500) and all(abs(c.x) <= size[0] / 2 + .001 and abs(c.y) <= size[1] / 2 + .001 and -0.002 <= c.z <= size[2] + .001 for c in co), 'bigger than TRAFFIC_DEFS or too many triangles: %s tris=%d dims=%s' % (file, tris, dims)
     me.name = file
     os.makedirs(GODOT_OUT, exist_ok=True)
     bpy.ops.object.select_all(action='DESELECT'); ob.select_set(True); bpy.context.view_layer.objects.active = ob
@@ -638,7 +641,7 @@ def hatch():
     m.limb((.50, 1.38, .16), (.52, 1.455, -.20), .006, .003, 'dark', 6)
     for y0, y1 in ((.89, .90),): m.face([(-.60, y0, -1.776), (.60, y0, -1.776), (.60, y1, -1.776), (-.60, y1, -1.776)], 'dark', (0, .9, 0))
     if GODOT:
-        add_wheels(m, [(TRACK, z) for z in AXLES], R, .17, 12)
+        add_wheels(m, [(TRACK, z) for z in AXLES], R, .17)
     finish([body, m.object('trim')], 'hatch', (1.6, 3.7, 1.46), 12000, [(TRACK, z) for z in AXLES], R, .17, own_wheel=True, soft=.032 if GODOT else .02)
 
 # ================================================================ auto rickshaw
@@ -713,7 +716,7 @@ def rickshaw():
         # hood trim across the front lip over the screen
         m.art([(-.44, 1.565, .885), (.44, 1.565, .885), (.44, 1.675, .885), (-.44, 1.675, .885)], 'rick_hood', (0, 1.62, .6))
     if GODOT:
-        add_wheels(m, [(.035, 1.10), (.60, REAR)], R, .13, 12)
+        add_wheels(m, [(.035, 1.10), (.60, REAR)], R, .13)
     finish([tub, hood, m.object('trim')], 'rickshaw', (1.42, 2.95, 1.86), 12000, [(.035, 1.10), (.60, REAR)], R, .13)
 
 # ================================================================ jingle truck
@@ -823,7 +826,7 @@ def truck():
                 z = -3.02 + k * .42
                 chain(s * 1.1498, 2.694, z, 3, .048, s)
     if GODOT:
-        add_wheels(m, [(.98, FRONT), (.98, -1.55), (.98, -2.6)], R, .28, 12)
+        add_wheels(m, [(.98, FRONT), (.98, -1.55), (.98, -2.6)], R, .28)
     finish([cab, m.object('trim')], 'truck', (2.3, 6.9, 3.05), 16000, [(.98, FRONT), (.98, -1.55), (.98, -2.6)], R, .28, soft=.02)
 
 # ================================================================ Metrobus
@@ -937,7 +940,7 @@ def bus():
         m.box(.14, .60, 3.12, 3.15, z - .75, z - .10, 'dark', skip='b'); m.box(.14, .60, 3.12, 3.15, z + .10, z + .75, 'dark', skip='b')
     m.box(0, .40, 2.91, 2.98, -.75, .15, 'dark', skip='rb'); m.box(.86, .94, 2.86, 3.0, -4.6, 4.4, 'paint', front=-.3, back=.3, skip='b')
     if GODOT:
-        add_wheels(m, [(1.08, z) for z in AXLES], R, .28, 12)
+        add_wheels(m, [(1.08, z) for z in AXLES], R, .28)
     finish([body, m.object('trim')], 'bus', (2.52, 11.2, 3.16), 16000, [(1.08, z) for z in AXLES], R, .28, soft=.036 if GODOT else .025)
 
 if __name__ == '__main__':

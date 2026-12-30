@@ -51,6 +51,7 @@ var _traffic_body_shader: Shader = null
 var _traffic_lamps_shader: Shader = null
 var _traffic_atlas: Texture2D = null
 var _traffic_lamps_mat: ShaderMaterial = null
+var _plate_i := 0
 var _shadow_mat: StandardMaterial3D = null
 var _max_len := 11.2
 var _rh := 11.0
@@ -192,10 +193,7 @@ func _pick_kind(r: float) -> String:
 func _kind_mesh(glb: String) -> Mesh:
 	if _kind_meshes.has(glb):
 		return _kind_meshes[glb]
-	var path := "res://assets/models/traffic/%s.glb" % glb
-	if not ResourceLoader.exists(path):
-		path = "res://assets/models/%s.glb" % glb
-	var scene := load(path) as PackedScene
+	var scene := load("res://assets/models/traffic/%s.glb" % glb) as PackedScene
 	var inst := scene.instantiate()
 	var mi := _find_mesh(inst)
 	var mesh: Mesh = mi.mesh if mi != null else null
@@ -212,24 +210,6 @@ func _find_mesh(node: Node) -> MeshInstance3D:
 		if r != null:
 			return r
 	return null
-
-
-func _tm(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = albedo
-	m.metallic = metallic
-	m.roughness = roughness
-	return m
-
-
-func _te(color: Color, energy: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = Color(0.02, 0.02, 0.02)
-	m.roughness = 0.4
-	m.emission_enabled = true
-	m.emission = color
-	m.emission_energy_multiplier = energy
-	return m
 
 
 func _variant_materials(kind: String, vi: int) -> Array:
@@ -252,50 +232,16 @@ func _variant_materials(kind: String, vi: int) -> Array:
 	body_mat.set_shader_parameter("atlas", _traffic_atlas)
 	body_mat.set_shader_parameter("color1", c1.srgb_to_linear())
 	body_mat.set_shader_parameter("color2", c2.srgb_to_linear())
-	var glass_mat := _tm(Color(0.02, 0.03, 0.05), 0.1, 0.55)
-	glass_mat.metallic_specular = 0.2
-	var by_name := {
-		"body": body_mat,
-		"glass": glass_mat,
-		"lamps": _traffic_lamps_mat,
-		# legacy single-purpose materials (old glb fallback until every kind is rebuilt)
-		"paint": _tm(c1, 0.35, 0.38),
-		"paint2": _tm(c2, 0.35, 0.4),
-		"dark": _tm(Color(0.025, 0.028, 0.034), 0.1, 0.62),
-		"chrome": _tm(Color(0.78, 0.8, 0.84), 1.0, 0.15),
-		"tyre": _tm(Color(0.04, 0.042, 0.048), 0.0, 0.9),
-		"rim": _tm(Color(0.55, 0.57, 0.6), 0.8, 0.32),
-		"amber": _te(Color(1.0, 0.5, 0.06), 2.5),
-		"lampF": _te(Color(0.82, 0.92, 1.0), 4.2),
-		"lampR": _te(Color(1.0, 0.08, 0.04), 3.0),
-		"lampA": _te(Color(1.0, 0.45, 0.05), 2.4),
-		"gold": _tm(Color(0.8, 0.6, 0.16), 0.8, 0.3),
-		"red": _tm(Color(0.5, 0.04, 0.04), 0.2, 0.45),
-		"seat": _tm(Color(0.16, 0.09, 0.07), 0.0, 0.8),
-		"shirt": _tm(Color(0.55, 0.5, 0.42), 0.0, 0.8),
-		"cloth": _tm(c2, 0.0, 0.85),
-		"skin": _tm(Color(0.45, 0.3, 0.22), 0.0, 0.75),
-	}
+	body_mat.set_shader_parameter("plates", load("res://assets/textures/traffic/plates.png"))
+	var glass_mat := ShaderMaterial.new()
+	glass_mat.shader = load("res://shaders/traffic_glass.gdshader")
+	if kind == "bus":
+		glass_mat.set_shader_parameter("interior", 0.42)
+	var by_name := {"body": body_mat, "glass": glass_mat, "lamps": _traffic_lamps_mat}
 	var mesh := _kind_mesh(def.glb)
 	var out: Array = []
 	for si in mesh.get_surface_count():
-		var src := mesh.surface_get_material(si)
-		var nm := src.resource_name if src != null else ""
-		if by_name.has(nm):
-			out.append(by_name[nm])
-		elif si == 0:
-			out.append(body_mat)
-		elif si == 1:
-			out.append(by_name["glass"])
-		elif si == 2:
-			out.append(_traffic_lamps_mat)
-		elif src is BaseMaterial3D:
-			var d := (src as BaseMaterial3D).duplicate() as BaseMaterial3D
-			d.metallic = minf(d.metallic, 0.4)
-			d.roughness = maxf(d.roughness, 0.4)
-			out.append(d)
-		else:
-			out.append(src)
+		out.append(by_name[mesh.surface_get_material(si).resource_name])
 	_variant_mats[key] = out
 	return out
 
@@ -310,6 +256,9 @@ func _make_vehicle_node(kind: String, vi: int) -> Node3D:
 	var mats := _variant_materials(kind, vi)
 	for si in mats.size():
 		mi.set_surface_override_material(si, mats[si])
+	mi.lod_bias = 2.0
+	mi.set_instance_shader_parameter("plate", _plate_i % 8)
+	_plate_i += 3 # neighbours in the pool never share a plate
 	node.add_child(mi)
 	# soft contact shadow blob on the road
 	var sh := MeshInstance3D.new()
