@@ -3,6 +3,8 @@ render_mode unshaded, blend_add, depth_draw_never, cull_disabled, shadows_disabl
 // The bright point every street lamp becomes from the road: a hot core, a soft halo and faint
 // streaks. It keeps a minimum size on screen so the row of lamps runs on into the distance.
 
+#include "res://shaders/lamp_state.gdshaderinc"
+
 uniform vec3 tint = vec3(1.0, 0.95, 0.86);
 varying float v_fade;
 
@@ -14,7 +16,7 @@ void vertex() {
 	view.xy += VERTEX.xy * size;
 	view.z += 0.35; // in front of its own lamp head
 	POSITION = PROJECTION_MATRIX * vec4(view, 1.0);
-	v_fade = (1.0 - smoothstep(300.0, 620.0, dist)) * mix(0.55, 1.0, smoothstep(8.0, 40.0, dist));
+	v_fade = (1.0 - smoothstep(300.0, 620.0, dist)) * mix(0.55, 1.0, smoothstep(8.0, 40.0, dist)) * lamp_on(COLOR.r);
 }
 
 void fragment() {

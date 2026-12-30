@@ -300,6 +300,7 @@ func _update_sky(delta: float) -> void:
 		return
 	_sky_time += delta
 	RenderingServer.global_shader_parameter_set("cloud_time", _sky_time)
+	world.lamp_time = _sky_time
 	var since := _sky_time - _flash_at
 	if since > 0.7:
 		_flash_at = _sky_time + randf_range(25.0, 60.0)

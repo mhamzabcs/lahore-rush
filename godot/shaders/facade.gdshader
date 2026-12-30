@@ -45,6 +45,14 @@ uniform float sky_glow_height = 0.23;
 
 const float ROOF_TUBE_OFF = 0.35;
 
+// street lamps wash the lower floors: COLOR.a = 100 + position of the nearest lamp along the front
+uniform float lamp_h = 10.45;
+uniform float lamp_dist = 13.8; // from the lamp head to the building line
+uniform float lamp_step = 26.0; // to the next lamp on this side
+uniform float lamp_gain = 1.7;
+uniform vec3 lamp_tint = vec3(1.0, 0.95, 0.86);
+
+varying float v_lamp;
 varying vec3 v_world;
 varying vec3 v_normal;
 varying vec4 v_custom;
@@ -61,6 +69,7 @@ varying float v_base_y;
 varying float v_top_y;
 
 void vertex() {
+	v_lamp = COLOR.a;
 	v_custom = INSTANCE_CUSTOM; // INSTANCE_CUSTOM is vertex-stage only
 	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
@@ -312,6 +321,18 @@ void fragment() {
 		// warm bounce from the street low down, cool cloud light higher up
 		vec3 sky_fill = mix(vec3(0.86, 0.60, 0.44), vec3(0.50, 0.57, 0.82), smoothstep(0.0, 11.0, rel_y)) * non_neon_ambient_lift;
 		light_out += albedo_only * sky_fill * (0.85 + 0.15 * clamp(n_g.y * 0.5 + 0.5, 0.0, 1.0));
+	}
+	if (v_lamp > 50.0 && abs(dot(n_g, v_axis_x)) > 0.75) {
+		float first = v_lamp - 100.0;
+		float drop = lamp_h - (y - v_base_y);
+		float sum = 0.0;
+		for (int k = 0; k < 2; k++) {
+			float da = v_along - (k == 0 ? first : first - sign(first) * lamp_step);
+			float dd = da * da + drop * drop + lamp_dist * lamp_dist;
+			float d = sqrt(dd);
+			sum += smoothstep(0.0, 0.55, drop / d) * lamp_dist / (d * dd);
+		}
+		light_out += albedo * lamp_tint * sum * lamp_dist * lamp_dist * lamp_gain;
 	}
 	// distance haze: Forward+ blends toward the sky gradient at this view elevation (engine fog
 	// is off here); Compatibility keeps its exponential flat fog fallback.

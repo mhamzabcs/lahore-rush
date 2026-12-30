@@ -48,6 +48,7 @@ const LAMP_SPACING := 26.0
 const LAMP_FIRST_S := 20.0
 const LAMP_MEDIAN_D := -1.5
 const LAMP_H := 10.45 # lamp head height above the median / pavement
+const LAMP_ENERGY := 19.0
 const LAMP_WHITE := Color(1.0, 0.95, 0.86)
 const LAMP_HEAD_OFFSET := 4.1 # heads at d = -1.5 +- 4.1 (race 2.6 / oncoming -5.6)
 const NEON_COLORS: Array[Color] = [
@@ -172,6 +173,7 @@ func _ready() -> void:
 	_build_collider()
 	_build_markings()
 	_build_edges_and_walls()
+	_lamp_positions()
 	_build_buildings_and_signs()
 	_build_arms()
 	_build_underpass_lamps()
@@ -1001,6 +1003,9 @@ func _build_buildings_and_signs() -> void:
 	facade_mat.set_shader_parameter("plaster_rough_tex", _load_tex(TEX_PLASTER + "rough_1k.jpg"))
 	facade_mat.set_shader_parameter("plaster_ao_tex", _load_tex(TEX_PLASTER + "ao_1k.jpg"))
 	facade_mat.set_shader_parameter("lit_fraction", 0.09)
+	if not route.divided: # single-arm posts on alternating kerbs, closer to the wall
+		facade_mat.set_shader_parameter("lamp_dist", 8.2)
+		facade_mat.set_shader_parameter("lamp_step", LAMP_SPACING * 2.0)
 	facade_mat.set_shader_parameter("energy", 0.30)
 	facade_mat.set_shader_parameter("shop_energy", 0.045)
 	_sync_facade_haze(facade_mat)
@@ -1332,6 +1337,9 @@ func _build_buildings_and_signs() -> void:
 				var front_frac := 0.5 if int(rec.side) == 1 else 0.0
 				custom = Color(ncol.r, ncol.g, ncol.b, float(rec.ledge_code) + 1.0 + front_frac)
 			building_items[idx][3] = custom
+			var tone: Color = building_items[idx][2]
+			tone.a = _wall_lamp(building_items[idx][1], float(rec.s_mid), side)
+			building_items[idx][2] = tone
 	_queue_building_signs(road_records)
 
 	var bmesh := BoxMesh.new()
@@ -3749,6 +3757,9 @@ func _lamp_positions() -> void:
 	# median twin-arm street lamps every 26 m (skipped through the underpass trench and anywhere
 	# the pole would stand on a carriageway at a bend/roundabout/side street)
 	_lamps.clear()
+	_lamp_codes.clear()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 60311
 	var s := LAMP_FIRST_S
 	var idx := 0
 	while s < route.L - 10.0:
@@ -3760,6 +3771,12 @@ func _lamp_positions() -> void:
 				clearance_log.append({"map": route.id, "kind": "prop", "prop": "lamp", "s": s, "action": "drop"})
 			else:
 				_lamps.append(s)
+				# a few heads are dead (1) or failing (0..1, see lamp_state.gdshaderinc)
+				var codes: Array[float] = []
+				for h in (2 if route.divided else 1):
+					var r := rng.randf()
+					codes.append(1.0 if r < 0.03 else (rng.randf_range(0.1, 0.9) if r < 0.07 else 0.0))
+				_lamp_codes.append([codes[0], codes[-1]])
 			idx += 1
 		s += LAMP_SPACING
 
@@ -3807,13 +3824,14 @@ func _lamp_post_mesh(two_arms: bool) -> ArrayMesh:
 
 
 func _build_lamps() -> void:
-	_lamp_positions()
 	var steel := _std_mat(Color(0.46, 0.48, 0.51), 0.55, 0.42)
 	var pole_mesh := _lamp_post_mesh(route.divided)
 	pole_mesh.surface_set_material(0, steel)
 	var head_mesh := BoxMesh.new() # the lit lens under each head
 	head_mesh.size = Vector3(0.62, 0.05, 0.24)
-	head_mesh.material = _emissive_mat(LAMP_WHITE, 7.0)
+	var lens := ShaderMaterial.new()
+	lens.shader = load("res://shaders/lamp_head.gdshader")
+	head_mesh.material = lens
 
 	var pole_items: Array = []
 	var head_items: Array = []
@@ -3838,7 +3856,7 @@ func _build_lamps() -> void:
 				var fh := route.frame_at(s, hd)
 				var hpv := Vector3(fh.x, base_y + LAMP_H, fh.z)
 				hp.append(hpv)
-				head_items.append([s, Transform3D(up_basis, hpv)])
+				head_items.append([s, Transform3D(up_basis, hpv), Color(_lamp_codes[i][side], 0.0, 0.0)])
 			heads.append(hp)
 		else:
 			# Old City (single carriageway): one kerb-side lamp per post, alternating sides
@@ -3856,23 +3874,24 @@ func _build_lamps() -> void:
 			pole_items.append([s, Transform3D(up_basis2.rotated(Vector3.UP, PI if side_sign > 0.0 else 0.0), Vector3(fc2.x, base_y, fc2.z))])
 			var fh2 := route.frame_at(s, d_pole - side_sign * LAMP_HEAD_OFFSET)
 			var hpv2 := Vector3(fh2.x, base_y + LAMP_H, fh2.z)
-			head_items.append([s, Transform3D(up_basis2, hpv2)])
+			head_items.append([s, Transform3D(up_basis2, hpv2), Color(_lamp_codes[i][0], 0.0, 0.0)])
 			heads.append([hpv2, hpv2])
 	_chunked_multimesh(pole_mesh, pole_items, "LampPoles", false, PROP_VIS_RANGE)
-	_chunked_multimesh(head_mesh, head_items, "LampHeads", false, PROP_VIS_RANGE)
+	_chunked_multimesh(head_mesh, head_items, "LampHeads", true, PROP_VIS_RANGE)
 	var glare_quad := QuadMesh.new()
 	var glare_mat := ShaderMaterial.new()
 	glare_mat.shader = load("res://shaders/lamp_glare.gdshader")
 	glare_quad.material = glare_mat
-	var glare := _multimesh(glare_quad, head_items.size())
+	var glare := _multimesh(glare_quad, head_items.size(), true)
 	glare.name = "LampGlare"
 	glare.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for i in head_items.size():
 		glare.multimesh.set_instance_transform(i, Transform3D(Basis.IDENTITY, (head_items[i][1] as Transform3D).origin))
+		glare.multimesh.set_instance_color(i, head_items[i][2])
 	for i in 10:
 		var l := SpotLight3D.new()
 		l.light_color = LAMP_WHITE
-		l.light_energy = 19.0
+		l.light_energy = LAMP_ENERGY
 		l.spot_range = 19.0
 		l.spot_angle = 55.0
 		l.spot_angle_attenuation = 0.8
@@ -3884,10 +3903,46 @@ func _build_lamps() -> void:
 		l.visible = false
 		add_child(l)
 		_lamp_lights.append(l)
+		_lamp_sel.append(0.0)
 	_lamp_head_positions = heads
 
 
 var _lamp_head_positions: Array = []
+var _lamp_codes: Array = [] # per lamp [left head, right head]
+var _lamp_sel: Array[float] = [] # condition of the lamp behind each pooled light
+var lamp_time := 0.0 # set by main, the value of the cloud_time shader global
+
+
+## Same as lamp_on() in shaders/lamp_state.gdshaderinc
+func lamp_on(code: float) -> float:
+	if code < 0.01:
+		return 1.0
+	if code > 0.99:
+		return 0.0
+	if fposmod(floorf(lamp_time * 0.4) * 0.618 + code * 7.0, 1.0) < 0.55:
+		return 1.0
+	var n := fposmod(floorf(lamp_time * 14.0) + floorf(code * 97.0), 101.0)
+	return 0.06 if fposmod(n * 0.7548 + n * n * 0.0123, 1.0) < 0.45 else 1.0
+
+
+## Position of the nearest working lamp along the front of a building, as 100 + metres; 0 = none.
+func _wall_lamp(xf: Transform3D, s_mid: float, side: int) -> float:
+	var best := 0.0
+	var best_d := 1e9
+	for i in range(maxi(0, int((s_mid - LAMP_FIRST_S) / LAMP_SPACING) - 14), _lamps.size()):
+		var ls: float = _lamps[i]
+		if ls > s_mid + 40.0:
+			break
+		if not route.divided and i % 2 != side:
+			continue
+		if absf(ls - s_mid) >= best_d or _lamp_codes[i][side] > 0.99:
+			continue
+		var fr := route.frame_at(ls, 0.0)
+		var along := (xf.affine_inverse() * Vector3(fr.x, xf.origin.y, fr.z)).z * xf.basis.z.length()
+		if absf(along) < 34.0:
+			best_d = absf(ls - s_mid)
+			best = 100.0 + along
+	return best
 
 
 func _build_glow_pools() -> void:
@@ -3928,7 +3983,10 @@ func _build_glow_pools() -> void:
 				pool_alpha = 1.0 if side == 0 else 0.0
 				var mid: Vector3 = (hp + (_lamp_head_positions[i][1] as Vector3)) * 0.5
 				pool_mmi.multimesh.set_instance_transform(i * 2 + side, Transform3D(basis if side == 0 else Basis.from_scale(Vector3.ONE * 0.001), Vector3(mid.x, y_base + 0.035, mid.z)))
-			pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(1.0, 0.95, 0.86, pool_alpha))
+			if hdr:
+				pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(_lamp_codes[i][0], _lamp_codes[i][1], 0.0, pool_alpha))
+			else:
+				pool_mmi.multimesh.set_instance_color(i * 2 + side, Color(1.0, 0.95, 0.86, pool_alpha if _lamp_codes[i][side] < 0.99 else 0.0))
 
 	# neon spill washes along both kerbs (coloured by a neon building when one is alongside)
 	var spills: Array = []
@@ -4324,20 +4382,29 @@ func _process(delta: float) -> void:
 				var i2 := best + span
 				for side in 2:
 					var light := _lamp_lights[li]
+					var code: float = _lamp_codes[i2][side] if i2 >= 0 and i2 < _lamps.size() else 1.0
+					_lamp_sel[li] = code
 					if li < _lamp_shafts.size():
 						var shaft := _lamp_shafts[li]
-						if i2 < 0 or i2 >= _lamps.size():
+						if code > 0.99:
 							shaft.visible = false
 						else:
 							shaft.visible = true
 							shaft.position = _lamp_head_positions[i2][side] + Vector3(0.0, -4.0, 0.0)
 					li += 1
-					if i2 < 0 or i2 >= _lamps.size():
+					if code > 0.99:
 						light.visible = false
 						continue
 					light.visible = true
 					light.position = _lamp_head_positions[i2][side]
 			_update_rain_lamp_positions()
+	for i in _lamp_sel.size():
+		if _lamp_sel[i] > 0.01 and _lamp_sel[i] < 0.99:
+			var on := lamp_on(_lamp_sel[i])
+			_lamp_lights[i].light_energy = LAMP_ENERGY * on
+			_lamp_shafts[i].visible = on > 0.5
+		else:
+			_lamp_lights[i].light_energy = LAMP_ENERGY
 	if absf(car_s - _last_sign_s) > 3.0:
 		_last_sign_s = car_s
 		_update_sign_lights(target.get_global_transform_interpolated().origin)
