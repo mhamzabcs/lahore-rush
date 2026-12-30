@@ -86,6 +86,7 @@ class StubCar:
 	var linear_velocity := Vector3(12.0, 0.0, 5.0)
 	var global_position := Vector3(1.0, 1.0, 2.0)
 	var road_y := 0.0
+	var in_boost := true
 
 
 class StubVeh:
@@ -116,8 +117,8 @@ class StubRivals:
 	func drop_missing_net(players_now: Array) -> void:
 		dropped.append(players_now.size())
 
-	func apply_net_state(id: String, s: float, d: float, y: float, yaw: float, vs: float, vd: float, fin: float, late: float) -> void:
-		states.append({"id": id, "s": s, "d": d, "y": y, "yaw": yaw, "vs": vs, "vd": vd, "fin": fin, "late": late})
+	func apply_net_state(id: String, s: float, d: float, y: float, yaw: float, vs: float, vd: float, fin: float, late: float, nitro := false) -> void:
+		states.append({"id": id, "s": s, "d": d, "y": y, "yaw": yaw, "vs": vs, "vd": vd, "fin": fin, "late": late, "nitro": nitro})
 
 
 class StubTraffic:
@@ -322,6 +323,12 @@ func _test_game_online() -> void:
 	main.net_apply_bump("p1", 3.0, -2.0)
 	_check(car.linear_velocity == v_mid, "second bump inside the cooldown is ignored")
 
+	# nitro flag lights the ghost's flames, and they go out when it clears or packets stop
+	rivals.apply_net_state("p3", car.road_s + 60.0, 5.0, 0.0, 1.5, 0.0, 0.0, -1.0, 0.0, true)
+	await _frames(20)
+	_check(chen.flames.visible and not alice.flames.visible, "nitro flag lights only that ghost's flames")
+	await _frames(150)
+	_check(not chen.flames.visible, "ghost flames go out when packets stop")
 	# collision with a ghost emits the net bump signal
 	var bump_out: Array = []
 	rivals.net_bump.connect(func(r, dx, dz): bump_out.append([r.net_id, dx, dz]))
@@ -494,13 +501,16 @@ func _test_relay() -> void:
 		var g: Dictionary = st2.rivals.states[st2.rivals.states.size() - 1]
 		_check(g.id == n1.you and absf(g.s - 42.5) < 0.01 and absf(g.d - 3.25) < 0.01 and absf(g.vs - 12.0) < 0.01 and absf(g.vd - 5.0) < 0.01, "state carries id, s, d, vs, vd (s=%.2f d=%.2f vs=%.2f vd=%.2f)" % [g.s, g.d, g.vs, g.vd])
 		_check(absf(g.y - 0.4885) < 0.02 and absf(g.yaw + 1.2) < 0.01 and g.fin < 0.0, "state carries jump height, yaw and no finish time while racing")
+		_check(g.nitro, "state carries the nitro flag")
 
 	# finish time relay
 	st1.race_state = "finished"
+	st1.car.in_boost = false
 	st1.finish_time = 77.25
 	n1.send_state()
 	ok = await _wait_until(func(): return _has_fin(st2.rivals.states, 77.25), 600)
 	_check(ok, "finish time is relayed right away (fin=77.25)")
+	_check(not st2.rivals.states[-1].nitro, "nitro flag clears when the boost ends")
 
 	# bump relay (host -> guest)
 	n1.send_bump(n2.you, 1.5, -2.5)

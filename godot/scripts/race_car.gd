@@ -7,6 +7,8 @@ const WHEEL := "res://assets/models/race_wheel.glb"
 const TEX := "res://assets/textures/car/"
 const DARK := Color(0.072, 0.072, 0.080)
 
+const FLAME_POOL := Color(0.26, 0.04, 0.14) # pink light on the road under the nitro flames
+
 static var _meshes := {}
 static var _wheel_mats := {}
 static var _glass: StandardMaterial3D
@@ -141,3 +143,48 @@ static func add_wheel(pivot: Node3D, side: float) -> Node3D:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	spin.add_child(mi)
 	return spin
+
+
+## Nitro: one flame per exhaust tip plus pink light on the road. `parent` has its origin at road level.
+static func add_flames(parent: Node3D) -> Node3D:
+	var root := Node3D.new()
+	root.name = "Flames"
+	root.visible = false
+	parent.add_child(root)
+	var pool_mat := StandardMaterial3D.new()
+	pool_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	pool_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	pool_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	pool_mat.albedo_texture = JRUtil.make_radial_tex(64, 2.2)
+	var pool_mesh := PlaneMesh.new()
+	pool_mesh.size = Vector2(2.4, 3.6)
+	pool_mesh.material = pool_mat
+	var pool := MeshInstance3D.new() # child 0: road pool
+	pool.mesh = pool_mesh
+	pool.position = Vector3(0.0, 0.055, 3.65)
+	pool.layers = 2
+	root.add_child(pool)
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://shaders/nitro_flame.gdshader")
+	var quad := QuadMesh.new()
+	quad.material = mat
+	for sx in [-0.475, -0.365, 0.365, 0.475]: # pipe positions from add_trim() in tools/build_race_car.py
+		var mi := MeshInstance3D.new()
+		mi.mesh = quad
+		mi.custom_aabb = AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 1.4)) # the shader places the quad
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.position = Vector3(sx, 0.272, 2.185)
+		root.add_child(mi)
+	return root
+
+
+## `glow` 0..1 is the eased boost, `t` a running clock for the flicker.
+static func update_flames(root: Node3D, glow: float, t: float) -> void:
+	root.visible = glow > 0.04
+	if not root.visible:
+		return
+	((root.get_child(0) as MeshInstance3D).mesh.surface_get_material(0) as StandardMaterial3D).albedo_color = FLAME_POOL * glow
+	((root.get_child(1) as MeshInstance3D).mesh.surface_get_material(0) as ShaderMaterial).set_shader_parameter("power", glow)
+	for i in range(1, root.get_child_count()):
+		var flick := 0.86 + 0.14 * sin(t * 47.0 + float(i) * 2.1) * sin(t * 23.0 + 0.7)
+		(root.get_child(i) as Node3D).scale.z = (0.35 + 0.75 * glow) * flick

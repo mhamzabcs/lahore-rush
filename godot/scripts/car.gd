@@ -166,9 +166,7 @@ var _rim_t := 0.0
 var _led_rear_mat: ShaderMaterial
 var _tail_glow_mat: StandardMaterial3D
 var _head_beam_mat: StandardMaterial3D
-var _flames: Array[Node3D] = []
-var _flame_mats: Array[StandardMaterial3D] = []
-var _flame_pool_mat: StandardMaterial3D
+var _flames: Node3D
 var _brake_glow := 0.5
 var _lean_roll := 0.0
 var _lean_pitch := 0.0
@@ -679,7 +677,7 @@ func _build_visuals() -> void:
 	_body_pivot.add_child(shell)
 	_build_wheels()
 	_build_lights()
-	_build_flames()
+	_flames = RaceCar.add_flames(_visual)
 
 
 func _build_shell() -> Node3D:
@@ -833,54 +831,6 @@ func _build_lights() -> void:
 	_visual.add_child(bounce)
 
 
-func _build_flames() -> void:
-	var flame_tex := JRUtil.make_flame_tex()
-	_flame_pool_mat = StandardMaterial3D.new()
-	_flame_pool_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_flame_pool_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_flame_pool_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	_flame_pool_mat.albedo_texture = JRUtil.make_radial_tex(64, 2.2)
-	_flame_pool_mat.albedo_color = Color(0.02, 0.12, 0.24)
-	var pool := MeshInstance3D.new()
-	var pool_mesh := PlaneMesh.new()
-	pool_mesh.size = Vector2(2.4, 3.6)
-	pool_mesh.material = _flame_pool_mat
-	pool.mesh = pool_mesh
-	pool.position = Vector3(0.0, 0.055, 3.65)
-	pool.visible = false
-	pool.name = "FlamePool"
-	pool.layers = 2
-	_flames.append(pool) # index 0: road pool
-	_visual.add_child(pool)
-
-	# two crossed quads per exhaust (flat + vertical), extending backward along +Z from the nozzle
-	var qlen := 1.15
-	var flat_basis := Basis(Vector3(1, 0, 0), Vector3(0, 0, 1), Vector3(0, -1, 0))
-	var vert_basis := Basis(Vector3(0, 1, 0), Vector3(0, 0, 1), Vector3(1, 0, 0))
-	for sx in [-0.42, 0.42]:
-		var fg := Node3D.new()
-		fg.name = "Flame"
-		fg.position = Vector3(sx, 0.272, 2.13)
-		fg.visible = false
-		_visual.add_child(fg)
-		for which in 2:
-			var mat := StandardMaterial3D.new()
-			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-			mat.albedo_texture = flame_tex
-			mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-			mat.albedo_color = Color(0.12, 0.55, 1.25) if which == 0 else Color(1.0, 1.8, 2.5)
-			var qm := QuadMesh.new()
-			qm.size = Vector2(0.27 if which == 0 else 0.14, qlen)
-			qm.material = mat
-			var mi := MeshInstance3D.new()
-			mi.mesh = qm
-			mi.transform = Transform3D(flat_basis if which == 0 else vert_basis, Vector3(0.0, 0.0, qlen * 0.5))
-			fg.add_child(mi)
-		_flames.append(fg)
-
-
 ## Crumple the shell around a road-coordinate impact: (ds, dd) = contact offset from the car centre
 ## (along the road / to the left), (push_s, push_d) = push direction on the car, hit = closing speed m/s.
 func dent(ds: float, dd: float, push_s: float, push_d: float, hit: float) -> void:
@@ -1000,15 +950,4 @@ func _sync_visual_pose(delta: float) -> void:
 
 	# afterburner flames
 	_boost_glow = JRUtil.damp(_boost_glow, 1.0 if in_boost else 0.0, 18.0 if in_boost else 10.0, delta)
-	var on := _boost_glow > 0.04
-	for i in _flames.size():
-		var f := _flames[i]
-		f.visible = on
-		if not on:
-			continue
-		if i == 0: # road pool
-			f.scale = Vector3.ONE
-			_flame_pool_mat.albedo_color = Color(0.02 * _boost_glow, 0.12 * _boost_glow, 0.24 * _boost_glow)
-		else:
-			var flick := 0.86 + 0.14 * sin(_t * 47.0 + float(i) * 2.1) * sin(_t * 23.0 + 0.7)
-			f.scale = Vector3(1.0, 1.0, (0.75 + 0.55 * _boost_glow) * flick)
+	RaceCar.update_flames(_flames, _boost_glow, _t)

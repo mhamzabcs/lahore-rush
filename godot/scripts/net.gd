@@ -435,7 +435,7 @@ func _on_msg(m: Dictionary) -> void:
 			main.rivals.apply_net_state(
 				String(m.get("id", "")), float(m.get("s", 0.0)), float(m.get("d", 0.0)), float(m.get("y", 0.0)),
 				float(m.get("yaw", 0.0)), float(m.get("vs", 0.0)), float(m.get("vd", 0.0)),
-				float(fin) if fin != null else -1.0, delay(m))
+				float(fin) if fin != null else -1.0, delay(m), float(m.get("n", 0.0)) > 0.0)
 	elif t == "bump":
 		if racing and main != null:
 			main.net_apply_bump(String(m.get("id", "")), float(m.get("x", 0.0)), float(m.get("z", 0.0)))
@@ -482,7 +482,7 @@ func send_state() -> void:
 	var msg := {
 		"t": "s", "lag": snappedf(lag, 0.001), "s": snappedf(car.road_s, 0.01), "d": snappedf(car.road_d, 0.01),
 		"y": snappedf(jump_h, 0.01), "yaw": snappedf(car.heading, 0.001), "vs": snappedf(along, 0.01),
-		"vd": snappedf(across, 0.01), "fin": fin,
+		"vd": snappedf(across, 0.01), "fin": fin, "n": 1 if car.in_boost else 0,
 	}
 	send(msg)
 

@@ -87,6 +87,8 @@ class Racer:
 	var fuel := 100.0
 	var boost_t := 0.0
 	var boost_cool := 0.0
+	var boost_glow := 0.0 # eased boost for the flames
+	var flames: Node3D
 	var vs := 0.0
 	var vd := 0.0
 	var yaw_off := 0.0
@@ -244,6 +246,8 @@ func _make_racer_visual(r: Racer) -> Node3D:
 	var number := int(digits.left(2)) if digits.length() >= 2 else 11 * (r.idx + 1)
 	RaceCar.dress(mi, RaceCar.body_mats(r.color, clampi(number, 10, 99), 0.10 + 0.04 * float(r.idx % 4)))
 	holder.add_child(mi)
+	r.flames = RaceCar.add_flames(body)
+	r.flames.position = holder.position # back down to road level
 	for wi in 4:
 		var front := wi < 2
 		var side := 1.0 if (wi % 2 == 0) else -1.0
@@ -300,6 +304,8 @@ func reset_grid() -> void:
 			a.seen = false
 			a.net_y = 0.0
 			a.bump_t = 0.0
+			a.boost_t = 0.0
+			a.boost_glow = 0.0
 			_place_net(a)
 		return
 	for i in rivals.size():
@@ -318,6 +324,7 @@ func reset_grid() -> void:
 		a.v_lat = 0.0
 		a.fuel = 100.0
 		a.boost_t = 0.0
+		a.boost_glow = 0.0
 		a.boost_cool = _rng.randf_range(1.5, 5.0)
 		a.gear = 1
 		a.shift_t = 0.0
@@ -418,7 +425,7 @@ func stop_online() -> void:
 
 
 ## A remote state packet arrived: carry the ghost on at its velocity for the one-way lag.
-func apply_net_state(id: String, s: float, d: float, y: float, yaw: float, vs: float, vd: float, fin: float, late: float) -> void:
+func apply_net_state(id: String, s: float, d: float, y: float, yaw: float, vs: float, vd: float, fin: float, late: float, nitro := false) -> void:
 	for r in net_racers:
 		if r.net_id != id:
 			continue
@@ -428,6 +435,7 @@ func apply_net_state(id: String, s: float, d: float, y: float, yaw: float, vs: f
 		r.v_s = vs
 		r.v_d = vd
 		r.net_y = y
+		r.boost_t = 1.0 if nitro else 0.0 # drives the flames only
 		r.net_age = 0.0
 		r.seen = true
 		if fin >= 0.0:
@@ -474,6 +482,8 @@ func _update_net_racers(dt: float) -> void:
 				r.t_d += r.v_d * dt
 				r.d_s += r.v_s * dt
 				r.d_d += r.v_d * dt
+			else:
+				r.boost_t = 0.0 # packets stopped
 			var err := r.t_s - r.d_s
 			r.d_s += err if absf(err) > 15.0 else err * k
 			r.d_d += (r.t_d - r.d_d) * k
@@ -873,6 +883,9 @@ func _update_visuals(dt: float, car: RigidBody3D) -> void:
 			var accel: float = (a.speed - a.prev_v) / dt if dt > 0.0 else 0.0
 			a.body.rotation.x = JRUtil.damp(a.body.rotation.x, clampf(accel * 0.0034, -0.04, 0.05), 7.0, dt)
 		a.prev_v = a.speed
+		var boosting := a.boost_t > 0.0
+		a.boost_glow = JRUtil.damp(a.boost_glow, 1.0 if boosting else 0.0, 18.0 if boosting else 10.0, dt)
+		RaceCar.update_flames(a.flames, a.boost_glow, _t + float(a.idx))
 		for w in a.wheels:
 			var sp: Node3D = w.spin
 			sp.rotation.x -= a.speed / WHEEL_R * dt

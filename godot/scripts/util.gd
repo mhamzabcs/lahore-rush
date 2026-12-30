@@ -103,23 +103,6 @@ static func make_wind_tex() -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
-static func make_flame_tex() -> ImageTexture:
-	var w := 32
-	var h := 128
-	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	for y in h:
-		var t := 1.0 - float(y) / float(h - 1) # 0 nozzle (bottom row, v=1) -> 1 tail
-		var taper := pow(1.0 - t, 1.3)
-		for x in w:
-			var u := float(x) / float(w - 1) * 2.0 - 1.0
-			var body := pow(clampf(1.0 - u * u, 0.0, 1.0), 1.5)
-			var wisp := 0.86 + 0.14 * sin(u * 9.0 + t * 14.0)
-			var a := clampf(body * taper * wisp, 0.0, 1.0)
-			img.set_pixel(x, y, Color(1, 1, 1, a))
-	return ImageTexture.create_from_image(img)
-
-
-
 static func make_night_env_tex() -> ImageTexture:
 	# Painted night-street environment (equirect panorama) for glossy paint/glass/chrome reflections —
 	# the Godot equivalent of the web build's makeEnvTex(): navy sky, neon city band on the horizon,

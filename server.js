@@ -167,7 +167,7 @@ function handleMessage(client, m) {
   } else if (m.t === 's') {
     const room = client.room;
     if (!room) return;
-    for (const c of room.players.values()) if (c !== client) sendJSON(c, { t: 's', id: client.id, lag: +m.lag || 0, s: +m.s, d: +m.d, y: +m.y, yaw: +m.yaw, vs: +m.vs, vd: +m.vd, fin: m.fin != null ? +m.fin : null });
+    for (const c of room.players.values()) if (c !== client) sendJSON(c, { t: 's', id: client.id, lag: +m.lag || 0, s: +m.s, d: +m.d, y: +m.y, yaw: +m.yaw, vs: +m.vs, vd: +m.vd, fin: m.fin != null ? +m.fin : null, n: m.n ? 1 : 0 });
   } else if (m.t === 'bump' || m.t === 'th' || m.t === 'tr') {
     const room = client.room;
     if (!room || (m.t === 'tr' && room.hostId !== client.id)) return; // only the host drives the traffic
