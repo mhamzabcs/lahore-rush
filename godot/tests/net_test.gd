@@ -287,6 +287,7 @@ func _test_game_online() -> void:
 	main.race_time = 5.0
 	await _frames(4)
 	_check(main.rank == 2 and main.ahead != null and main.ahead.name == "ALICE" and main.behind != null and main.behind.name == "CHEN", "online ranking: ALICE ahead, CHEN behind -> P2 (rank=%d)" % main.rank)
+	_check(main.ahead.fin == false and main.behind.fin == false, "drivers still racing are not marked FIN")
 	# OVERTAKEN when both are ahead (uses room size in the callout)
 	main.callouts.clear()
 	rivals.apply_net_state("p3", car.road_s + 30.0, 6.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0)

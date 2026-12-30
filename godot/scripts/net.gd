@@ -3,7 +3,7 @@ extends Node
 ## web build's src/45_net.js: each human broadcasts their car's road position/velocity 15x/s, the
 ## host simulates the traffic and sends it 10x/s, ghosts are solid, traffic hits are reported back.
 ## The relay URL defaults to ws://localhost:8080 (start it with `node server.js`) and can be
-## overridden with the LR_SERVER env var (e.g. wss://your-host).
+## overridden with the LR_SERVER env var (e.g. wss://your-host). In a browser it is the page's own host.
 
 const NET_COLORS := [
 	Color("ffd23a"), Color("3a8cff"), Color("3aff8a"), Color("ff8a2a"),
@@ -64,6 +64,8 @@ func ws_url() -> String:
 	var env := OS.get_environment("LR_SERVER")
 	if env != "":
 		return env
+	if OS.has_feature("web"): # the page and the relay come from the same server
+		return String(JavaScriptBridge.eval("location.origin.replace(/^http/, 'ws')", true))
 	return "ws://localhost:8080"
 
 

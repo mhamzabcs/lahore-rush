@@ -25,6 +25,33 @@ function loadIndex() {
   indexGzip = zlib.gzipSync(buf, { level: 9 });
   indexBr = zlib.brotliCompressSync(buf);
 }
+
+/* the Godot web build, at /play/ (export it first: see godot/README.md, Exports) */
+const WEB = path.join(__dirname, 'builds', 'web');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.png': 'image/png' };
+const webCache = new Map(); // file name -> { etag, gz: Promise<Buffer> }
+function serveWeb(name, req, res) {
+  const file = path.join(WEB, name);
+  fs.stat(file, (err, st) => {
+    if (err) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('Not found. Export the Godot web build first (godot/README.md, Exports).'); return; }
+    const etag = `"${st.size}-${Math.round(st.mtimeMs)}"`;
+    const headers = { 'Content-Type': TYPES[path.extname(name)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ETag: etag, Vary: 'Accept-Encoding' };
+    if (String(req.headers['if-none-match'] || '').replace(/^W\//, '') === etag) { res.writeHead(304, headers); res.end(); return; }
+    if (!String(req.headers['accept-encoding'] || '').includes('gzip')) {
+      res.writeHead(200, { ...headers, 'Content-Length': st.size });
+      fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+      return;
+    }
+    let e = webCache.get(name);
+    if (!e || e.etag !== etag) {
+      e = { etag, gz: fs.promises.readFile(file).then((b) => new Promise((ok, no) => zlib.gzip(b, (er, z) => (er ? no(er) : ok(z))))) };
+      webCache.set(name, e);
+    }
+    e.gz.then((z) => { res.writeHead(200, { ...headers, 'Content-Encoding': 'gzip', 'Content-Length': z.length }); res.end(z); },
+      () => { webCache.delete(name); res.writeHead(500); res.end('could not be read'); });
+  });
+}
+
 const server = http.createServer((req, res) => {
   const url = (req.url || '/').split('?')[0];
   if (url === '/' || url === '/index.html') {
@@ -42,7 +69,9 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, headers);
       res.end(body);
     });
-  } else if (url === '/health') { res.writeHead(200); res.end('ok'); }
+  } else if (url === '/play') { res.writeHead(302, { Location: '/play/' }); res.end(); }
+  else if (/^\/play\/(index[\w.]*)?$/.test(url)) serveWeb(url.slice(6) || 'index.html', req, res);
+  else if (url === '/health') { res.writeHead(200); res.end('ok'); }
   else if (url === '/favicon.ico') { res.writeHead(204); res.end(); }
   else { res.writeHead(404); res.end('not found'); }
 });
@@ -186,6 +215,7 @@ server.listen(PORT, () => {
   console.log('');
   console.log('  LAHORE RUSH — multiplayer relay running');
   console.log('  Local:    http://localhost:' + PORT);
+  console.log('  Godot version: add /play/ to any of these addresses');
   const nets = os.networkInterfaces();
   for (const name of Object.keys(nets)) for (const ni of nets[name] || []) {
     if (ni.family === 'IPv4' && !ni.internal) console.log('  Network:  http://' + ni.address + ':' + PORT + '   (friends on the same Wi-Fi open this)');

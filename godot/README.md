@@ -187,9 +187,11 @@ godot --headless --path godot --export-release "Web" ../builds/web/index.html   
 ```
 
 The macOS zip unpacks to `Lahore Rush.app` (unsigned: right-click → Open the first time).
-The Web build is static files: serve `builds/web/` from any web server (or the repo-root
-`node server.js`, copying `builds/web/*` over `index.html` if you want the relay's static
-server to host it). Online play needs `ws://localhost:8080` (or `LR_SERVER=wss://…` at build time).
+The Web build is static files. The repo-root `node server.js` serves `builds/web/` at `/play/`, and
+a browser game connects to the relay on the page's own host, so friends only need one link:
+`http://<your-ip>:8080/play/` on the same Wi-Fi, or `ngrok http 8080` and `https://<name>/play/`.
+Re-export after changing the game. The desktop app uses `ws://localhost:8080` unless the
+`LR_SERVER=wss://…` environment variable is set when it starts.
 
 ## Feel parity (Phase 1)
 

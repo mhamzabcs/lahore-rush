@@ -4327,6 +4327,13 @@ func _update_wet_reflection(delta: float) -> void:
 		return
 	var fwd := -cam.global_transform.basis.z
 	var up := cam.global_transform.basis.y
+	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
+		# every second frame in the browser, where the extra draw calls cost most; the road keeps the
+		# matrix the picture was taken with, so reflections stay in place
+		if Engine.get_process_frames() % 2 == 1:
+			_wet_shader.set_shader_parameter("cam_pos", eye)
+			return
+		_refl_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	var eye2 := eye - plane_n * (2.0 * dist_plane)
 	var f2 := fwd - plane_n * (2.0 * fwd.dot(plane_n))
 	var u2 := up - plane_n * (2.0 * up.dot(plane_n))

@@ -158,7 +158,51 @@ func _ready() -> void:
 		camera.title_mode = true
 		if auto_start:
 			start_race()
+	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
+		_steady_lights()
+		_warm_shaders()
 	print("Lahore Rush v2 ready — ", route.name, " (", MAP_NAME(), ") — Godot ", Engine.get_version_info().string)
+
+
+# ============================================================ browser renderer: no shader compiles mid-race
+
+## The Compatibility renderer compiles a material again for each mix of light types touching an object
+## (none / omni / spot / both), a 30-300 ms freeze each time. One black light of each type over the
+## whole map keeps the mix constant.
+func _steady_lights() -> void:
+	var omni := OmniLight3D.new()
+	omni.omni_range = 20000.0
+	var spot := SpotLight3D.new()
+	spot.spot_range = 40000.0
+	spot.spot_angle = 80.0
+	spot.position.y = 15000.0
+	spot.rotation_degrees.x = -90.0
+	for l: Light3D in [omni, spot]:
+		l.name = "Steady" + l.get_class()
+		l.light_color = Color.BLACK
+		l.light_specular = 0.0
+		add_child(l)
+
+
+## Draws every object in the city once, hidden ones too, so all shaders compile while loading.
+func _warm_shaders() -> void:
+	await RenderingServer.frame_pre_draw
+	var shown: Array[Node3D] = []
+	var margins := {}
+	for n: Node3D in find_children("*", "Node3D", true, false):
+		if n is Light3D:
+			continue
+		if not n.visible:
+			n.visible = true
+			shown.append(n)
+		if n is GeometryInstance3D:
+			margins[n] = n.extra_cull_margin
+			n.extra_cull_margin = 16384.0
+	await RenderingServer.frame_post_draw
+	for n in shown:
+		n.visible = false
+	for n in margins:
+		n.extra_cull_margin = margins[n]
 
 
 func MAP_NAME() -> String:
@@ -192,6 +236,9 @@ func _watch_gpu(delta: float) -> void:
 	var ms := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
 	if world != null and world._refl_vp != null:
 		ms += RenderingServer.viewport_get_measured_render_time_gpu(world._refl_vp.get_viewport_rid())
+	if OS.has_feature("web"):
+		# browsers report no GPU time: go by the frame rate, below about 40 fps counts as too slow
+		ms = 20.0 if delta > 0.025 else 13.0
 	_gpu_ms = lerpf(_gpu_ms, ms, 1.0 - exp(-delta * 1.5))
 	_gpu_wait -= delta
 	if _gpu_wait > 0.0 or get_viewport().scaling_3d_scale >= 1.0 and _render_step == 0:
@@ -980,6 +1027,9 @@ func _update_race_logic(dt: float) -> void:
 					ah = {"name": r.name, "s": r.d_s, "fin": -1.0}
 			elif bh == null or (float(bh["fin"]) < 0.0 and r.d_s > float(bh["s"])):
 				bh = {"name": r.name, "s": r.d_s, "fin": -1.0}
+		for o in [ah, bh]: # finish time -> finished yes/no, as in solo
+			if o != null:
+				o.fin = float(o.fin) >= 0.0
 	else:
 		for a in rivals.rivals:
 			if a.s > s:
