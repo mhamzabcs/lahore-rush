@@ -6,6 +6,11 @@ class_name JRUtil
 ## arrows / stars / dashes with ASCII stand-ins; leaves everything untouched when the glyph exists.
 static var _glyph_cache: Dictionary = {}
 
+## HUD parts redraw on alternate frames in the browser, where canvas drawing is slow; every frame elsewhere.
+static func hud_due(slot: int) -> bool:
+	return not OS.has_feature("web") or Engine.get_process_frames() % 2 == slot
+
+
 static func glyph(font: Font, text: String) -> String:
 	if font == null or text == "":
 		return text

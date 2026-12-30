@@ -21,16 +21,32 @@ var combo_t := 0.0
 var race_state := "countdown"
 var _s := 1.0
 var _origin := Vector2.ZERO
+var _font: SystemFont
+var _arms: Array = [] # [x0, z0, x1, z1, length, line width] of each closed-off side street
 
 
 func _ready() -> void:
 	name = "Minimap"
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_font = SystemFont.new()
+	_font.font_names = PackedStringArray(["DIN Condensed", "Arial Narrow", "Impact", "Helvetica Neue"])
+	_font.font_weight = 700
 
 
 func _process(_delta: float) -> void:
-	queue_redraw()
+	if JRUtil.hud_due(1):
+		queue_redraw()
+
+
+func _build_arms() -> void:
+	for a in route.arms:
+		var side: float = float(a[1])
+		var w: float = float(a[3])
+		var fr := route.frame_at(float(a[0]), 5.5 if side > 0.0 else -8.5)
+		var ang: float = fr.a + float(a[2]) * PI / 180.0
+		var ln: float = 150.0 if w > 10.0 else 105.0
+		_arms.append([fr.x, fr.z, fr.x + sin(ang) * ln, fr.z + cos(ang) * ln, ln, 10.0 if w > 20.0 else 6.0])
 
 
 func _pt(px: float, pz: float, cxr: float, czr: float, c: float, s: float) -> Vector2:
@@ -84,20 +100,15 @@ func _draw() -> void:
 		draw_polyline(pts, Color(0.93, 0.965, 0.97), 14.0, true)
 
 	# closed-off side streets
-	for a in route.arms:
-		var s_arm: float = float(a[0])
-		var side: float = float(a[1])
-		var rel: float = float(a[2])
-		var w: float = float(a[3])
-		var fr := route.frame_at(s_arm, 5.5 if side > 0.0 else -8.5)
-		var ang: float = fr.a + rel * PI / 180.0
-		var ln: float = 150.0 if w > 10.0 else 105.0
-		var p0 := _pt(fr.x, fr.z, car_x, car_z, c, s)
-		var p1 := _pt(fr.x + sin(ang) * ln, fr.z + cos(ang) * ln, car_x, car_z, c, s)
+	if _arms.is_empty():
+		_build_arms()
+	for a in _arms:
+		var p0 := _pt(a[0], a[1], car_x, car_z, c, s)
+		var p1 := _pt(a[2], a[3], car_x, car_z, c, s)
 		var mid := (p0 + p1) * 0.5
-		if (mid - centre).length() > R + ln * K * 0.5:
+		if (mid - centre).length() > R + float(a[4]) * K * 0.5:
 			continue
-		draw_line(_clamp_rim(p0), _clamp_rim(p1), Color(0.745, 0.843, 0.87, 0.4), 10.0 if w > 20.0 else 6.0, true)
+		draw_line(_clamp_rim(p0), _clamp_rim(p1), Color(0.745, 0.843, 0.87, 0.4), a[5], true)
 
 	# saved draw commands clip: checkpoint stars + rival dots only inside the rim
 	for ci in range(cp, Route.NCP):
@@ -156,9 +167,7 @@ func _draw_star(p: Vector2, r: float, fill: Color, outline: Color) -> void:
 
 
 func _draw_text_c(text: String, center: Vector2, size: int, color: Color) -> void:
-	var sf := SystemFont.new()
-	sf.font_names = PackedStringArray(["DIN Condensed", "Arial Narrow", "Impact", "Helvetica Neue"])
-	sf.font_weight = 700
+	var sf := _font
 	var w := sf.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 	var asc := sf.get_ascent(size)
 	var desc := sf.get_descent(size)

@@ -91,12 +91,21 @@ func _process(delta: float) -> void:
 			cs.remove_at(i)
 		i -= 1
 	# hint pill: starts fading when hint_t < 0.6 (web #hint.fade transition .6s)
-	queue_redraw()
+	if main.msg_active or JRUtil.hud_due(0):
+		queue_redraw()
 
 
 # ============================================================ text helpers
 
+var _char_w := {} # single letters are measured many times a frame by the letter-spaced labels
+
+
 func _tw(font: Font, text: String, size: int) -> float:
+	if text.length() == 1:
+		var key := Vector3i(font.get_instance_id() & 0x7fffffff, text.unicode_at(0), size)
+		if not _char_w.has(key):
+			_char_w[key] = font.get_string_size(JRUtil.glyph(font, text), HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+		return _char_w[key]
 	return font.get_string_size(JRUtil.glyph(font, text), HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
 
 

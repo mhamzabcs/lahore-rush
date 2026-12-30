@@ -101,7 +101,12 @@ var _steer := 0.0
 const STEER_INPUT_RATE := 35.0 # fast attack: key press -> 63% front wheel target in ~58 ms total (120 Hz)
 const STEER_RELEASE_RATE := 12.0 # original gentle return-to-centre, keeps high-speed corrections calm
 const RENDER_PIXELS: Array[float] = [1920.0 * 1200.0, 1600.0 * 1000.0, 1440.0 * 900.0, 1280.0 * 720.0]
-var _render_step := 2 # holds 60 fps full screen on an M1 Pro
+# the browser renderer is lighter on the GPU: an M1 Pro drives as fast at full Retina size as at
+# 1440 x 900 (the CPU is the limit there), so start sharp and step down only if frames come late
+const WEB_RENDER_PIXELS: Array[float] = [2880.0 * 1620.0, 1920.0 * 1200.0, 1440.0 * 900.0, 1280.0 * 720.0]
+var _web := OS.has_feature("web")
+var _render_pixels := WEB_RENDER_PIXELS if _web else RENDER_PIXELS
+var _render_step := 0 if _web else 2 # step 2 holds 60 fps full screen on an M1 Pro
 var _gpu_ms := 0.0
 var _gpu_wait := 4.0 # let shaders and buffers settle before judging
 var _jump_cool := 0.0
@@ -227,8 +232,8 @@ func _apply_render_scale() -> void:
 	var fsr := RenderingServer.get_current_rendering_method() == "forward_plus"
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_FSR if fsr else Viewport.SCALING_3D_MODE_BILINEAR
 	vp.fsr_sharpness = 0.6
-	vp.msaa_3d = Viewport.MSAA_2X if _render_step == RENDER_PIXELS.size() - 1 else Viewport.MSAA_4X
-	vp.scaling_3d_scale = clampf(sqrt(RENDER_PIXELS[_render_step] / (sz.x * sz.y)), 0.25, 1.0)
+	vp.msaa_3d = Viewport.MSAA_2X if _web or _render_step == _render_pixels.size() - 1 else Viewport.MSAA_4X
+	vp.scaling_3d_scale = clampf(sqrt(_render_pixels[_render_step] / (sz.x * sz.y)), 0.25, 1.0)
 	RenderingServer.viewport_set_measure_render_time(vp.get_viewport_rid(), true)
 
 
@@ -236,17 +241,20 @@ func _watch_gpu(delta: float) -> void:
 	var ms := RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
 	if world != null and world._refl_vp != null:
 		ms += RenderingServer.viewport_get_measured_render_time_gpu(world._refl_vp.get_viewport_rid())
-	if OS.has_feature("web"):
-		# browsers report no GPU time: go by the frame rate, below about 40 fps counts as too slow
-		ms = 20.0 if delta > 0.025 else 13.0
-	_gpu_ms = lerpf(_gpu_ms, ms, 1.0 - exp(-delta * 1.5))
+	if _web:
+		# browsers report no GPU time: go by the share of late frames (under about 36 fps). Every frame
+		# counts the same, so one long hitch cannot lower the quality. 13 is in the "leave it" range,
+		# so the view never climbs back and forth.
+		_gpu_ms = lerpf(_gpu_ms, 20.0 if delta > 0.028 else 13.0, 0.02)
+	else:
+		_gpu_ms = lerpf(_gpu_ms, ms, 1.0 - exp(-delta * 1.5))
 	_gpu_wait -= delta
-	if _gpu_wait > 0.0 or get_viewport().scaling_3d_scale >= 1.0 and _render_step == 0:
+	if _gpu_wait > 0.0 or not _web and get_viewport().scaling_3d_scale >= 1.0 and _render_step == 0:
 		return
 	var step := _render_step
 	# the packed starting grid is the heaviest view of a race and lasts seconds: do not judge by it
-	if _gpu_ms > 15.2 and race_state == "race" and race_time > 8.0:
-		step = mini(step + 1, RENDER_PIXELS.size() - 1)
+	if _gpu_ms > 15.2 and (race_time > 8.0 if race_state == "race" else _web):
+		step = mini(step + 1, _render_pixels.size() - 1)
 	elif _gpu_ms < 11.0 and race_state != "race":
 		step = maxi(step - 1, 0)
 	if step != _render_step:

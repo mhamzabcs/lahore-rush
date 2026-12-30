@@ -5,6 +5,7 @@ extends Control
 
 var main # scripts/main.gd
 var _t := 0.0
+var _drawn := false # streaks are on screen, so one more redraw clears them
 
 
 func _ready() -> void:
@@ -15,12 +16,12 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_t += delta
-	if main != null and main.race_state != "title":
+	if main == null:
+		return
+	var on: bool = main.race_state != "title" and (main.line_burst > 0.01 or main.rush > 0.01)
+	if on or _drawn:
+		_drawn = on
 		queue_redraw()
-
-
-func _process_redraw_only() -> void:
-	pass
 
 
 func _hash(x: float) -> float:

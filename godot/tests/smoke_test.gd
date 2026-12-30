@@ -63,7 +63,7 @@ func _run() -> void:
 		_check(main.world.get_node_or_null("LampShaft0") != null, "volumetric lamp shafts built")
 		var wet_vp = main.world.get_node_or_null("WetReflectionViewport")
 		var mirror = main.world.get_node_or_null("WetReflectionViewport/MirrorCamera")
-		var road_mi: MeshInstance3D = main.world.get_node_or_null("AsphaltRace_0")
+		var road_mi: MeshInstance3D = main.world.get_node_or_null("RoadAsphalt_0")
 		_check(wet_vp is SubViewport and mirror is Camera3D and road_mi != null and road_mi.layers == 2 and road_mi.material_override is ShaderMaterial and (int(mirror.cull_mask) & 2) == 0, "wet-road planar reflection rig + shader built")
 		_check(main.car.get_node_or_null("Visual/HeadlightBeam") != null and main.car.get_node("Visual/HeadlightBeam").layers == 2, "road decals excluded from the mirror pass")
 		_check(main.audio != null, "audio manager built")

@@ -20,6 +20,7 @@ var boosting := false
 var _font: Font
 var _s := 1.0
 var _origin := Vector2.ZERO
+var _shown: Array = [] # what the last drawing showed
 
 
 func _ready() -> void:
@@ -34,7 +35,14 @@ func _ready() -> void:
 
 
 func _process(_delta: float) -> void:
-	queue_redraw()
+	if car == null or not visible or not JRUtil.hud_due(1):
+		return
+	# redraw only when something would look different (needle steps of 1/200, one bar pixel of fuel)
+	var now := [roundf(absf(car.v_f) * 3.6), car.gear, roundf(car.rpm * 200.0), car.shifting, car.shift_dir,
+		roundf(car.shift_jerk * 20.0), roundf(fuel * 3.0), get_viewport_rect().size]
+	if now != _shown:
+		_shown = now
+		queue_redraw()
 
 
 func _draw() -> void:

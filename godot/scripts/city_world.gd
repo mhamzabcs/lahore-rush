@@ -141,9 +141,7 @@ var _placed_cells: Dictionary = {}
 var _wet_time := 0.0
 var _refl_size := Vector2i.ZERO
 const MIRROR_EXCLUDED := [
-	"AsphaltOncoming", "AsphaltMedian", "AsphaltRace", "AsphaltRoad", "Median", "MedianKerbL", "MedianKerbR",
-	"PavementLeft", "PavementRight", "KerbLeft", "KerbRight",
-	"LineMedianEdge", "LineKerbEdge", "LineOncomingMedianEdge", "LineOncomingKerbEdge", "LaneDashes",
+	"RoadAsphalt", "RoadConcrete", "RoadKerbs", "RoadLines", "LaneDashes",
 	"ZebraCrossings", "FinishCheckerLight", "FinishCheckerDark",
 	"SideStreetArms", "SideStreetAsphalt", "LampPools", "NeonSpills",
 ]
@@ -382,12 +380,10 @@ func _chunked_multimesh(mesh: Mesh, items: Array, base_name: String, use_colors 
 
 # ============================================================ road ribbons
 
-## Builds a ribbon chunk along the route between lateral offsets d0..d1, from s_begin to s_end.
+## Adds a ribbon along the route between lateral offsets d0..d1, from s_begin to s_end, to `st`.
 ## `skip_under` skips stretches through an underpass. Vertices are relative to `origin`.
-func _ribbon_mesh(d0: float, d1: float, y_off: float, step: float, uv_v_scale: float,
-		skip_under: bool, s_begin: float, s_end: float, origin: Vector3) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+func _emit_ribbon(st: SurfaceTool, d0: float, d1: float, y_off: float, step: float, uv_v_scale: float,
+		skip_under: bool, s_begin: float, s_end: float, origin: Vector3) -> bool:
 	var prev_valid := false
 	var p_va := Vector3.ZERO
 	var p_vb := Vector3.ZERO
@@ -420,7 +416,7 @@ func _ribbon_mesh(d0: float, d1: float, y_off: float, step: float, uv_v_scale: f
 		if s >= s_end - 0.0001:
 			break
 		s = minf(s_end, s + step)
-	return st.commit() if has_verts else null
+	return has_verts
 
 
 func _frame_normal(fr: Dictionary) -> Vector3:
@@ -429,33 +425,27 @@ func _frame_normal(fr: Dictionary) -> Vector3:
 	return Vector3(-g * sin(fr.a), 1.0, -g * cos(fr.a)).normalized()
 
 
-func _add_ribbon(d0: float, d1: float, y_off: float, step: float, mat: Material, name: String, skip_under := false) -> Array:
-	var spans: Array = []
-	var s0 := 0.0
-	while s0 < route.L - 0.001:
+## Ribbons that share a material, as one mesh (one draw) per route chunk.
+## strips: Array of [d0, d1, y_off, skip_under].
+func _add_ribbons(strips: Array, mat: Material, base_name: String) -> void:
+	for key in int(ceil(route.L / CHUNK_LEN)):
+		var s0 := float(key) * CHUNK_LEN
 		var s1 := minf(route.L, s0 + CHUNK_LEN)
-		spans.append([(s0 + s1) * 0.5, s0, s1])
-		s0 = s1
-	var out: Array = []
-	var groups := _group_route_chunks(spans)
-	for key in _sorted_chunk_keys(groups):
-		for span in groups[key]:
-			var sb := float(span[1])
-			var se := float(span[2])
-			var spanning_center := route.frame_at((sb + se) * 0.5, (d0 + d1) * 0.5)
-			var origin := Vector3(spanning_center.x, spanning_center.y, spanning_center.z)
-			var mesh := _ribbon_mesh(d0, d1, y_off, step, 0.02, skip_under, sb, se, origin)
-			if mesh == null:
-				continue
-			var mi := MeshInstance3D.new()
-			mi.name = "%s_%d" % [name, int(key)]
-			mi.mesh = mesh
-			mi.material_override = mat
-			mi.position = origin
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			add_child(mi)
-			out.append(mi)
-	return out
+		var origin := _chunk_center(key)
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var any := false
+		for r in strips:
+			any = _emit_ribbon(st, r[0], r[1], r[2], 2.0, 0.02, r[3], s0, s1, origin) or any
+		if not any:
+			continue
+		var mi := MeshInstance3D.new()
+		mi.name = "%s_%d" % [base_name, key]
+		mi.mesh = st.commit()
+		mi.material_override = mat
+		mi.position = origin
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mi)
 
 
 # ============================================================ road, kerbs, pavements, walls
@@ -464,25 +454,20 @@ func _build_road() -> void:
 	var rh := route.road_half
 	var rt := route.right
 	var nd := -route.med
+	# pavements + kerbs (beside an underpass frame_at keeps them at ground level)
+	var concrete: Array = [[rh, rh + route.sidewalk, 0.2, false], [-rt - route.sidewalk, -rt, 0.2, false]]
+	var kerbs: Array = [[rh, rh + 0.3, 0.24, false], [-rt - 0.3, -rt, 0.24, false]]
 	if route.divided:
-		# asphalt: race carriageway + median strip + oncoming (ring-aware frames on the oncoming side)
-		for mi in _add_ribbon(-rt, nd, 0.0, 2.0, _asphalt_mat, "AsphaltOncoming"):
-			mi.mesh.surface_set_material(0, _asphalt_mat)
-		_add_ribbon(nd, 0.0, 0.0, 2.0, _asphalt_mat, "AsphaltMedian")
-		_add_ribbon(0.0, rh, 0.0, 2.0, _asphalt_mat, "AsphaltRace")
-		# median (skipped through the underpass trench) + kerbs
-		_add_ribbon(-route.med, 0.0, 0.2, 2.0, _concrete_mat, "Median", true)
-		_add_ribbon(-0.28, 0.0, 0.24, 2.0, _kerb_mat, "MedianKerbL", true)
-		_add_ribbon(-route.med, -route.med + 0.28, 0.24, 2.0, _kerb_mat, "MedianKerbR", true)
+		# asphalt: oncoming (ring-aware frames on that side) + median strip + race carriageway
+		_add_ribbons([[-rt, nd, 0.0, false], [nd, 0.0, 0.0, false], [0.0, rh, 0.0, false]], _asphalt_mat, "RoadAsphalt")
+		# median (skipped through the underpass trench) + its kerbs
+		concrete.append([nd, 0.0, 0.2, true])
+		kerbs.append_array([[-0.28, 0.0, 0.24, true], [nd, nd + 0.28, 0.24, true]])
 	else:
 		# Old City: single carriageway with oncoming lanes on the same road
-		for mi in _add_ribbon(-rt, rh, 0.0, 2.0, _asphalt_mat, "AsphaltRoad"):
-			mi.mesh.surface_set_material(0, _asphalt_mat)
-	# pavements + kerbs (beside an underpass frame_at keeps them at ground level)
-	_add_ribbon(rh, rh + route.sidewalk, 0.2, 2.0, _concrete_mat, "PavementLeft")
-	_add_ribbon(rh, rh + 0.3, 0.24, 2.0, _kerb_mat, "KerbLeft")
-	_add_ribbon(-rt - route.sidewalk, -rt, 0.2, 2.0, _concrete_mat, "PavementRight")
-	_add_ribbon(-rt - 0.3, -rt, 0.24, 2.0, _kerb_mat, "KerbRight")
+		_add_ribbons([[-rt, rh, 0.0, false]], _asphalt_mat, "RoadAsphalt")
+	_add_ribbons(concrete, _concrete_mat, "RoadConcrete")
+	_add_ribbons(kerbs, _kerb_mat, "RoadKerbs")
 
 
 func _build_collider() -> void:
@@ -523,15 +508,8 @@ func _build_markings() -> void:
 	var rt := route.right
 	var nd := -route.med
 	# solid edge lines follow the road as thin ribbons
-	var line_specs: Array = [
-		[0.27, 0.41, "LineMedianEdge"], [rh - 0.41, rh - 0.27, "LineKerbEdge"],
-		[nd + 0.27, nd + 0.41, "LineOncomingMedianEdge"], [-rt + 0.27, -rt + 0.41, "LineOncomingKerbEdge"],
-	]
-	if not route.divided:
-		line_specs = [[rh - 0.41, rh - 0.27, "LineKerbEdge"], [-rh + 0.27, -rh + 0.41, "LineOncomingKerbEdge"]]
-	for spec in line_specs:
-		for mi in _add_ribbon(spec[0], spec[1], 0.015, 2.0, _paint_mat, spec[2]):
-			mi.mesh.surface_set_material(0, _paint_mat)
+	var edges: Array = [rh - 0.41, -rt + 0.27, 0.27, nd + 0.27] if route.divided else [rh - 0.41, -rh + 0.27]
+	_add_ribbons(edges.map(func(d): return [d, d + 0.14, 0.015, false]), _paint_mat, "RoadLines")
 
 	# dashed lane dividers: chunked merged meshes of short quads hugging the road
 	var lines: Array = [3.8, 7.4, -6.8, -10.4] if route.divided else [3.8, 7.4, -4.1, -7.7]
