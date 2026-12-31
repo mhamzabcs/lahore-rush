@@ -136,6 +136,8 @@ var wheel_rot: Array[float] = [0.0, 0.0, 0.0, 0.0]
 var on_ground: Array[bool] = [true, true, true, true]
 var braking := false
 var land_event := 0.0 # one-tick events consumed by Main (dust / audio): landing impact speed
+const TOUCH_GAP := 0.25 # shorter breaks than this are still the same contact
+var _touches := {} # vehicle id -> [hardest blow, last contact, axis]
 var scrape_event := 0.0 # kerb scrape speed
 
 # ============================ internals ============================
@@ -226,6 +228,7 @@ func reset_at(ground_pos: Vector3, yaw: float) -> void:
 	_boost_glow = 0.0
 	land_event = 0.0
 	scrape_event = 0.0
+	_touches.clear()
 	if _dent_count > 0 and _shell_mi != null and _orig_shell_mesh != null:
 		_shell_mi.mesh = _orig_shell_mesh.duplicate()
 		_dent_count = 0
@@ -269,6 +272,43 @@ func reset_on_route(s: float, d: float) -> void:
 
 func jump(vy: float) -> void:
 	apply_central_impulse(Vector3.UP * MASS * vy)
+
+
+## Shift the car sideways or back without losing speed. The node is one physics step behind the body, so
+## writing global_position between steps would throw that step away: a 0.4 m jerk back at 180 km/h.
+func nudge(x: float, z: float) -> void:
+	if x == 0.0 and z == 0.0:
+		return
+	var xf: Transform3D = PhysicsServer3D.body_get_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM)
+	xf.origin += Vector3(x, 0.0, z)
+	PhysicsServer3D.body_set_state(get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, xf)
+
+
+## Contact with another vehicle, reported every frame it lasts. One crash is one crash: true only for its
+## first blow, or a later one clearly harder than what this contact has already seen.
+func touch(other: Object, power: float, along: bool) -> bool:
+	var id := other.get_instance_id()
+	var c: Array = _touches.get(id, [0.0, -9.0, along]) # hardest blow, last contact, push along the road?
+	var apart := _t - float(c[1])
+	var peak: float = float(c[0]) * exp(-1.5 * maxf(0.0, apart - TOUCH_GAP)) # fades only once apart
+	var fresh := power > 1.8 and power > (peak + 1.5 if peak > 0.3 else 0.0)
+	_touches[id] = [maxf(peak, power) if fresh else peak, _t, along]
+	return fresh
+
+
+func touched(other: Object, within: float) -> bool:
+	var c = _touches.get(other.get_instance_id())
+	return c != null and _t - float(c[1]) < within
+
+
+## Bumper or door? Stays what it was while the cars are in contact, so sliding along a side does not
+## turn into a head-on blow at the corner.
+func contact_along(other: Object, along: bool, o_s: float, o_d: float) -> bool:
+	if touched(other, TOUCH_GAP):
+		var was: bool = _touches[other.get_instance_id()][2]
+		if (o_s if was else o_d) < 0.7:
+			return was
+	return along
 
 
 func add_yaw_kick(k: float) -> void:

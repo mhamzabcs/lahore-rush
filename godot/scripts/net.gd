@@ -1,6 +1,6 @@
 extends Node
 ## Online rooms over the existing repo-root relay (`../server.js`) — same tiny JSON protocol as the
-## web build's src/45_net.js: each human broadcasts their car's road position/velocity 15x/s, the
+## web build's src/45_net.js: each human broadcasts their car's road position/velocity 30x/s, the
 ## host simulates the traffic and sends it 10x/s, ghosts are solid, traffic hits are reported back.
 ## The relay URL defaults to ws://localhost:8080 (start it with `node server.js`) and can be
 ## overridden with the LR_SERVER env var (e.g. wss://your-host). In a browser it is the page's own host.
@@ -11,6 +11,7 @@ const NET_COLORS := [
 ]
 const MAX_PLAYERS := 8
 const MAP_IDS := ["rahbar", "city"]
+const SEND_EVERY := 1.0 / 30.0
 const MAX_RETRIES := 3
 const RETRY_DELAY := 0.35
 
@@ -33,6 +34,10 @@ var lag := 0.0
 var pings: Array = []
 var ping_t := 0.0
 var ping_at := 0.0
+var _hidden_cb # kept, or the browser callback is freed
+var rtc = load("res://scripts/rtc.gd").new()
+var _last_at := {} # sender id + message type -> send time of the newest one used
+var _best_off := {} # sender id -> smallest (our clock - their send time) seen
 var send_t := 0.0
 var traffic_t := 0.0
 var traffic_n := 0
@@ -54,6 +59,16 @@ var status_kind := "info" # info | error | ok
 func _ready() -> void:
 	name = "Net"
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	rtc.net = self
+	if OS.has_feature("web"):
+		_hidden_cb = JavaScriptBridge.create_callback(_on_visibility)
+		JavaScriptBridge.get_interface("document").addEventListener("visibilitychange", _hidden_cb)
+
+
+## The browser stops a covered or background page, car and all: tell the others we stand still.
+func _on_visibility(_args: Array) -> void:
+	if racing and bool(JavaScriptBridge.eval("document.hidden", true)):
+		send_state(true)
 
 
 func _process(delta: float) -> void:
@@ -199,6 +214,13 @@ func send(o: Dictionary) -> void:
 		ws.send_text(JSON.stringify(o))
 
 
+## The constant streams: straight to every player with a direct link, through the relay for the rest.
+## Someone with both gets a packet twice; `_stale` drops the late one.
+func send_stream(o: Dictionary, both := false) -> void:
+	if not rtc.cast(o) or both:
+		send(o)
+
+
 func send_start() -> void:
 	if in_lobby and you == host:
 		send({"t": "start"})
@@ -236,17 +258,18 @@ func tick(dt: float) -> void:
 			_retry_wait = -1.0
 			_open_socket()
 	_poll_socket()
+	rtc.poll(dt)
 	if not racing:
 		return
 	send_t -= dt
 	if send_t <= 0.0:
-		send_t = 1.0 / 15.0
+		send_t = SEND_EVERY
 		if main != null and main.race_state != "title":
 			send_state()
 	ping_t -= dt
 	if ping_t <= 0.0:
 		ping_t = 2.0
-		ping_at = Time.get_ticks_usec() / 1000.0
+		ping_at = _now()
 		send({"t": "ping"})
 	traffic_t -= dt
 	if traffic_t <= 0.0 and not guest():
@@ -353,6 +376,8 @@ func _poll_socket() -> void:
 
 
 func was_open_reset() -> void:
+	rtc.close_all()
+	_last_at.clear()
 	ws = null
 	connected = false
 	_was_open = false
@@ -367,12 +392,55 @@ func was_open_reset() -> void:
 
 # ============================================================ incoming protocol
 
-func delay(m: Dictionary) -> float:
-	return minf(0.3, lag + float(m.get("lag", 0.0)))
+## Seconds since this packet was sent. The pings give the best-case trip; the packet's own send time
+## says how much longer this one took (a tunnel holds packets up, then delivers them in a bunch).
+func delay(m: Dictionary, now: float) -> float:
+	var direct: Array = rtc.best(String(m.get("id", "")))
+	if m.get("at", null) != null and not direct.is_empty():
+		return clampf(now - float(m["at"]) + direct[1], 0.0, 1.0) # their clock is known: right for either route
+	var late := lag + float(m.get("lag", 0.0))
+	if m.get("at", null) != null:
+		var id := String(m.get("id", ""))
+		var off := now - float(m["at"]) # clock difference + trip time; the smallest seen is the best-case trip
+		var best := minf(off, float(_best_off.get(id, off)) + 0.00003) # creeps up, so clock drift can't build up
+		_best_off[id] = best
+		late += off - best
+	return clampf(late, 0.0, 1.0)
 
 
-func _on_msg(m: Dictionary) -> void:
+## Direct packets can overtake each other, and may come through the relay as well.
+func _stale(m: Dictionary) -> bool:
+	if m.get("at", null) == null:
+		return false
+	var key := String(m.get("id", "")) + String(m["t"])
+	var at := float(m["at"])
+	var last: float = _last_at.get(key, -1.0e9)
+	if at < last or (at == last and m["t"] == "s"): # the parts of one traffic message share their time
+		return true
+	_last_at[key] = at
+	return false
+
+
+## How we reach a player, for the lobby and the race HUD.
+func link_text(id: String) -> String:
+	if rtc.live(id):
+		return "LIVE LINK %d ms" % int(round(rtc.best(id)[0] * 1000.0))
+	return "VIA SERVER"
+
+
+func _now() -> float:
+	return Time.get_ticks_usec() / 1000000.0
+
+
+## When the car was where we say it is: positions are from the last physics step, up to 8 ms (half a metre) ago.
+func sample_time(now: float, fraction: float) -> float:
+	return now - fraction / Engine.physics_ticks_per_second
+
+
+func _on_msg(m: Dictionary, now := _now()) -> void:
 	var t := String(m.get("t", ""))
+	if (t == "s" or t == "tr") and _stale(m):
+		return
 	if t == "room":
 		var mp := String(m.get("map", "")) if m.get("map", null) != null else ""
 		if mp != "" and main != null and mp != main.route.id and mp in MAP_IDS:
@@ -387,6 +455,7 @@ func _on_msg(m: Dictionary) -> void:
 		host = String(m.get("host", ""))
 		players = m.get("players", [])
 		started = bool(m.get("started", false))
+		rtc.sync(players, you, m.get("ice", null))
 		if racing and main != null and main.rivals != null:
 			# someone left mid-race: remove their ghost
 			main.rivals.drop_missing_net(players)
@@ -402,6 +471,8 @@ func _on_msg(m: Dictionary) -> void:
 				_rejoining = false
 				status = "Reconnected to room %s." % code
 				status_kind = "ok"
+	elif t == "rtc":
+		rtc.on_signal(m)
 	elif t == "error":
 		if _rejoining:
 			var rc := _rejoin_code
@@ -422,8 +493,7 @@ func _on_msg(m: Dictionary) -> void:
 		var seed_val := int(m.get("seed", 786)) & 0x7fffffff
 		start_online(players, seed_val)
 	elif t == "pong":
-		var now := Time.get_ticks_usec() / 1000.0
-		pings.append((now - ping_at) / 2000.0)
+		pings.append((now - ping_at) / 2.0)
 		while pings.size() > 5:
 			pings.pop_front()
 		var mn: float = pings[0]
@@ -437,7 +507,7 @@ func _on_msg(m: Dictionary) -> void:
 			main.rivals.apply_net_state(
 				String(m.get("id", "")), float(m.get("s", 0.0)), float(m.get("d", 0.0)), float(m.get("y", 0.0)),
 				float(m.get("yaw", 0.0)), float(m.get("vs", 0.0)), float(m.get("vd", 0.0)),
-				float(fin) if fin != null else -1.0, delay(m), float(m.get("n", 0.0)) > 0.0)
+				float(fin) if fin != null else -1.0, delay(m, now), float(m.get("n", 0.0)) > 0.0)
 	elif t == "bump":
 		if racing and main != null:
 			main.net_apply_bump(String(m.get("id", "")), float(m.get("x", 0.0)), float(m.get("z", 0.0)))
@@ -445,7 +515,7 @@ func _on_msg(m: Dictionary) -> void:
 		if guest() and main != null and main.traffic != null:
 			var c = m.get("c", [])
 			if c is Array:
-				main.traffic.apply_host_traffic(c, delay(m))
+				main.traffic.apply_host_traffic(c, delay(m, now))
 	elif t == "th":
 		if racing and not guest() and main != null and main.traffic != null:
 			var st = m.get("e", {})
@@ -464,11 +534,12 @@ func start_online(list: Array, seed_val: int) -> void:
 	send_t = 0.0
 	traffic_t = 0.0
 	traffic_n = 0
+	_best_off.clear()
 	if main != null:
 		main.start_online_race(list.duplicate(true), seed_val)
 
 
-func send_state() -> void:
+func send_state(standing := false) -> void:
 	if main == null or main.car == null:
 		return
 	var car = main.car
@@ -477,16 +548,22 @@ func send_state() -> void:
 	var lin: Vector3 = car.linear_velocity
 	var along: float = lin.x * route.TX[i] + lin.z * route.TZ[i]
 	var across: float = lin.x * route.NX[i] + lin.z * route.NZ[i]
+	# off the centre line of a bend, road distance passes faster (inside) or slower (outside) than the car drives
+	var bend: float = (route.NX[i + 1] - route.NX[i]) * route.TX[i] + (route.NZ[i + 1] - route.NZ[i]) * route.TZ[i]
+	along /= clampf(1.0 + car.road_d * bend, 0.6, 1.6)
 	var jump_h: float = maxf(0.0, car.global_position.y - 0.5115 - car.road_y)
+	if standing:
+		along = 0.0
+		across = 0.0
 	var fin: Variant = null
 	if main.race_state == "finished" or main.race_state == "result":
 		fin = snappedf(main.finish_time, 0.01)
 	var msg := {
-		"t": "s", "lag": snappedf(lag, 0.001), "s": snappedf(car.road_s, 0.01), "d": snappedf(car.road_d, 0.01),
+		"t": "s", "at": snappedf(sample_time(_now(), Engine.get_physics_interpolation_fraction()), 0.001), "lag": snappedf(lag, 0.001), "s": snappedf(car.road_s, 0.01), "d": snappedf(car.road_d, 0.01),
 		"y": snappedf(jump_h, 0.01), "yaw": snappedf(car.heading, 0.001), "vs": snappedf(along, 0.01),
 		"vd": snappedf(across, 0.01), "fin": fin, "n": 1 if car.in_boost else 0,
 	}
-	send(msg)
+	send_stream(msg, standing) # a lost "I stopped" is never repeated: send it both ways
 
 
 func send_bump(to_id: String, x: float, z: float) -> void:
@@ -536,7 +613,7 @@ func send_traffic() -> void:
 					break
 			if near:
 				c.append([i, snappedf(e.s, 0.01), snappedf(e.d, 0.01), snappedf(e.dir * e.speed + e.vs, 0.01), snappedf(e.yaw_off, 0.001), snappedf(e.lane_d, 0.01)])
-	send({"t": "tr", "lag": snappedf(lag, 0.001), "c": c})
+	send_stream({"t": "tr", "at": snappedf(_now(), 0.001), "lag": snappedf(lag, 0.001), "c": c})
 
 
 # ============================================================ standings (web sortedStandings / finishRank)

@@ -38,6 +38,13 @@ func _ready() -> void:
 	if "disable_fog" in _mat:
 		_mat.set("disable_fog", true)
 	_im = ImmediateMesh.new()
+	# one invisible triangle, so main's shader warm-up has something to draw
+	_im.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i in 3:
+		_im.surface_set_color(Color.BLACK)
+		_im.surface_set_uv(Vector2.ZERO)
+		_im.surface_add_vertex(Vector3.ZERO)
+	_im.surface_end()
 	mesh = _im
 	material_override = _mat
 	_build_ribbons()

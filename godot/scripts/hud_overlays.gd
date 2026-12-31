@@ -856,6 +856,8 @@ func _online_layout(net, panel_w: float) -> Dictionary:
 				label += " *"
 			if String(p.get("id", "")) == net.you:
 				label += " (YOU)"
+			elif net.rtc.enabled:
+				label += " · " + net.link_text(String(p.get("id", "")))
 			var dot := 0.85 * float(fs_p)
 			var pw := 1.1 * _vmin * 2.0 + dot + 0.5 * _vmin + _tw(_font, label, fs_p) + 2.0
 			if not line.is_empty() and lw + gap_p + pw > inner_w:

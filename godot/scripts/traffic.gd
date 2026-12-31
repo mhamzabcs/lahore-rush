@@ -801,6 +801,10 @@ func _collide_with_player(e: Veh) -> void:
 	var dd: float = e.d - car.road_d
 	var o_s := (PLAYER_HALF_LEN + e.half_len) * 0.94 - absf(ds)
 	var o_d := (PLAYER_HALF_WID + e.half_wid) * 0.92 - absf(dd)
+	# once touching, a few cm of play still counts as touching: they push, instead of tapping again and again
+	var skin: float = 0.15 if car.touched(e, 0.1) else 0.0
+	o_s += skin
+	o_d += skin
 	if o_s <= 0.0 or o_d <= 0.0:
 		return
 	var i := clampi(car.road_i, 0, route.N - 2)
@@ -813,7 +817,8 @@ func _collide_with_player(e: Veh) -> void:
 	var push_d := 0.0
 	var c_s := absf(lin.x * tx + lin.z * tz - e.dir * e.speed - e.vs)
 	var c_d := absf(lin.x * nx + lin.z * nz - e.vd)
-	if o_s < o_d or (o_d > 0.35 and o_s / maxf(c_s, 1.0) < o_d / maxf(c_d, 1.0)):
+	var along: bool = car.contact_along(e, o_s < o_d or (o_d > 0.35 and o_s / maxf(c_s, 1.0) < o_d / maxf(c_d, 1.0)), o_s, o_d)
+	if along:
 		push_s = -(1.0 if ds >= 0.0 else -1.0) * (o_s + 0.03)
 	else:
 		push_d = -(1.0 if dd >= 0.0 else -1.0) * (o_d + 0.03)
@@ -826,12 +831,11 @@ func _collide_with_player(e: Veh) -> void:
 	var n_z := wpz / pl
 
 	# separate the bodies
-	var cpos: Vector3 = car.global_position
-	cpos.x += wpx * 0.55
-	cpos.z += wpz * 0.55
-	car.global_position = cpos
-	e.s -= push_s * 0.55
-	e.d = clampf(e.d - push_d * 0.55, _d_lo(e.dir), _d_hi(e.dir))
+	# leave them just touching: pushed clear apart, they would only crash again a moment later
+	var sep: float = 0.55 * maxf(0.0, pl - 0.08 - skin) / pl
+	car.nudge(wpx * sep, wpz * sep)
+	e.s -= push_s * sep
+	e.d = clampf(e.d - push_d * sep, _d_lo(e.dir), _d_hi(e.dir))
 
 	# masses + velocities
 	var m_p := 1400.0
@@ -847,18 +851,22 @@ func _collide_with_player(e: Veh) -> void:
 	var vn := (lin.x - evx) * n_x + (lin.z - evz) * n_z
 	var hit := maxf(0.0, -vn)
 	var rub := absf((lin.x - evx) * -n_z + (lin.z - evz) * n_x)
+	var pow_dent := (hit + minf(2.5, rub * 0.1)) if vn < 0.0 else 0.0
+	var fresh: bool = car.touch(e, pow_dent, along)
+	if rub > 4.0 and not along:
+		car.scraped.emit(rub) # sliding along each other: a scrape, not a string of crashes
 	if vn < 0.0:
 		# contact point (overlap middle) for dents / sparks / audio
 		var cp_s := (maxf(car.road_s - PLAYER_HALF_LEN, e.s - e.half_len) + minf(car.road_s + PLAYER_HALF_LEN, e.s + e.half_len)) * 0.5
 		var cp_d := (maxf(car.road_d - PLAYER_HALF_WID, e.d - e.half_wid) + minf(car.road_d + PLAYER_HALF_WID, e.d + e.half_wid)) * 0.5
-		var pow_dent := hit + minf(2.5, rub * 0.1)
-		if pow_dent > 1.8:
+		if fresh:
 			car.dent(cp_s - car.road_s, cp_d - car.road_d, push_s, push_d, hit)
 			var wpos := route.point_at(cp_s, cp_d, 0.6)
 			player_hit.emit(wpos, pow_dent, Vector3(n_x, 0.25, n_z))
-		var e_rest := 0.08
+		var e_rest := 0.08 if fresh else 0.0
 		var m_eff := 1.0 / (1.0 / m_p + 1.0 / m_e)
 		var j := -(1.0 + e_rest) * vn * m_eff
+		var vn_before := lin.x * n_x + lin.z * n_z
 		lin.x += n_x * (j / m_p)
 		lin.z += n_z * (j / m_p)
 		var dvx := -n_x * (j / m_e)
@@ -866,7 +874,7 @@ func _collide_with_player(e: Veh) -> void:
 		# cap how hard the player is thrown straight back; the rest punts the other vehicle
 		var vn_after := lin.x * n_x + lin.z * n_z
 		var max_away := 0.8 + minf(2.2, absf(vn) * 0.12)
-		if vn_after > max_away:
+		if vn_after > max_away and vn_before < 0.5: # already moving that way = hit from behind: a push, not a throw
 			var excess := vn_after - max_away
 			lin.x -= n_x * excess
 			lin.z -= n_z * excess
@@ -905,9 +913,9 @@ func _collide_with_player(e: Veh) -> void:
 			e.speed = clampf(e.speed + e.dir * dv_f, 0.0, cap)
 		if hit > 9.0:
 			e.pull = randf_range(3.0, 6.0)
-		var pow := hit + minf(2.5, rub * 0.1)
-		car.cam_shake = maxf(car.cam_shake, clampf(pow * 0.055 - 0.05, 0.04, 1.5))
-		last_player_hit = clampf(pow / 18.0, 0.0, 1.3)
+		if fresh:
+			car.cam_shake = maxf(car.cam_shake, clampf(pow_dent * 0.055 - 0.05, 0.04, 1.5))
+		last_player_hit = clampf(pow_dent / 18.0, 0.0, 1.3)
 	if vn < 0.0:
 		player_traffic_hit.emit(e)
 	car.linear_velocity = Vector3(lin.x, car.linear_velocity.y, lin.z)

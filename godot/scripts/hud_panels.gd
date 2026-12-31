@@ -227,6 +227,12 @@ func _draw_position() -> void:
 		n_b = behind.name
 	_gap_row(gap_x, y1, gap_size, true, g_a, n_a)
 	_gap_row(gap_x, y2, gap_size, false, g_b, n_b)
+	if main.online_active() and main.net.rtc.enabled:
+		var links: PackedStringArray = []
+		for p in main.net.players:
+			if String(p.get("id", "")) != main.net.you:
+				links.append(main.net.link_text(String(p.get("id", ""))))
+		_text(_font, left, rank_y + 1.1 * label_size + 0.6 * _vmin, "  ".join(links), int(label_size), GRAY, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
 
 
 func _gap_row(x: float, y: float, size: int, up: bool, gap_txt: String, name: String) -> void:

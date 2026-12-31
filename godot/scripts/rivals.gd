@@ -40,6 +40,7 @@ var player: RigidBody3D
 var rivals: Array[Racer] = [] # active racers: AI in solo, remote humans in online races
 var ai_racers: Array[Racer] = []
 var net_racers: Array[Racer] = []
+const NET_PULL := 3.0 # how fast a remote car closes on its predicted place, per second
 var online := false
 var num_racers := 8
 var active := true
@@ -122,6 +123,12 @@ class Racer:
 	var d_d := 0.0
 	var d_yaw := 0.0
 	var net_age := 0.0
+	var net_clock := 0.0
+	var net_at := -1.0 # when the last packet was sent, on net_clock
+	var acc := 0.0 # from the last packets, so braking and turning carry on between them
+	var yaw_v_net := 0.0
+	var p_vs := 0.0
+	var p_yaw := 0.0
 	var seen := false
 	var net_y := 0.0
 	var bump_t := 0.0
@@ -429,10 +436,22 @@ func apply_net_state(id: String, s: float, d: float, y: float, yaw: float, vs: f
 	for r in net_racers:
 		if r.net_id != id:
 			continue
-		r.t_s = s + vs * late
+		var at := r.net_clock - late
+		var gap := at - r.net_at
+		if r.seen and gap > 0.015 and gap < 0.5:
+			r.acc = lerpf(r.acc, clampf((vs - r.p_vs) / gap, -30.0, 20.0), 0.35)
+			r.yaw_v_net = lerpf(r.yaw_v_net, clampf(wrapf(yaw - r.p_yaw, -PI, PI) / gap, -3.0, 3.0), 0.35)
+		elif not r.seen or gap >= 0.5:
+			r.acc = 0.0
+			r.yaw_v_net = 0.0
+		r.net_at = at
+		r.p_vs = vs
+		r.p_yaw = yaw
+		var carry := minf(late, 0.3) # a turn or a braking rarely lasts longer
+		r.t_s = s + vs * late + 0.5 * r.acc * carry * carry
 		r.t_d = d + vd * late
-		r.t_yaw = yaw
-		r.v_s = vs
+		r.t_yaw = yaw + r.yaw_v_net * carry
+		r.v_s = maxf(minf(vs, 0.0), vs + r.acc * carry)
 		r.v_d = vd
 		r.net_y = y
 		r.boost_t = 1.0 if nitro else 0.0 # drives the flames only
@@ -471,13 +490,23 @@ func _place_net(r: Racer) -> void:
 
 
 func _update_net_racers(dt: float) -> void:
-	var k := 1.0 - exp(-11.0 * dt)
+	# gentle: at 60 m/s a few ms of timing noise is a quarter metre, and chasing it shows up close
+	var k := 1.0 - exp(-NET_PULL * dt)
+	var kd := 1.0 - exp(-11.0 * dt)
 	for r in net_racers:
+		r.net_clock += dt
 		r.bump_t = maxf(0.0, r.bump_t - dt)
 		r.net_age += dt
 		if r.seen:
 			# carry on at the last known velocity, so the car is where it is now, not where it was
-			if r.net_age < 0.4:
+			if r.net_age < 1.0: # longer than a tunnel usually stalls
+				if r.net_age < 0.2:
+					r.v_s = maxf(minf(r.v_s, 0.0), r.v_s + r.acc * dt)
+					r.t_yaw += r.yaw_v_net * dt
+					r.d_yaw += r.yaw_v_net * dt
+				elif r.net_age > 0.5: # silent: roll to a stop, not on at full speed
+					r.v_s *= exp(-4.0 * dt)
+					r.v_d *= exp(-4.0 * dt)
 				r.t_s += r.v_s * dt
 				r.t_d += r.v_d * dt
 				r.d_s += r.v_s * dt
@@ -485,8 +514,13 @@ func _update_net_racers(dt: float) -> void:
 			else:
 				r.boost_t = 0.0 # packets stopped
 			var err := r.t_s - r.d_s
-			r.d_s += err if absf(err) > 15.0 else err * k
-			r.d_d += (r.t_d - r.d_d) * k
+			if absf(err) > 15.0:
+				r.d_s += err
+			elif r.v_s < -0.5: # really reversing
+				r.d_s += err * k
+			else: # too far ahead: slow down and let it catch up; standing still, creep back
+				r.d_s += maxf(err * k, -maxf(r.v_s * 0.75, 2.0) * dt)
+			r.d_d += (r.t_d - r.d_d) * kd
 			r.d_yaw = JRUtil.damp_angle(r.d_yaw, r.t_yaw, 11.0, dt)
 		r.s = r.d_s
 		r.d = r.d_d
@@ -720,9 +754,16 @@ func tick(dt: float, state: String, p_race_time: float, car: RigidBody3D) -> voi
 	for a in rivals:
 		if absf(a.s - _player.s) < 30.0:
 			_collide_player_racer(a, car)
+			if a.is_net: # the push stays and eases out, instead of snapping back next frame
+				a.d_s = a.s
+				a.d_d = a.d
 	# rivals <-> traffic (traffic edges: traffic vehicles bounce off racers so nothing phases)
 	if traffic != null:
 		_collide_racers_traffic()
+		for a in net_racers: # traffic gives way here; what it does to a remote car is its driver's to say
+			a.s = a.d_s
+			a.d = a.d_d
+			a.speed = a.v_s
 	_update_visuals(dt, car)
 
 
@@ -880,7 +921,7 @@ func _update_visuals(dt: float, car: RigidBody3D) -> void:
 		if a.body != null:
 			# Godot model forward = -Z: negative roll leans the body out of the turn
 			a.body.rotation.z = JRUtil.damp(a.body.rotation.z, -clampf(a.speed * bend * 0.0024 + a.v_lat * 0.014, -0.08, 0.08), 7.0, dt)
-			var accel: float = (a.speed - a.prev_v) / dt if dt > 0.0 else 0.0
+			var accel: float = a.acc if a.is_net else ((a.speed - a.prev_v) / dt if dt > 0.0 else 0.0)
 			a.body.rotation.x = JRUtil.damp(a.body.rotation.x, clampf(accel * 0.0034, -0.04, 0.05), 7.0, dt)
 		a.prev_v = a.speed
 		var boosting := a.boost_t > 0.0
@@ -897,8 +938,6 @@ func _update_visuals(dt: float, car: RigidBody3D) -> void:
 
 ## player <-> rival (web collideWith for a racer: same momentum model as traffic)
 func _collide_player_racer(a: Racer, car: RigidBody3D) -> void:
-	if a.is_net and a.bump_t > 0.0:
-		return
 	var jump_h: float = maxf(0.0, car.global_position.y - 0.5115 - car.road_y)
 	if jump_h > 1.18:
 		return
@@ -906,6 +945,10 @@ func _collide_player_racer(a: Racer, car: RigidBody3D) -> void:
 	var dd: float = a.d - car.road_d
 	var o_s: float = (CAR_HALF_LEN + a.half_len) * 0.94 - absf(ds)
 	var o_d: float = (CAR_HALF_WID + a.half_wid) * 0.92 - absf(dd)
+	# once touching, a few cm of play still counts as touching: they push, instead of tapping again and again
+	var skin: float = 0.15 if car.touched(a, 0.1) else 0.0
+	o_s += skin
+	o_d += skin
 	if o_s <= 0.0 or o_d <= 0.0:
 		return
 	var i := clampi(car.road_i, 0, route.N - 2)
@@ -918,7 +961,8 @@ func _collide_player_racer(a: Racer, car: RigidBody3D) -> void:
 	var push_d := 0.0
 	var c_s: float = absf(lin.x * tx + lin.z * tz - a.speed - a.vs)
 	var c_d: float = absf(lin.x * nx + lin.z * nz - a.vd)
-	if o_s < o_d or (o_d > 0.35 and o_s / maxf(c_s, 1.0) < o_d / maxf(c_d, 1.0)):
+	var along: bool = car.contact_along(a, o_s < o_d or (o_d > 0.35 and o_s / maxf(c_s, 1.0) < o_d / maxf(c_d, 1.0)), o_s, o_d)
+	if along:
 		push_s = -(1.0 if ds >= 0.0 else -1.0) * (o_s + 0.03)
 	else:
 		push_d = -(1.0 if dd >= 0.0 else -1.0) * (o_d + 0.03)
@@ -929,12 +973,11 @@ func _collide_player_racer(a: Racer, car: RigidBody3D) -> void:
 		pl = 1.0
 	var n_x := wpx / pl
 	var n_z := wpz / pl
-	var cpos: Vector3 = car.global_position
-	cpos.x += wpx * 0.55
-	cpos.z += wpz * 0.55
-	car.global_position = cpos
-	a.s -= push_s * 0.55
-	a.d = clampf(a.d - push_d * 0.55, 1.2, route.road_half - 1.2)
+	# leave them just touching: pushed clear apart, they would only crash again a moment later
+	var sep: float = 0.55 * maxf(0.0, pl - 0.08 - skin) / pl
+	car.nudge(wpx * sep, wpz * sep)
+	a.s -= push_s * sep
+	a.d = clampf(a.d - push_d * sep, 1.2, route.road_half - 1.2)
 	var m_p := 1400.0
 	var m_e := 1400.0
 	var ang: float = route.road_angle(a.s)
@@ -947,21 +990,26 @@ func _collide_player_racer(a: Racer, car: RigidBody3D) -> void:
 	var evz: float = e_tz * evs + e_nz * a.vd
 	var vn: float = (lin.x - evx) * n_x + (lin.z - evz) * n_z
 	var hit: float = maxf(0.0, -vn)
-	if vn < 0.0:
+	var rub: float = absf((lin.x - evx) * -n_z + (lin.z - evz) * n_x)
+	var fresh: bool = car.touch(a, (hit + minf(2.5, rub * 0.1)) if vn < 0.0 else 0.0, along)
+	if rub > 4.0 and not along:
+		car.scraped.emit(rub)
+	if vn < 0.0 and not (a.is_net and a.bump_t > 0.0): # just hit: keep them apart, no second impulse
 		var cp_s: float = (maxf(car.road_s - CAR_HALF_LEN, a.s - a.half_len) + minf(car.road_s + CAR_HALF_LEN, a.s + a.half_len)) * 0.5
 		var cp_d: float = (maxf(car.road_d - CAR_HALF_WID, a.d - a.half_wid) + minf(car.road_d + CAR_HALF_WID, a.d + a.half_wid)) * 0.5
-		if hit > 1.8:
+		if fresh:
 			car.dent(cp_s - car.road_s, cp_d - car.road_d, push_s, push_d, hit)
-			player_hit.emit(route.point_at(cp_s, cp_d, 0.6), hit, Vector3(n_x, 0.25, n_z))
+			player_hit.emit(route.point_at(cp_s, cp_d, 0.6), hit + minf(2.5, rub * 0.1), Vector3(n_x, 0.25, n_z))
 		var m_eff: float = 1.0 / (1.0 / m_p + 1.0 / m_e)
-		var j: float = -(1.0 + 0.08) * vn * m_eff
+		var j: float = -(1.08 if fresh else 1.0) * vn * m_eff
+		var vn_before: float = lin.x * n_x + lin.z * n_z
 		lin.x += n_x * (j / m_p)
 		lin.z += n_z * (j / m_p)
 		var dvx: float = -n_x * (j / m_e)
 		var dvz: float = -n_z * (j / m_e)
 		var vn_after: float = lin.x * n_x + lin.z * n_z
 		var max_away: float = 0.8 + minf(2.2, absf(vn) * 0.12)
-		if vn_after > max_away:
+		if vn_after > max_away and vn_before < 0.5: # already moving that way = hit from behind: a push, not a throw
 			var excess: float = vn_after - max_away
 			lin.x -= n_x * excess
 			lin.z -= n_z * excess
@@ -998,10 +1046,12 @@ func _collide_player_racer(a: Racer, car: RigidBody3D) -> void:
 		a.hit_t = 0.9
 		a.think_t = 0.0
 		a.haz_t = 6.0 if hit > 8.0 else a.haz_t
-		if a.is_net:
+		if a.is_net and hit > 1.0: # leaning on each other: each side works out its own half
+			a.bump_t = 0.3 # one hit, one message; also ignores their report of the same hit
 			net_bump.emit(a, dvx, dvz) # web net.bump(ent, dvx, dvz): its driver takes the impulse
 		var pow: float = hit
-		car.cam_shake = maxf(car.cam_shake, clampf(pow * 0.055 - 0.05, 0.04, 1.5))
+		if fresh:
+			car.cam_shake = maxf(car.cam_shake, clampf(pow * 0.055 - 0.05, 0.04, 1.5))
 		last_hit = maxf(last_hit, clampf(pow / 18.0, 0.0, 1.3))
 	car.linear_velocity = Vector3(lin.x, car.linear_velocity.y, lin.z)
 

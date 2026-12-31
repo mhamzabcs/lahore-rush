@@ -31,6 +31,11 @@ godot --headless --path godot --fixed-fps 120 --script res://tests/traffic_test.
 godot --headless --path godot --fixed-fps 120 --script res://tests/ai_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/peds_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/net_test.gd   # spawns node server.js on :18091
+godot --headless --path godot --script res://tests/net_jitter_test.gd   # remote car stays smooth on a jittery tunnel
+godot --headless --path godot --fixed-fps 60 --script res://tests/collision_test.gd   # one crash = one sound, one jolt
+godot --headless --path godot --fixed-fps 120 --script res://tests/rear_hit_test.gd   # a tap from behind does not stop you
+node tools/check_rtc.mjs   # after a web export: two real Chromes race over a direct link, then with it cut
+godot --headless --path godot --script res://tests/net_pause_test.gd    # a driver going silent does not slide backwards
 godot --headless --path godot --fixed-fps 120 --script res://tests/physics_probe.gd
 
 # feel-parity reference from the web build's Rapier controller (Node, no browser)
@@ -188,7 +193,10 @@ godot --headless --path godot --export-release "Web" ../builds/web/index.html   
 
 The macOS zip unpacks to `Lahore Rush.app` (unsigned: right-click → Open the first time).
 The Web build is static files. The repo-root `node server.js` serves `builds/web/` at `/play/`, and
-a browser game connects to the relay on the page's own host, so friends only need one link:
+a browser game connects to the relay on the page's own host; the browsers then link up
+directly (WebRTC, `scripts/rtc.gd`) where their networks allow, and use the relay otherwise. For networks
+that block direct links, put a Cloudflare TURN key in `.env` next to `server.js`: `TURN_KEY_ID=…` and
+`TURN_KEY_API_TOKEN=…`. So friends only need one link:
 `http://<your-ip>:8080/play/` on the same Wi-Fi, or `ngrok http 8080` and `https://<name>/play/`.
 Re-export after changing the game. The desktop app uses `ws://localhost:8080` unless the
 `LR_SERVER=wss://…` environment variable is set when it starts.

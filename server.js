@@ -12,6 +12,7 @@ const os = require('os');
 const crypto = require('crypto');
 const zlib = require('zlib');
 
+try { process.loadEnvFile(path.join(__dirname, '.env')); } catch (e) { /* no .env: fine */ }
 const PORT = Number(process.argv[2] || process.env.PORT || 8080);
 const INDEX = path.join(__dirname, 'index.html');
 
@@ -75,6 +76,28 @@ const server = http.createServer((req, res) => {
   else if (url === '/favicon.ico') { res.writeHead(204); res.end(); }
   else { res.writeHead(404); res.end('not found'); }
 });
+
+/* ---------- relay for browsers whose networks block direct links (Cloudflare TURN) ----------
+   Needs TURN_KEY_ID and TURN_KEY_API_TOKEN, in .env or the environment. Players only ever get the
+   short-lived passwords made here, never the key. */
+let ice = null;
+async function refreshIce() {
+  const { TURN_KEY_ID: id, TURN_KEY_API_TOKEN: token, TURN_API = 'https://rtc.live.cloudflare.com' } = process.env;
+  if (!id || !token) return;
+  let next = 12 * 3600e3;
+  try {
+    const r = await fetch(`${TURN_API}/v1/turn/keys/${encodeURIComponent(id)}/credentials/generate-ice-servers`, {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ ttl: 172800 }), signal: AbortSignal.timeout(10000),
+    });
+    if (!r.ok) throw new Error('HTTP ' + r.status + (r.status === 401 || r.status === 403 || r.status === 404 ? ': check TURN_KEY_ID and TURN_KEY_API_TOKEN' : ''));
+    const list = (await r.json()).iceServers;
+    if (!Array.isArray(list)) throw new Error('unexpected answer');
+    if (!ice) console.log('  Relay for blocked networks: ready');
+    ice = list;
+  } catch (e) { console.log('  Relay for blocked networks: failed,', e.message); next = 60e3; }
+  setTimeout(refreshIce, next).unref();
+}
+refreshIce();
 
 /* ---------- rooms ---------- */
 const rooms = new Map();               // code -> { code, hostId, started, players: Map(id -> client) }
@@ -154,7 +177,7 @@ function leaveRoom(client) {
 function sanitizeName(n) { return String(n || '').toUpperCase().replace(/[^A-Z0-9 _-]/g, '').trim().slice(0, 10) || 'PLAYER'; }
 function roomMsg(room, forClient) {
   return {
-    t: 'room', code: room.code, you: forClient ? forClient.id : null, host: room.hostId, map: room.map, started: room.started,
+    t: 'room', code: room.code, you: forClient ? forClient.id : null, host: room.hostId, map: room.map, started: room.started, ice: ice || undefined,
     players: [...room.players.values()].map((c) => ({ id: c.id, name: c.name })),
   };
 }
@@ -196,8 +219,8 @@ function handleMessage(client, m) {
   } else if (m.t === 's') {
     const room = client.room;
     if (!room) return;
-    for (const c of room.players.values()) if (c !== client) sendJSON(c, { t: 's', id: client.id, lag: +m.lag || 0, s: +m.s, d: +m.d, y: +m.y, yaw: +m.yaw, vs: +m.vs, vd: +m.vd, fin: m.fin != null ? +m.fin : null, n: m.n ? 1 : 0 });
-  } else if (m.t === 'bump' || m.t === 'th' || m.t === 'tr') {
+    for (const c of room.players.values()) if (c !== client) sendJSON(c, { t: 's', id: client.id, at: Number.isFinite(m.at) ? m.at : undefined, lag: +m.lag || 0, s: +m.s, d: +m.d, y: +m.y, yaw: +m.yaw, vs: +m.vs, vd: +m.vd, fin: m.fin != null ? +m.fin : null, n: m.n ? 1 : 0 });
+  } else if (m.t === 'bump' || m.t === 'th' || m.t === 'tr' || (m.t === 'rtc' && m.to)) { // rtc: browsers setting up a direct link
     const room = client.room;
     if (!room || (m.t === 'tr' && room.hostId !== client.id)) return; // only the host drives the traffic
     const out = { ...m, id: client.id };

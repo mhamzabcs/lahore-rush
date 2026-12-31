@@ -194,6 +194,7 @@ func _warm_shaders() -> void:
 	await RenderingServer.frame_pre_draw
 	var shown: Array[Node3D] = []
 	var margins := {}
+	var idle: Array[GPUParticles3D] = []
 	for n: Node3D in find_children("*", "Node3D", true, false):
 		if n is Light3D:
 			continue
@@ -203,7 +204,17 @@ func _warm_shaders() -> void:
 		if n is GeometryInstance3D:
 			margins[n] = n.extra_cull_margin
 			n.extra_cull_margin = 16384.0
-	await RenderingServer.frame_post_draw
+		if n is GPUParticles3D and not n.emitting:
+			idle.append(n)
+	# splashes, sparks, smoke: these compile only once they emit, and start a frame after they are first seen
+	for i in 4:
+		for n in idle:
+			n.emitting = true # again each frame, as splash.gd turns its own off
+		await RenderingServer.frame_post_draw
+		if i < 3:
+			await RenderingServer.frame_pre_draw
+	for n in idle:
+		n.emitting = false
 	for n in shown:
 		n.visible = false
 	for n in margins:
@@ -824,8 +835,12 @@ func net_apply_bump(id: String, x: float, z: float) -> void:
 			break
 	if r == null or r.bump_t > 0.0:
 		return
+	if car.touched(r, 0.5):
+		return # our own game saw this contact and dealt with it
 	r.bump_t = 0.3
 	car.linear_velocity = Vector3(car.linear_velocity.x + x, car.linear_velocity.y, car.linear_velocity.z + z)
+	if not car.touch(r, 2.0 * sqrt(x * x + z * z), true): # equal cars: each takes half the closing speed
+		return
 	car.cam_shake = maxf(car.cam_shake, 0.3)
 	if audio != null:
 		audio.crash(clampf(sqrt(x * x + z * z) / 12.0, 0.3, 1.0))
