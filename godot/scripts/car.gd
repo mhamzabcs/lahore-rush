@@ -60,13 +60,13 @@ const K_YAW_KICK_DECAY := 3.5
 const KICK_MAX := 2.2
 const STEER_RATE := 35.0 # front wheels follow in_steer closely; how gradual a turn is comes from smooth_steer
 # how fast a key press turns into steering: lower = more gradual, higher = sharper
-const STEER_IN_SLOW := 11.0 # standing still
-const STEER_IN_FAST := 6.5 # at VMAX
+const STEER_IN_SLOW := 16.0 # standing still
+const STEER_IN_FAST := 10.0 # at VMAX
 const STEER_IN_HB := 40.0 # handbrake on: quick, to throw the car into a drift
 const STEER_UNWIND := 1.4 # times faster when letting go or steering the other way
 const K_AIR_ATT := 1.8
 const K_GROUND_ATT := 1.5
-const GRIP_USE := 0.60 # web 1.0: full lock at speed no longer uses up all the grip
+const GRIP_USE := 0.72 # web 1.0: full lock at speed no longer uses up all the grip
 const YAW_HB_MUL := 1.5 # web 1.45 (see FRIC_HB)
 const YAW_CAP := 2.6
 const YAW_CAP_HB := 2.6

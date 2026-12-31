@@ -228,11 +228,11 @@ at speed keeps some tyre grip in reserve:
 | Brake 160 → 0 | 2.08 s / 44.9 m | 2.02 s / 43.0 m |
 | Coast 100 km/h, 2 s | 69.1 km/h | 69.5 km/h |
 | Reverse 4 s | −30.7 km/h | −30.7 km/h |
-| Full-lock yaw @ 30 / 60 / 100 / 160 km/h | −1.00 / −1.02 / −1.48 / −1.09 rad/s | −0.98 / −0.97 / −1.21 / −0.73 rad/s (2 s average, including the build-up) |
+| Full-lock yaw @ 30 / 60 / 100 / 160 km/h | −1.00 / −1.02 / −1.48 / −1.09 rad/s | −1.01 / −1.01 / −1.41 / −0.93 rad/s (2 s average, including the build-up) |
 | Handbrake turn @ 100 km/h: avg yaw / max slip / speed @ 1.26 s | −1.81 rad/s / 23° / 22 km/h | −1.68 rad/s / 22° / 19 km/h |
 | Jump (8.2 m/s impulse): apex / air time | 1.94 m / 0.92 s | 2.01 m / 0.94 s |
 
-Turn-in (key press → 63 % of the full turn rate) takes 0.25 / 0.28 / 0.34 s at 60 / 100 / 160 km/h. Tune it with
+Turn-in (key press → 63 % of the full turn rate) takes 0.17 / 0.19 / 0.23 s at 60 / 100 / 160 km/h. Tune it with
 `STEER_IN_SLOW` and `STEER_IN_FAST` in `car.gd`: lower is more gradual, higher is sharper.
 
 Caveat: `steer` tests in the probe run on an open plane; the drivable scene adds the web-style
