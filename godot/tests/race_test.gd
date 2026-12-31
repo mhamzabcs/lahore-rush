@@ -1,5 +1,5 @@
 extends SceneTree
-## Headless race-flow test: title -> Enter -> countdown lock -> GO -> checkpoints/callouts/score ->
+## Headless race-flow test: title -> Enter -> countdown lock -> GO -> signs ->
 ## FINISHED -> result card state -> Enter restart.
 ##   godot --headless --path godot --fixed-fps 120 --script res://tests/race_test.gd
 
@@ -59,7 +59,7 @@ func _run() -> void:
 
 	await _frames(330) # finish the 3 s countdown
 	_check(main.race_state == "race", "race starts after countdown (state=%s)" % main.race_state)
-	_check(main.cp == 0 and main.race_time > 0.0, "timer running, no checkpoints yet (t=%.2f)" % main.race_time)
+	_check(main.race_time > 0.0, "timer running (t=%.2f)" % main.race_time)
 
 	# slipstream: tucked in behind a rival at speed fills the draft and pushes the car forward
 	var rr = main.rivals.ai_racers[0]
@@ -81,23 +81,26 @@ func _run() -> void:
 	main.rivals.active = true
 	car.linear_velocity = Vector3.ZERO
 
-	# teleport just past each checkpoint in turn; race logic advances cp, awards +100 and emits callouts
-	main.callouts.clear()
-	main.place_next = main.route.places.size() # skip place callouts so the CP strip can't be pushed out of the 3-strip stack
-	var cps: Array = main.route.checkpoints
-	for i in cps.size():
-		car.reset_on_route(float(cps[i]) + 2.0, 5.6)
-		await _frames(3)
-		if i == 0:
-			var has_cp_callout := false
-			for c in main.callouts:
-				if String(c.text).begins_with("CHECKPOINT 1/8"):
-					has_cp_callout = true
-			_check(has_cp_callout, "CHECKPOINT 1/8 callout emitted")
-			_check(main.score >= 100, "checkpoint awards +100 (score=%d)" % main.score)
-		if i < cps.size() - 1:
-			_check(main.cp == i + 1 and main.race_state == "race", "checkpoint %d/%d counted" % [main.cp, cps.size()])
-	_check(main.race_state == "finished", "finished after last checkpoint (state=%s cp=%d)" % [main.race_state, main.cp])
+	# close calls: stars by distance, and a warning only for what is really coming at us
+	_check(main.near_stars(0.1) == 3 and main.near_stars(0.42) == 2 and main.near_stars(0.9) == 1, "closer passes earn more stars")
+	var cars := []
+	for q in [[90.0, -2.0, -1], [60.0, -9.0, -1], [40.0, 2.0, 1], [-20.0, -2.0, -1], [80.0, -5.6, -1], [900.0, -2.0, -1]]:
+		var e = main.traffic.Veh.new()
+		e.s = q[0]
+		e.d = q[1]
+		e.dir = q[2]
+		cars.append(e)
+	var seen: Array = main.meeting(cars, 0.0, -2.0, 40.0, 0.0)
+	_check(seen.size() == 1 and seen[0][0] == cars[0], "warned of the car in our lane only (%d)" % seen.size())
+	seen = main.meeting(cars, 0.0, -2.0, 40.0, -5.0)
+	_check(seen.size() == 2 and seen[0][0] == cars[4], "and of the one in the lane we are moving into, nearest first")
+
+	car.reset_on_route(float(main.route.checkpoints[3]) + 2.0, 5.6)
+	await _frames(3)
+	_check(main.race_state == "race", "no checkpoints on the way")
+	car.reset_on_route(float(main.route.checkpoints[-1]) + 2.0, 5.6)
+	await _frames(3)
+	_check(main.race_state == "finished", "finished at the arch (state=%s)" % main.race_state)
 	_check(main.finish_time > 0.0 and main.finish_rank >= 1 and main.finish_rank <= 8, "finish time & rank recorded (%.2f s, P%d)" % [main.finish_time, main.finish_rank])
 	_check(main.best_time > 0.0, "best time stored (%.2f s)" % main.best_time)
 	_check(main.msg_active and main.msg_text.ends_with("PLACE"), "place overlay message shown (%s)" % main.msg_text)
@@ -118,7 +121,7 @@ func _run() -> void:
 	# Enter on the result card restarts to the countdown at the start line
 	await _key(KEY_ENTER)
 	await _frames(2)
-	_check(main.race_state == "countdown" and main.cp == 0 and main.race_time == 0.0, "Enter on result resets to countdown")
+	_check(main.race_state == "countdown" and main.race_time == 0.0, "Enter on result resets to countdown")
 	_check(car.road_s < 22.0, "car back at the start line (s=%.1f)" % car.road_s)
 	_check(main.traffic.vehicles.size() > 100, "traffic respawned (%d vehicles)" % main.traffic.vehicles.size())
 

@@ -538,7 +538,7 @@ func _draw_big_buttons(y: float, h: float, buttons: Array) -> Array:
 
 # ============================================================ map cards
 
-## The route, its side streets and checkpoints in metres around the middle of the map. Tall routes
+## The route, and its side streets in metres around the middle of the map. Tall routes
 ## are turned a quarter so they fill a landscape card.
 func _bake_preview(map_id: String) -> void:
 	var rt := Route.load_map(map_id)
@@ -556,16 +556,12 @@ func _bake_preview(map_id: String) -> void:
 		var at := Vector2(fr.x, fr.z)
 		arms.append(at)
 		arms.append(at + Vector2(sin(ang), cos(ang)) * rt.L * (0.05 if float(a[3]) > 10.0 else 0.03))
-	var cps := PackedVector2Array()
-	for ci in rt.checkpoints.size() - 1:
-		var i := clampi(int(round(rt.checkpoints[ci])), 0, rt.N - 1)
-		cps.append(Vector2(rt.X[i], rt.Z[i]))
 	var b := Rect2(pts[0], Vector2.ZERO)
 	for p in pts:
 		b = b.expand(p)
 	var turn := Transform2D(-PI * 0.5 if b.size.y > b.size.x * 1.15 else 0.0, Vector2.ZERO)
 	var xf := turn * Transform2D(0.0, -b.get_center())
-	_previews[map_id] = {"name": rt.name, "info": rt.info.replace("·", "|"), "size": (turn * b).size, "pts": xf * pts, "arms": xf * arms, "cps": xf * cps}
+	_previews[map_id] = {"name": rt.name, "info": rt.info.replace("·", "|"), "size": (turn * b).size, "pts": xf * pts, "arms": xf * arms}
 
 
 ## One row of every map, filling `area`. `clickable` is off for guests in a room: the host picks.
@@ -607,7 +603,7 @@ func _draw_map_cards(area: Rect2, clickable: bool) -> void:
 			grid.append(Vector2(card.end.x, gy))
 			gy += cell
 		draw_multiline(grid, Color(1, 1, 1, 0.11), 1.0)
-		# route: coloured edge, cream road, checkpoints, start and finish
+		# route: coloured edge, cream road, start and finish
 		var space := card.grow_individual(-w * 0.1, -h * 0.14, -w * 0.1, -h * 0.14 - pill_h * 0.4)
 		var size: Vector2 = pv.size
 		var k := minf(space.size.x / maxf(size.x, 1.0), space.size.y / maxf(size.y, 1.0))
@@ -619,8 +615,6 @@ func _draw_map_cards(area: Rect2, clickable: bool) -> void:
 		var pts: PackedVector2Array = xf * (pv.pts as PackedVector2Array)
 		draw_polyline(pts, look[1], road * 1.9, true)
 		draw_polyline(pts, Color("fff3dc"), road, true)
-		for p in xf * (pv.cps as PackedVector2Array):
-			draw_circle(p, road * 0.62, look[1], true, -1.0, true)
 		for e in [[pts[0], GREEN], [pts[pts.size() - 1], Color("e8362e")]]:
 			draw_circle(e[0], road * 1.45, Color.WHITE, true, -1.0, true)
 			draw_circle(e[0], road * 1.0, e[1], true, -1.0, true)

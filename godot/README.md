@@ -93,7 +93,8 @@ A new map needs an entry in the exporter and its id in `Route.IDS`.
   dents (repaired on reset), audio buses (recorded V8 loops + rival bank, 3-2-1-GO voice, recorded
   scream, synthesised ambience layers and SFX), painted-night-sky reflections + clearcoat on the
   car, heading-up minimap and POS readout.
-- **Phase 3 extras — HUD/flow parity pass**: the entire HUD and overlay flow is now rebuilt 1:1
+- **Phase 3 extras — HUD/flow parity pass** (the in-race HUD described here has since been replaced, see
+  "Road-sign HUD" below): the entire HUD and overlay flow is now rebuilt 1:1
   from the web build's HTML/CSS (`hud_panels.gd`, `hud_overlays.gd`, `hud_vignette.gd`): title
   screen (ONE NIGHT IN LAHORE card, route-outline map picker for Rahbar / Old City with an enlarged
   full-track map preview — selection only, nothing loads until start — blinking PRESS ENTER TO
@@ -297,9 +298,9 @@ godot/
 │   ├── audio.gd         audio buses (Engine/SFX reverb/Ambience, Master compressor), V8 crossfade banks,
 │   │                    countdown voice, scream, synthesised loops + SFX
 │   ├── chase_camera.gd  chase camera with road-height / slope following, shift kick, shake, roll
-│   ├── hud_speedo.gd    speed cluster (nitro bar, rev arc, gear + cog, 7-seg speed)
-│   ├── hud_minimap.gd   heading-up circular minimap (route, side streets, checkpoints, rivals, player, combo ring)
-│   ├── hud_panels.gd    web-parity in-race HUD (POSITION / next-CP / TIME panels, callouts, overlay message, drift live, hint pill)
+│   ├── hud_sign.gd      drawing kit of the road-sign HUD: day / neon palettes, layout, plates, text
+│   ├── hud_fx.gd        speed streaks
+│   ├── hud_panels.gd    in-race HUD: place, road strip, time, speed + turbo, notes beside it, top sign, countdown, keys
 │   ├── hud_overlays.gd  title / pause / result cards + global keys & clicks (Enter, P, R, M, Left/Right)
 │   ├── hud_vignette.gd  soft lens vignette over the 3D view
 │   └── util.gd          JRUtil: damp/damp_angle + procedural radial/beam/flame textures + night env panorama
@@ -348,9 +349,8 @@ godot/
   insertion-sort of the fleet, zero-allocation obstacle scan (`Veh.obs_*` fields), nearby-only visual
   sync (|Δs| < 370 m). Collisions move/impulse the RigidBody3D directly before the next physics tick.
 - **Race flow** (`main.gd`): `countdown` (3 s, throttle/steer locked, handbrake held, 3-2-1-GO) → `race`
-  (timer, checkpoints at `route.checkpoints`, place banners, `CHECKPOINT n/8` messages) → `finished`
-  (auto-brake, frozen time, FINISH panel, Enter/R restarts). HUD: top-centre `CHECKPOINT n / 8`,
-  top-right `mm:ss.cc`, centre message label, plus the Phase 1 speed cluster.
+  (timer, place banner) → `finished` at the arch (`route.checkpoints[-1]`; the others only space out signs
+  and billboards now) → `result` (auto-brake, frozen time, Enter/R restarts).
 - **Performance** (M1 Pro, 1280×720): Phase 2 measured ~149 fps uncapped with the full scene + 297
   traffic vehicles; with Phase 3 (7 rivals, 190 peds, effects, audio, reflections) ~120 fps idle /
   ~117 fps driving uncapped (≈8.5 ms/frame) — 60 fps with vsync. Volumetric froxel fog disabled,
@@ -390,9 +390,13 @@ godot/
   drives sky reflections (`reflected_light_source = SKY`, background stays `BG_COLOR`), with
   clearcoat paint, glossier glass and a cool ground-bounce light ahead of the nose; pooled neon
   sign lights (Phase 2) still wash over the car as you pass.
-- **Minimap** (`hud_minimap.gd`): bottom-left 402×360 logical heading-up circle (radius 250 m):
-  route ribbon, exported side-street arms, checkpoint stars (next one pinned to the rim), rival
-  dots in livery colours and the player arrow.
+- **Road-sign HUD** (`hud_panels.gd` on `hud_sign.gd`): enamel signs by day, the same shapes as
+  neon at night. Place on a route shield that turns over when it changes, with the gap ahead and behind
+  (red under 10 m); the race as a strip of road with a dot for everyone; speed on a limit sign over seven
+  turbo arrows. Slipstream, wrong way, what was just earned and the combo are small text left of those
+  arrows; **nothing is drawn over the cars or the road ahead**. Close calls get 1-3 stars
+  (`main.near_stars`) and that much turbo. The top sign shows the next turn, else the street just reached.
+  On undivided roads the nearest two cars about to meet us (`main.meeting`) hoot and flash once.
 
 ## Conventions (AI-first, code-first)
 

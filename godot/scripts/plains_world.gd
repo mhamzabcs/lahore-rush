@@ -114,7 +114,7 @@ func _build_markings() -> void:
 	_add_ribbons([[-0.32, -0.16, 0.016, false], [0.06, 0.22, 0.016, false]], _flat(Color(0.95, 0.72, 0.16)), "CentreLine")
 
 
-## A dark board behind each checkpoint label: the text is lost against the bright sky without it.
+## A dark board behind the finish label: the text is lost against the bright sky without it.
 func _build_gantry_frames() -> void:
 	super._build_gantry_frames()
 	var board := BoxMesh.new()

@@ -60,6 +60,7 @@ var _traffic_atlas: Texture2D = null
 var _traffic_lamps_mat: ShaderMaterial = null
 var _plate_i := 0
 var _shadow_mat: StandardMaterial3D = null
+var _flash: StandardMaterial3D = null
 var _max_len := 11.2
 var _rh := 11.0
 var _rt := 14.0
@@ -101,6 +102,7 @@ class Veh:
 	var turn := 0.0
 	var brk := false
 	var nm_cool := -9.0
+	var hoot_t := -9.0 # when it last hooted and flashed at the player
 	var rel_prev := 0.0
 	var obs_has := false
 	var obs_o: Variant = null # Veh, or null with obs_player / obs_ped true
@@ -312,6 +314,26 @@ func _flat_tex(c: Color) -> ImageTexture:
 	var img := Image.create(4, 4, false, Image.FORMAT_RGBA8)
 	img.fill(c)
 	return ImageTexture.create_from_image(img)
+
+
+## Headlights of cars that just hooted blink for 0.6 s.
+func flash_lamps(now: float) -> void:
+	for e in vehicles:
+		var t: float = now - e.hoot_t
+		if t < 0.8 and e.mi != null:
+			var k := 1.0 if t > 0.6 else (4.0 if fmod(t, 0.2) < 0.1 else 0.1)
+			if route.plains and e.kind == "truck": # built in code, with plain materials: a white lens instead
+				e.mi.set_surface_override_material(4, _flash_mat() if k > 1.0 else null)
+			else:
+				e.mi.set_instance_shader_parameter("flash", k)
+
+
+func _flash_mat() -> StandardMaterial3D:
+	if _flash == null:
+		_flash = StandardMaterial3D.new()
+		_flash.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_flash.albedo_color = Color(1.6, 1.6, 1.5)
+	return _flash
 
 
 func _make_vehicle_node(kind: String, vi: int) -> Node3D:

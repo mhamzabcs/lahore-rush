@@ -18,9 +18,7 @@ var route: Route
 var car # RigidBody3D with scripts/car.gd
 var world # Node3D with scripts/city_world.gd
 var camera # Camera3D with scripts/chase_camera.gd
-var hud # Control with scripts/hud_speedo.gd
-var minimap # Control with scripts/hud_minimap.gd
-var panels # Control with scripts/hud_panels.gd
+var hud # Control with scripts/hud_panels.gd
 var overlays # Control with scripts/hud_overlays.gd
 var traffic # Node3D with scripts/traffic.gd
 var rivals # Node3D with scripts/rivals.gd
@@ -53,8 +51,6 @@ var race_time := 0.0
 var go_at := -1.0 # online: when the race began or begins (seconds, Time.get_ticks), the same moment for everyone
 var finish_time := 0.0
 var finish_t := 0.0
-var cp := 0
-var cp_times: Array = []
 var place_next := 0
 var rank := 8
 var last_rank := 8
@@ -114,6 +110,7 @@ var _was_boosting := false
 var _last_count := -1
 # slipstream / speed FX state (web P.draft / slipBurst / lineBurst / rush)
 var draft := 0.0
+const WARN_TIME := 1.9 # a car this many seconds from meeting us hoots
 var draft_cool := 0.0
 var in_tow := false
 var slip_burst := 0.0
@@ -148,10 +145,6 @@ func _ready() -> void:
 	start_pending = false
 	if start_s_override >= 0.0:
 		reset_world(start_s_override)
-		cp = 0
-		for c in route.checkpoints:
-			if start_s_override >= float(c):
-				cp += 1
 		place_next = 0
 		for pl in route.places:
 			if start_s_override >= float(pl[0]):
@@ -505,8 +498,6 @@ func _build_rivals() -> void:
 	add_child(rn)
 	rivals = rn
 	rivals.setup(route, traffic, car)
-	if minimap != null:
-		minimap.rivals = rivals
 
 
 func _build_effects() -> void:
@@ -538,7 +529,7 @@ func _build_peds() -> void:
 
 
 func _build_hud() -> void:
-	# HUD layer (like web #hud z-index 10): vignette -> panels -> minimap -> speedo
+	# HUD layer (like web #hud z-index 10): speed streaks and signs on cars, then the panels
 	var layer := CanvasLayer.new()
 	layer.name = "HUD"
 	layer.layer = 10
@@ -553,23 +544,8 @@ func _build_hud() -> void:
 	var pan := Control.new()
 	pan.set_script(load("res://scripts/hud_panels.gd"))
 	layer.add_child(pan)
-	panels = pan
-	panels.main = self
-
-	var mapc := Control.new()
-	mapc.name = "Minimap"
-	mapc.set_script(load("res://scripts/hud_minimap.gd"))
-	layer.add_child(mapc)
-	minimap = mapc
-	minimap.route = route
-	minimap.car = car
-
-	var speedo := Control.new()
-	speedo.name = "Speedo"
-	speedo.set_script(load("res://scripts/hud_speedo.gd"))
-	layer.add_child(speedo)
-	speedo.car = car
-	hud = speedo
+	hud = pan
+	hud.main = self
 
 	# overlay layer on top (z-index 20/30): title / result / pause cards + global key & click handling
 	var olayer := CanvasLayer.new()
@@ -609,11 +585,11 @@ func _build_gantry_labels() -> void:
 		var info: Dictionary = posts[i]
 		var lbl := Label3D.new()
 		lbl.name = "GantryLabel%d" % i
-		lbl.text = "FINISH" if i == Route.NCP - 1 else "CHECKPOINT %d / %d" % [i + 1, Route.NCP]
+		lbl.text = "FINISH"
 		lbl.font_size = 120
 		lbl.pixel_size = 0.0125
 		lbl.outline_size = 26
-		lbl.modulate = Color(1.9, 1.45, 0.36) if i < Route.NCP - 1 else Color(2.1, 1.65, 0.45)
+		lbl.modulate = Color(2.1, 1.65, 0.45)
 		lbl.outline_modulate = Color(0.05, 0.04, 0.02)
 		lbl.shaded = false
 		lbl.double_sided = false
@@ -639,7 +615,7 @@ func _begin_countdown() -> void:
 	camera.title_mode = false
 	camera.snap()
 	_clear_msg()
-	hint_t = 11.0
+	hint_t = 7.0
 	msg_lock = false
 	callouts.clear()
 	_callout_last.clear()
@@ -724,8 +700,6 @@ func back_to_title() -> void:
 	_callout_last.clear()
 	if hud != null:
 		hud.visible = false
-		minimap.visible = false
-		panels.visible = false
 
 
 func select_map(delta: int) -> void:
@@ -749,7 +723,6 @@ func reset_world(s: float, start_d: float = START_D, online_seed: int = -1, onli
 	_was_boosting = false
 	camera.title_mode = false
 	camera.snap()
-	hud.fuel = fuel
 	var sd := online_seed if online else (seed_override if seed_override >= 0 else -1)
 	traffic.spawn(sd)
 	traffic.follow_host = online and net != null and net.guest()
@@ -759,8 +732,6 @@ func reset_world(s: float, start_d: float = START_D, online_seed: int = -1, onli
 	race_time = 0.0
 	finish_time = 0.0
 	finish_t = 0.0
-	cp = 0
-	cp_times.clear()
 	place_next = 0
 	rank = 8
 	last_rank = 8
@@ -768,7 +739,7 @@ func reset_world(s: float, start_d: float = START_D, online_seed: int = -1, onli
 	behind = null
 	finish_rank = 1
 	overtaken_call_t = -9.0
-	hint_t = 11.0
+	hint_t = 7.0
 	msg_lock = false
 	wrong_way_t = 0.0
 	wrong_way_shown = false
@@ -853,8 +824,6 @@ func on_net_leave(had_disconnect: bool) -> void:
 	_callout_last.clear()
 	if hud != null:
 		hud.visible = false
-		minimap.visible = false
-		panels.visible = false
 
 
 func _on_net_bump(racer, dvx: float, dvz: float) -> void:
@@ -962,11 +931,13 @@ func _clear_msg() -> void:
 	msg_age = 0.0
 
 
-func add_callout(text: String, sub: String = "", kind: String = "", big: bool = false) -> void:
-	if _callout_last.has(text) and _now - float(_callout_last[text]) < 1.1:
+## `kind` "tag": just earned, shown by the speedometer, with 1-3 `stars` for a close call. "place": a
+## street reached. "rank": no sign of its own, the shield turns over.
+func add_callout(text: String, sub: String = "", kind: String = "", stars := 0) -> void:
+	if kind != "tag" and _callout_last.has(text) and _now - float(_callout_last[text]) < 1.1:
 		return
 	_callout_last[text] = _now
-	callouts.append({"text": text, "sub": sub, "kind": kind, "big": big, "age": 0.0})
+	callouts.append({"text": text, "sub": sub, "kind": kind, "stars": stars, "age": 0.0})
 	while callouts.size() > 3:
 		callouts.pop_front()
 
@@ -989,7 +960,6 @@ func _on_player_hit(world_pos: Vector3, power: float, dir: Vector3) -> void:
 		comboT = 0.0
 		if power > 4.5:
 			crashes += 1
-			add_callout("CRASH!", "", "bad", false)
 			if drift_active:
 				drift_active = false
 				drift_pts = 0.0
@@ -1009,7 +979,7 @@ func _on_ped_hit(world_pos: Vector3, by_player: bool) -> void:
 		if race_state == "race":
 			peds_count += 1
 			score += 50
-			add_callout("OOPS!", "PEDESTRIAN · +50", "", false)
+			add_callout("PEDESTRIAN", "+50", "tag")
 
 
 # ============================================================ race logic (web updateRaceLogic / checkNearMiss / finishRace)
@@ -1028,20 +998,56 @@ func _check_near_miss(ent, es: float, ed: float, edir: int, ehalf_wid: float, ec
 			var pts := 150 + 25 * (combo - 1)
 			score += pts
 			hops += 1
-			add_callout("HOPPED IT!", "OVER TRAFFIC · +%d" % pts, "good", false)
+			add_callout("HOP", "+%d" % pts, "tag")
 			car.cam_shake = maxf(car.cam_shake, 0.06)
 		elif gap > -0.05 and gap < 1.15:
 			ent.nm_cool = race_time
-			var cm := int(round(gap * 100.0))
+			var cm := maxi(0, roundi(gap * 100.0))
+			var stars := near_stars(gap)
 			var oncoming: bool = edir < 0
 			combo = mini(20, combo + 1)
 			comboT = 6.0
 			var pts: int = int(round((80.0 + 20.0 * float(combo - 1)) * (1.5 if oncoming else 1.0)))
 			score += pts
 			near_misses += 1
-			fuel = minf(100.0, fuel + 2.0 * _long)
-			add_callout("ONCOMING DODGE!" if oncoming else "CLOSE CALL!", "%d cm · +%d · +FUEL" % [cm, pts], "good", false)
+			fuel = minf(100.0, fuel + stars * _long) # the closer, the more turbo
+			add_callout("ONCOMING" if oncoming else "CLOSE", "%d cm" % cm, "tag", stars)
 			car.cam_shake = maxf(car.cam_shake, 0.1)
+
+
+static func near_stars(gap: float) -> int:
+	return 3 if gap < 0.25 else (2 if gap < 0.6 else 1)
+
+
+## The nearest two cars about to meet a car at (s, d) doing `v` and drifting sideways at `vd`, in the lane
+## it is in or the one it is moving into: [[car, seconds], ...].
+static func meeting(cars: Array, s: float, d: float, v: float, vd: float) -> Array:
+	var out := []
+	for e in cars:
+		var ds: float = e.s - s
+		if e.dir > 0 or ds <= 0.0 or ds > 260.0 or not e.visible:
+			continue
+		var t: float = ds / maxf(1.0, v + e.speed)
+		var reach: float = e.half_wid + 1.3
+		if t < WARN_TIME and (absf(e.d - d) < reach or absf(e.d - d - vd * 0.7) < reach):
+			out.append([e, t])
+	out.sort_custom(func(a, b): return a[1] < b[1])
+	return out.slice(0, 2)
+
+
+## Undivided roads: whoever is about to meet us hoots and flashes its headlights, once.
+func _warn_oncoming() -> void:
+	var near := []
+	if race_state == "race" and not route.divided and car.v_f > 8.0:
+		var i: int = clampi(car.road_i, 0, route.N - 2)
+		var vd: float = car.linear_velocity.x * route.NX[i] + car.linear_velocity.z * route.NZ[i]
+		near = meeting(traffic.vehicles, car.road_s, car.road_d, car.v_f, vd)
+	for o in near:
+		if _now - o[0].hoot_t > 8.0:
+			o[0].hoot_t = _now
+			if audio != null:
+				audio.horn(o[0].node, o[0].kind != "car")
+	traffic.flash_lamps(_now)
 
 
 func _update_race_logic(dt: float) -> void:
@@ -1064,16 +1070,9 @@ func _update_race_logic(dt: float) -> void:
 	if place_next < route.places.size() and s >= float(route.places[place_next][0]):
 		var pl: Array = route.places[place_next]
 		place_next += 1
-		add_callout(pl[1], pl[2], "", false)
+		add_callout(pl[1], pl[2], "place")
 
-	# checkpoints
-	while cp < Route.NCP and s >= float(route.checkpoints[cp]):
-		cp += 1
-		cp_times.append(race_time)
-		if cp < Route.NCP:
-			add_callout("CHECKPOINT %d/%d" % [cp, Route.NCP], "%s · +100" % fmt_time(race_time), "", true)
-			score += 100
-	if cp >= Route.NCP:
+	if s >= float(route.checkpoints[-1]): # the finish arch
 		finish_race()
 		return
 
@@ -1112,10 +1111,10 @@ func _update_race_logic(dt: float) -> void:
 	behind = bh
 	if rank_n != last_rank:
 		if rank_n < last_rank:
-			add_callout("OVERTAKE!", "POSITION %d OF %d" % [rank_n, total_racers()], "good", false)
+			add_callout("OVERTAKE!", "POSITION %d OF %d" % [rank_n, total_racers()], "rank")
 			overtakes += 1
 		elif race_time - overtaken_call_t > 3.0 and race_time > 3.0:
-			add_callout("OVERTAKEN!", "POSITION %d OF %d" % [rank_n, total_racers()], "bad", false)
+			add_callout("OVERTAKEN!", "POSITION %d OF %d" % [rank_n, total_racers()], "rank")
 			overtaken_call_t = race_time
 		last_rank = rank_n
 
@@ -1147,7 +1146,7 @@ func _update_race_logic(dt: float) -> void:
 			comboT = 6.0
 			var refuel: float = minf(8.0, ceilf(float(pts) / 60.0))
 			fuel = minf(100.0, fuel + refuel * _long)
-			add_callout("DRIFT!", "+%d · +FUEL" % pts, "drift", false)
+			add_callout("DRIFT", "%.1f s" % drift_time, "tag")
 		drift_pts = 0.0
 
 	# wrong way
@@ -1159,10 +1158,6 @@ func _update_race_logic(dt: float) -> void:
 	var show_wrong: bool = wrong_way_t > 0.6
 	if show_wrong != wrong_way_shown:
 		wrong_way_shown = show_wrong
-		if show_wrong:
-			_show_msg("WRONG WAY!", "warn", 0.0)
-		elif not msg_lock:
-			_clear_msg()
 
 	top_speed = maxf(top_speed, spd * 3.6)
 
@@ -1296,7 +1291,6 @@ func _physics_process(delta: float) -> void:
 	if draft > 0.75 and draft_cool <= 0.0:
 		draft_cool = 8.0
 		line_burst = maxf(line_burst, 0.5)
-		add_callout("SLIPSTREAM!", "PULL OUT AND PASS", "good", false)
 	car.push = draft * 3.2
 
 	# fuel: drains slowly while driving, very fast while boosting (web: * LONG so a tank lasts the race)
@@ -1318,8 +1312,6 @@ func _physics_process(delta: float) -> void:
 	car.smooth_steer(steer_in, delta)
 	car.in_handbrake = hb
 	car.in_boost = boosting
-	hud.fuel = fuel
-	hud.boosting = boosting
 
 
 # ============================================================ per-frame (render rate): sim ticks + audio + HUD refs
@@ -1332,19 +1324,13 @@ func _process(delta: float) -> void:
 	var show_hud: bool = race_state != "title" and race_state != "result"
 	if hud != null and hud.visible != show_hud:
 		hud.visible = show_hud
-		minimap.visible = show_hud
-		panels.visible = show_hud
 
 	if peds != null and peds.active:
 		peds.tick(delta, car, rivals, race_state)
 	if rivals != null and rivals.active:
 		rivals.tick(delta, race_state, race_time, car)
 
-	if minimap != null:
-		minimap.cp = cp
-		minimap.race_state = race_state
-		minimap.combo = combo
-		minimap.combo_t = comboT
+	_warn_oncoming()
 
 	# audio: V8 banks, rival bank, ambience layers (silent on the title screen like the web build)
 	if audio != null and car != null and race_state != "title":

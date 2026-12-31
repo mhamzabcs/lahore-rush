@@ -27,7 +27,6 @@ func _run() -> void:
 	main.fuel = 72.0
 	main.combo = 3
 	main.comboT = 5.0
-	main.cp = 2
 	main.rank = 1
 	main.msg_active = false
 	main.callouts.clear()
@@ -39,11 +38,6 @@ func _run() -> void:
 	car.shifting = false
 	car.shift_dir = 0
 	car.shift_jerk = 0.0
-	main.hud.fuel = 72.0
-	main.minimap.cp = 2
-	main.minimap.race_state = "race"
-	main.minimap.combo = 3
-	main.minimap.combo_t = 5.0
 	var rr = main.rivals
 	if rr != null:
 		for i in rr.rivals.size():

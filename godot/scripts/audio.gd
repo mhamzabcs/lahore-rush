@@ -61,6 +61,9 @@ var _sfx_idx := 0
 var _amb_idx := 0
 
 
+var _horn := AudioStreamPlayer3D.new()
+
+
 func _ready() -> void:
 	name = "Audio"
 	_setup_buses()
@@ -306,6 +309,11 @@ func _gen_sfx(seconds: float, kind: String) -> AudioStreamWAV:
 				v = sin(TAU * 880.0 * t) * 0.5 * exp(-t * 7.0) + sin(TAU * 1320.0 * t) * 0.35 * exp(-t * 9.0) + sin(TAU * 1760.0 * t) * 0.2 * exp(-t * 12.0)
 			"beep":
 				v = sin(TAU * 520.0 * t) * 0.5 * (1.0 - u) * (1.0 - u)
+			"horn": # two reeds, a little rough
+				for f in [392.0, 494.0]:
+					v += (0.25 if fmod(f * t, 1.0) < 0.45 else -0.25)
+				lp2 += lp_a2 * (v - lp2)
+				v = lp2 * minf(1.0, minf(t * 60.0, (seconds - t) * 30.0)) * (0.0 if u > 0.36 and u < 0.48 else 1.0)
 			"finish":
 				var chord := [261.6, 329.6, 392.0, 523.3]
 				v = 0.0
@@ -330,6 +338,11 @@ func _build_sfx() -> void:
 	_sfx["chime"] = _gen_sfx(0.5, "chime")
 	_sfx["beep"] = _gen_sfx(0.25, "beep")
 	_sfx["finish"] = _gen_sfx(1.4, "finish")
+	_horn.stream = _gen_sfx(0.62, "horn")
+	_horn.bus = "SFX"
+	_horn.unit_size = 22.0
+	_horn.max_distance = 260.0
+	add_child(_horn)
 
 
 # ============================================================ playback helpers
@@ -470,6 +483,13 @@ func chime() -> void:
 
 func finish() -> void:
 	_play_stream(_sfx["finish"], -5.0, 1.0)
+
+
+## A car coming at us hoots from where it is; one voice is enough.
+func horn(from: Node3D, big: bool) -> void:
+	_horn.global_position = from.global_position
+	_horn.pitch_scale = 0.62 if big else randf_range(0.94, 1.08)
+	_horn.play()
 
 
 func ped_hit(vol: float = 1.0, speed: float = 20.0) -> void:

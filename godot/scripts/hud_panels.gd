@@ -1,265 +1,132 @@
-extends Control
-## In-race HUD, rebuilt to match the web build's DOM/CSS exactly (src/index.template.html + style.css +
-## updateHud/drawCallouts in 40_hud.js):
-##   top-left POSITION panel (rank + gap/name ahead & behind) · top-centre next-checkpoint box with
-##   turning arrow & distance · top-right TIME panel (time + CHECKPOINT n/8) · skewed callout strips
-##   at 22% (places, checkpoints, overtakes, close calls, hops, drifts, OOPS!, CRASH!) · DRIFT live
-##   counter · bottom-centre key hint pill · big italic centre overlay message (3-2-1 / GO! /
-##   NTH PLACE / WRONG WAY!) with the pop-in animation.
+extends "res://scripts/hud_sign.gd"
+## In-race HUD as road signs: place and the cars either side of us on a route shield, the whole race on a
+## strip of road, time, speed on a limit sign with the turbo arrows under it, and a sign at the top for turns
+## and street names. Everything that happens while driving is small text left of the turbo arrows: nothing
+## is ever drawn over the cars or the road ahead.
 
-var main # scripts/main.gd
-var _font: SystemFont
-var _font_i: SystemFont
-var _font_kbd: SystemFont
-var _vp := Vector2(1280, 720)
-var _vmin := 7.2
-var _vw := 12.8
+const TAG_TIME := 1.4
+const FLIP_TIME := 0.4
 
-const CYAN := Color("5fe3f0")
-const GOLD := Color("ffd83a")
-const GRAY := Color("aeb6c2")
-const DIM := Color("8f98a6")
-const WHITE := Color(1, 1, 1)
-const GOOD_A := Color("7bd66b")
-const GOOD_B := Color("a6ec9a")
-const BAD_A := Color("ff5638")
-const BAD_B := Color("ff9b85")
-const DRIFT_A := Color("ff7ad9")
-const DRIFT_B := Color("ffb3ea")
-const KBD_BG := Color(1, 1, 1, 0.14)
-const KBD_BORDER := Color(1, 1, 1, 0.28)
-const PANEL_TEXT_SHADOW := Color(0, 0, 0, 0.75)
-const PANEL_SHADE := Color(0.02, 0.025, 0.035, 0.72)
-var _shade_left: ImageTexture
-var _shade_right: ImageTexture
+var _shield := PackedVector2Array()
+var _rank := 0
+var _flip := 0.0
+var _fuel := 100.0
+var _earned := 0.0 # seconds left of the flash on the turbo arrow just won
 
 
 func _ready() -> void:
 	name = "HudPanels"
-	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_shade_left = _make_panel_shade(false)
-	_shade_right = _make_panel_shade(true)
-	_font = SystemFont.new()
-	_font.font_names = PackedStringArray(["DIN Condensed", "Arial Narrow", "Helvetica Neue", "Impact", "Arial"])
-	_font.font_weight = 700
-	_font_i = SystemFont.new()
-	_font_i.font_names = PackedStringArray(["DIN Condensed", "Arial Narrow", "Helvetica Neue", "Impact", "Arial"])
-	_font_i.font_weight = 700
-	_font_i.font_italic = false # synthetic oblique applied in _italic()
-	_font_kbd = SystemFont.new()
-	_font_kbd.font_names = PackedStringArray(["Arial Narrow", "Helvetica Neue", "Arial"])
-	_font_kbd.font_weight = 700
-
-
-func _make_panel_shade(mirror_x: bool) -> ImageTexture:
-	# soft dark corner scrim behind the POSITION (top-left) and TIME (top-right) panels
-	var n := 96
-	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
-	for y in n:
-		var dy := float(y) / float(n - 1)
-		for x in n:
-			var dx := float(x) / float(n - 1)
-			if mirror_x:
-				dx = 1.0 - dx
-			var t := clampf(1.0 - sqrt(dx * dx + dy * dy), 0.0, 1.0)
-			var a := PANEL_SHADE.a * pow(t, 0.8)
-			img.set_pixel(x, y, Color(PANEL_SHADE.r, PANEL_SHADE.g, PANEL_SHADE.b, a))
-	return ImageTexture.create_from_image(img)
+	var at := Vector2(-34, -36)
+	for q in [[17, 7, 34, 0], [17, 7, 34, 0], [9, 15, 5, 33], [-5, 28, -39, 42], [-34, -14, -39, -42], [-4, -18, 5, -33]]:
+		for i in 6:
+			var t := i / 6.0
+			_shield.append(at + 2.0 * (1.0 - t) * t * Vector2(q[0], q[1]) + t * t * Vector2(q[2], q[3]))
+		at += Vector2(q[2], q[3])
 
 
 func _process(delta: float) -> void:
-	if main == null:
+	if main == null or main.race_state == "title":
 		return
-	if main.race_state == "title":
-		return
-	var vp := get_viewport_rect().size
-	_vmin = minf(vp.x, vp.y) / 100.0
-	_vw = vp.x / 100.0
-	_vp = vp
-	# overlay message lifetime (web showMsg timer)
 	if main.msg_active:
 		main.msg_age += delta
 		if main.msg_dur > 0.0 and main.msg_age >= main.msg_dur:
 			main.msg_active = false
-	# callouts: 1.9 s visible + 0.32 s exit
 	var cs: Array = main.callouts
-	var i := cs.size() - 1
-	while i >= 0:
+	for i in range(cs.size() - 1, -1, -1):
 		cs[i].age += delta
-		if cs[i].age > 2.22:
+		if cs[i].age > 2.2:
 			cs.remove_at(i)
-		i -= 1
-	# hint pill: starts fading when hint_t < 0.6 (web #hint.fade transition .6s)
+	_flip = maxf(0.0, _flip - delta)
+	_earned = maxf(0.0, _earned - delta)
+	if main.fuel > _fuel + 0.2:
+		_earned = 0.6
+	_fuel = main.fuel
+	if main.rank != _rank and _flip <= 0.0:
+		_flip = FLIP_TIME if _rank > 0 and main.race_state == "race" else 0.0
+		if _flip <= 0.0:
+			_rank = main.rank
+	elif _flip > 0.0 and _flip < FLIP_TIME * 0.5:
+		_rank = main.rank # the number changes while the shield is edge-on
 	if main.msg_active or JRUtil.hud_due(0):
 		queue_redraw()
 
 
-# ============================================================ text helpers
-
-var _char_w := {} # single letters are measured many times a frame by the letter-spaced labels
-
-
-func _tw(font: Font, text: String, size: int) -> float:
-	if text.length() == 1:
-		var key := Vector3i(font.get_instance_id() & 0x7fffffff, text.unicode_at(0), size)
-		if not _char_w.has(key):
-			_char_w[key] = font.get_string_size(JRUtil.glyph(font, text), HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-		return _char_w[key]
-	return font.get_string_size(JRUtil.glyph(font, text), HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
-
-
-func _text(font: Font, x: float, baseline: float, text: String, size: int, color: Color, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0, shadow := true) -> void:
-	text = JRUtil.glyph(font, text)
-	if shadow:
-		var off := maxf(1.0, 0.15 * _vmin)
-		draw_string(font, Vector2(x, baseline + off), text, align, width, size, PANEL_TEXT_SHADOW)
-	draw_string(font, Vector2(x, baseline), text, align, width, size, color)
-
-
-## letter-spaced text (CSS letter-spacing); returns total width. align: 0 left, 1 center, 2 right
-func _spaced(font: Font, x: float, baseline: float, text: String, size: int, color: Color, spacing_em: float, align := 0, shadow := true) -> float:
-	text = JRUtil.glyph(font, text)
-	var sp := spacing_em * float(size)
-	var total := 0.0
-	for i in text.length():
-		total += _tw(font, text[i], size)
-	total += sp * maxf(0.0, float(text.length() - 1))
-	var start := x
-	if align == 1:
-		start = x - total * 0.5
-	elif align == 2:
-		start = x - total
-	if shadow:
-		var off := maxf(1.0, 0.15 * _vmin)
-		var cx := start
-		for i in text.length():
-			draw_string(font, Vector2(cx, baseline + off), text[i], HORIZONTAL_ALIGNMENT_LEFT, -1, size, PANEL_TEXT_SHADOW)
-			cx += _tw(font, text[i], size) + sp
-	var cx2 := start
-	for i in text.length():
-		draw_string(font, Vector2(cx2, baseline), text[i], HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
-		cx2 += _tw(font, text[i], size) + sp
-	return total
-
-
-func _baseline_center(cy: float, size: int) -> float:
-	return cy + (_font.get_ascent(size) - _font.get_descent(size)) * 0.5
-
-
-func _italic(pos: Vector2, text: String, size: int, color: Color, align := HORIZONTAL_ALIGNMENT_LEFT, width := -1.0, glow := false) -> void:
-	text = JRUtil.glyph(_font_i, text)
-	# italic bold text drawn with a synthetic slant around the baseline (CSS font-style: italic on DIN Condensed)
-	draw_set_transform_matrix(Transform2D(Vector2(1, 0), Vector2(0.20, 1), Vector2(-0.20 * pos.y, 0.0)))
-	if glow:
-		draw_string(_font_i, Vector2(pos.x - 1.5, pos.y + 1.5), text, align, width, size, Color(1.0, 0.85, 0.23, 0.28))
-	draw_string(_font_i, Vector2(pos.x, pos.y), text, align, width, size, color)
-	draw_set_transform_matrix(Transform2D.IDENTITY)
-
-
-func _clampf(lo: float, v: float, hi: float) -> float:
-	return clampf(v, lo, hi)
-
-
-func _px(label_size: float, vmin_coeff: float, hi: float) -> int:
-	return int(round(clampf(label_size, vmin_coeff * _vmin, hi)))
-
-
-# ============================================================ draw
-
 func _draw() -> void:
-	if main == null or main.race_state == "title":
+	if main == null or main.car == null or main.race_state == "title":
 		return
-	if main.car == null:
-		return
-	_draw_panel_shades()
+	fit()
+	_draw_strip()
+	if main.online_active():
+		_draw_ranking()
 	_draw_position()
-	_draw_cp_box()
 	_draw_time()
-	_draw_callouts()
-	_draw_drift_live()
-	_draw_overlay_msg()
+	_draw_speed()
+	_draw_notes()
+	_draw_top_sign()
+	_draw_message()
 	_draw_hint()
 
 
-func _draw_panel_shades() -> void:
-	if main.route.plains: # a soft scrim smears a bright sky: small solid labels instead
-		var u := maxf(_vmin, 6.0) # the text stops shrinking here too
-		var col := Color(0.09, 0.075, 0.15, 0.86)
-		var lean := 2.4 * u
-		var mid := _vp.x * 0.5
-		for q in [[0.0, 30.0 * u, 0.0, 10.8 * u], [_vp.x - 23.0 * u, _vp.x + lean, 0.0, 10.8 * u], [mid - 9.5 * u, mid + 14.0 * u, 1.2 * u, 6.8 * u]]:
-			draw_colored_polygon(PackedVector2Array([Vector2(q[0], q[2]), Vector2(q[1], q[2]), Vector2(q[1] - lean, q[3]), Vector2(q[0] - (lean if q[0] > 0.0 else 0.0), q[3])]), col)
-		return
-	var h := 26.0 * _vmin
-	var wl := 56.0 * _vmin
-	draw_texture_rect(_shade_left, Rect2(0.0, 0.0, wl, h), false)
-	var wr := 44.0 * _vmin
-	draw_texture_rect(_shade_right, Rect2(_vp.x - wr, 0.0, wr, h), false)
-
-
 func _draw_position() -> void:
-	var left := 2.2 * _vmin
-	var top := 2.2 * _vmin
-	var label_size := _px(10.0, 1.25, 15.0)
-	_spaced(_font, left, top + label_size * 0.85, "POSITION", label_size, CYAN, 0.22)
-	var rank_y := top + label_size * 0.85 + 0.25 * _vmin + _px(38.0, 6.4, 78.0) * 0.92
-	var rank: int = main.rank
-	var rank_size := _px(38.0, 6.4, 78.0)
-	var rank_txt := str(rank)
-	var rw := _tw(_font_i, rank_txt, rank_size)
-	# italic big rank + "/8" at 0.5em, gray, not italic
-	_italic(Vector2(left, rank_y), rank_txt, rank_size, WHITE)
-	var span_size := int(round(float(rank_size) * 0.5))
-	var total_txt := "/%d" % main.total_racers()
-	_text(_font, left + rw + 0.06 * float(rank_size), rank_y, total_txt, span_size, GRAY, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
-	# gaps block: border-left + padding-left 1.2vmin, two rows gap .45vmin
-	var gap_x := left + rw + _tw(_font, total_txt, span_size) + 0.06 * float(rank_size) + 1.3 * _vmin + 1.2 * _vmin
-	var gap_size := _px(12.0, 1.55, 19.0)
-	var block_h := gap_size * 2.0 + 0.45 * _vmin
-	var line_x := gap_x - 1.2 * _vmin
-	draw_line(Vector2(line_x, rank_y - rank_size * 0.72), Vector2(line_x, rank_y - rank_size * 0.72 + block_h * 1.35), Color(1, 1, 1, 0.14), 1.0)
-	var y1 := rank_y - rank_size * 0.72 + gap_size * 0.85
-	var y2 := y1 + gap_size + 0.45 * _vmin
-	var ahead = main.ahead
-	var behind = main.behind
-	var g_a := "— m"
-	var n_a := "LEADER"
-	if ahead != null:
-		g_a = "FIN" if ahead.fin else ("%d m" % mini(999, maxi(0, int(round(float(ahead.s) - main.car.road_s)))))
-		n_a = ahead.name
-	var g_b := "— m"
-	var n_b := "LAST"
-	if behind != null:
-		g_b = "FIN" if behind.fin else ("%d m" % mini(999, maxi(0, int(round(main.car.road_s - float(behind.s))))))
-		n_b = behind.name
-	_gap_row(gap_x, y1, gap_size, true, g_a, n_a)
-	_gap_row(gap_x, y2, gap_size, false, g_b, n_b)
-	if main.online_active():
-		_draw_ranking(left, rank_y + 2.2 * _vmin)
+	var rows := []
+	for o in [[main.ahead, 1.0, "LEADER"], [main.behind, -1.0, "LAST"]]:
+		var gap := ""
+		var close := false
+		if o[0] != null:
+			var dist := maxi(0, roundi((float(o[0].s) - main.car.road_s) * o[1]))
+			gap = "FIN" if o[0].fin else str(mini(999, dist))
+			close = o[1] < 0.0 and not o[0].fin and dist < 10
+		rows.append([o[0].name if o[0] != null else o[2], gap, close])
+	var w := 176.0 * u
+	for r in rows:
+		w = maxf(w, 60.0 * u + tw(r[0], 19) + tw("000 ", 19))
+	var left := 92.0 * u
+	plate(Rect2(left, 40.0 * u, w, 64.0 * u), green, edge)
+	for i in 2:
+		var y := (60.0 + 24.0 * i) * u
+		tri(Vector2(128.0 * u, y), 7.0, i == 0, yellow)
+		text(Vector2(142.0 * u, y), rows[i][0], 19, cream)
+		text(Vector2(left + w - 12.0 * u, y), rows[i][1], 19, red.lightened(0.5) if rows[i][2] else yellow, 2)
+	var c := Vector2(72.0, 72.0) * u
+	var squash := absf(cos(PI * _flip / FLIP_TIME)) # turns over like a station board
+	var at := Transform2D(0.0, Vector2(u, u * maxf(0.04, squash)), 0.0, c)
+	draw_colored_polygon(at * _shield, green if night else edge)
+	draw_colored_polygon(at.scaled_local(Vector2(0.9, 0.9)) * _shield, green)
+	var rim := at.scaled_local(Vector2(0.86, 0.86)) * _shield
+	rim.append(rim[0])
+	draw_polyline(rim, edge, maxf(1.0, 2.2 * u), true)
+	if squash > 0.35:
+		text(c - Vector2(0.0, 2.0 * u), str(_rank), 42, cream, 1)
 
 
-## Everyone in the race in order, with the distance to the leader and how we reach them.
-func _draw_ranking(x: float, y: float) -> void:
+## The race from start to finish with everyone on it.
+func _draw_strip() -> void:
+	var left := 44.0 * u
+	var y0 := 210.0 * u
+	var y1 := 680.0 * u
+	plate(Rect2(left, y0 - 12.0 * u, 26.0 * u, y1 - y0 + 24.0 * u), road, edge)
+	var cx := left + 13.0 * u
+	draw_dashed_line(Vector2(cx, y1), Vector2(cx, y0 + 14.0 * u), yellow, maxf(1.0, 2.5 * u), 11.0 * u)
+	for i in 8:
+		draw_rect(Rect2(left + (5.0 + (i % 4) * 4.0) * u, y0 + (-6.0 + (i / 4) * 4.0) * u, 4.0 * u, 4.0 * u), Color.WHITE if (i + i / 4) % 2 == 1 else Color("111111"))
+	var y := func(s: float) -> float: return lerpf(y1, y0, clampf(s / main.route.finish_s, 0.0, 1.0))
+	for a in main.rivals.rivals:
+		var p := Vector2(cx, y.call(a.s))
+		draw_circle(p, 8.5 * u, Color.WHITE, true, -1.0, true)
+		draw_circle(p, 6.5 * u, a.color, true, -1.0, true)
+	var me: Color = main.car._paint_mats[0].get_shader_parameter("base_color")
+	var here := Vector2(cx, y.call(main.car.road_s))
+	draw_circle(here, 13.0 * u, Color.WHITE, true, -1.0, true)
+	draw_circle(here, 9.5 * u, me.lightened(0.15), true, -1.0, true)
+
+
+## Online: everyone in order, with the distance to the leader and how we reach them.
+func _draw_ranking() -> void:
 	var list: Array = main.net.sorted_standings()
-	var fs := _px(11.0, 1.5, 18.0)
-	var row := 1.75 * float(fs)
-	var name_w := 0.0
-	for r in list:
-		name_w = maxf(name_w, _tw(_font, r.name, fs))
-	var x_gap := x + 3.0 * float(fs) + name_w + float(fs)
-	var x_link := x_gap + _tw(_font, "0000 m left", fs) + 0.8 * float(fs)
-	var w := x_link - x + (_tw(_font, "0000 ms", fs) if main.net.rtc.enabled else 0.0)
-	draw_rect(Rect2(x - 0.6 * float(fs), y, w + 0.6 * float(fs), row * float(list.size()) + 0.5 * float(fs)), Color(0.02, 0.025, 0.035, 0.5))
+	var rows := []
+	var w := [0.0, 0.0, 0.0]
 	for i in list.size():
 		var r: Dictionary = list[i]
-		var cy := y + 0.25 * float(fs) + row * (float(i) + 0.5)
-		var base := _baseline_center(cy, fs)
-		if r.me:
-			draw_rect(Rect2(x - 0.6 * float(fs), cy - row * 0.5, w + 0.6 * float(fs), row), Color(1.0, 0.847, 0.227, 0.16))
-		_text(_font, x, base, str(i + 1), fs, GOLD, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
-		draw_circle(Vector2(x + 1.9 * float(fs), cy), 0.38 * float(fs), main.net.net_color(int(r.slot)))
-		_text(_font, x + 3.0 * float(fs), base, r.name, fs, WHITE, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
 		var gap := "LEADER"
 		if float(r.fin) >= 0.0:
 			gap = main.fmt_time(float(r.fin))
@@ -267,352 +134,160 @@ func _draw_ranking(x: float, y: float) -> void:
 			gap = "%d m left" % maxi(0, roundi(main.route.finish_s - float(r.s)))
 		elif i > 0:
 			gap = "+%d m" % maxi(0, roundi(float(list[0].s) - float(r.s)))
-		_text(_font, x_gap, base, gap, fs, GRAY, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
+		var link := ""
 		if not r.me and main.net.rtc.enabled:
-			_text(_font, x_link, base, main.net.link_text(r.id).trim_prefix("LIVE LINK ").trim_prefix("VIA "), fs, DIM, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
-
-
-func _gap_row(x: float, y: float, size: int, up: bool, gap_txt: String, name: String) -> void:
-	var c := GOOD_A if up else Color("ff8a6b")
-	var arrow_size := int(round(float(size) * 0.85))
-	_text(_font, x, y, "▲" if up else "▼", arrow_size, c, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
-	var gx := x + _tw(_font, "▲", arrow_size) + 0.5 * _vmin
-	_text(_font, gx, y, gap_txt, size, WHITE, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
-	var nx := gx + maxf(_tw(_font, "000 m", size), _tw(_font, gap_txt, size)) + 0.5 * _vmin
-	_spaced(_font, nx, y, name, int(round(float(size) * 0.82)), GRAY, 0.08, 0, false)
-
-
-func _draw_cp_box() -> void:
-	var s: float = main.car.road_s
-	var cp: int = main.cp
-	var ncp := Route.NCP
-	var route: Route = main.route
-	var next_idx := mini(cp, ncp - 1)
-	var cp_s: float = float(route.checkpoints[next_idx])
-	var turn = null
-	for t in route.turns:
-		if s < float(t[1]) and float(t[0]) - s < 230.0:
-			turn = t
-			break
-	var dist: float = maxf(0.0, (float(turn[0]) if turn != null else cp_s) - s)
-	var label := ""
-	if turn != null:
-		var codes := {"U": "U-TURN", "O": "ROUNDABOUT"}
-		label = ("%s · %s" % [codes.get(turn[2], "TURN LEFT"), turn[3]])
-	elif cp >= ncp - 1:
-		label = "FINISH LINE"
-	else:
-		label = "NEXT CHECKPOINT %d/%d" % [cp + 1, ncp]
-	var dist_size := _px(15.0, 2.1, 26.0)
-	var lbl_size := _px(8.0, 1.05, 13.0)
-	var arrow_size := _px(18.0, 2.8, 32.0)
-	var dist_txt := "%d m" % int(round(dist))
-	var arrow_w := float(arrow_size) * 1.2
-	var txt_w := maxf(_tw(_font, dist_txt, dist_size), _spaced_width(lbl_size, label, 0.2))
-	var total_w := arrow_w + 1.0 * _vmin + txt_w
-	var x0 := _vp.x * 0.5 - total_w * 0.5
-	var top := 2.4 * _vmin
-	var row_h := dist_size * 1.02 + lbl_size * 1.02 + 0.2 * _vmin
-	var cy := top + row_h * 0.5
-	# arrow: glyph rotated toward the upcoming bend, turn glyph, or finish flag
-	var ax := x0 + arrow_w * 0.5
-	if turn != null:
-		var g: String = {"U": "↷", "O": "↻"}.get(turn[2], "↰")
-		_center_text(ax, _baseline_center(cy, arrow_size), g, arrow_size, CYAN)
-	else:
-		if cp >= ncp - 1:
-			_draw_checkered_flag(Vector2(ax, cy), arrow_size * 0.85)
-		else:
-			var bend: float = wrapf(route.road_angle(minf(s + 10.0, route.L)) - route.road_angle(maxf(s - 4.0, 0.0)), -PI, PI)
-			var deg := clampf(bend * 180.0 / PI * 1.5, -80.0, 80.0)
-			var deg_r := roundf(deg / 4.0) * 4.0
-			draw_set_transform(Vector2(ax, cy), deg_to_rad(deg_r), Vector2.ONE)
-			var arr_txt := JRUtil.glyph(_font, "↑")
-			draw_string(_font, Vector2(-_tw(_font, arr_txt, arrow_size) * 0.5, (_font.get_ascent(arrow_size) - _font.get_descent(arrow_size)) * 0.5), arr_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, arrow_size, CYAN)
-			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-	# distance + label
-	var tx := x0 + arrow_w + 1.0 * _vmin
-	var y1 := top + dist_size * 0.92
-	_text(_font, tx, y1, dist_txt, dist_size, WHITE)
-	_spaced(_font, tx, y1 + lbl_size * 1.02 + 0.2 * _vmin, label, lbl_size, GRAY, 0.2)
-
-
-func _center_text(cx: float, baseline: float, text: String, size: int, color: Color) -> void:
-	var w := _tw(_font, text, size)
-	_text(_font, cx - w * 0.5, baseline, text, size, color, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
-
-
-func _spaced_width(size: int, text: String, spacing_em: float) -> float:
-	var total := 0.0
-	for i in text.length():
-		total += _tw(_font, text[i], size)
-	return total + spacing_em * float(size) * maxf(0.0, float(text.length() - 1))
-
-
-func _draw_checkered_flag(c: Vector2, size: float) -> void:
-	# small waving checkered flag icon (the web build used the 🏁 emoji)
-	var w := size * 1.05
-	var h := size * 0.78
-	var x0 := c.x - w * 0.5
-	var y0 := c.y - h * 0.55
-	draw_line(Vector2(x0, y0 - h * 0.15), Vector2(x0, y0 + h * 1.1), WHITE, maxf(2.0, size * 0.1))
-	var cols := 4
-	var rows := 3
-	for r in rows:
-		for col in cols:
-			var cw := w / float(cols)
-			var ch := h / float(rows)
-			if (r + col) % 2 == 0:
-				draw_rect(Rect2(x0 + col * cw, y0 + float(r) * ch, cw + 0.5, ch + 0.5), WHITE)
-			else:
-				draw_rect(Rect2(x0 + col * cw, y0 + float(r) * ch, cw + 0.5, ch + 0.5), Color(0.08, 0.08, 0.1))
+			link = main.net.link_text(r.id).trim_prefix("LIVE LINK ").trim_prefix("VIA ")
+		var cells := [r.name, gap, link]
+		for c in 3:
+			w[c] = maxf(w[c], tw(cells[c], 17))
+		rows.append([cells, main.net.net_color(int(r.slot)), r.me])
+	var left := 92.0 * u
+	var top := 116.0 * u
+	var wide: float = 62.0 * u + w[0] + w[1] + (w[2] + 14.0 * u if w[2] > 0.0 else 0.0)
+	plate(Rect2(left, top, wide, (16.0 + 23.0 * rows.size()) * u), green, edge)
+	for i in rows.size():
+		var y := top + (19.5 + 23.0 * i) * u
+		draw_circle(Vector2(left + 20.0 * u, y), 6.0 * u, rows[i][1], true, -1.0, true)
+		var cells: Array = rows[i][0]
+		text(Vector2(left + 34.0 * u, y), cells[0], 17, yellow if rows[i][2] else cream)
+		text(Vector2(left + 48.0 * u + w[0], y), cells[1], 17, cream)
+		text(Vector2(left + 62.0 * u + w[0] + w[1], y), cells[2], 17, Color(cream, 0.65))
 
 
 func _draw_time() -> void:
-	var right := _vp.x - 2.2 * _vmin
-	var top := 2.2 * _vmin
-	var label_size := _px(10.0, 1.25, 15.0)
-	_spaced(_font, right, top + label_size * 0.85, "TIME", label_size, CYAN, 0.22, 2)
-	var time_size := _px(28.0, 4.4, 56.0)
-	var ty := top + label_size * 0.85 + 0.25 * _vmin + time_size * 0.95
-	var shown: float = main.finish_time if (main.race_state == "finished" or main.race_state == "result") else main.race_time
-	var txt: String = main.fmt_time(shown) if main.has_method("fmt_time") else "--:--.--"
-	_text(_font, right - 400.0, ty, txt, time_size, WHITE, HORIZONTAL_ALIGNMENT_RIGHT, 400.0)
-	var frac_size := _px(10.0, 1.35, 16.0)
-	var fy := ty + 0.55 * _vmin + frac_size * 0.95
-	var ncp := Route.NCP
-	var cp: int = main.cp
-	var parts := ["CHECKPOINT ", str(cp), "/%d" % ncp]
-	var sizes := [_spaced_width(frac_size, parts[0], 0.14), _spaced_width(frac_size, parts[1], 0.14), _spaced_width(frac_size, parts[2], 0.14)]
-	var total: float = sizes[0] + sizes[1] + sizes[2]
-	var cx := right - total
-	_spaced(_font, cx, fy, parts[0], frac_size, Color("cfd6de"), 0.14, 0)
-	cx += sizes[0]
-	_spaced(_font, cx, fy, parts[1], frac_size, CYAN, 0.14, 0)
-	cx += sizes[1]
-	_spaced(_font, cx, fy, parts[2], frac_size, Color("cfd6de"), 0.14, 0)
+	var done: bool = main.race_state == "finished" or main.race_state == "result"
+	var s: String = main.fmt_time(main.finish_time if done else main.race_time)
+	var w := tw("00:00.00", 36) + 34.0 * u
+	var r := Rect2(x(1880) - w, 34.0 * u, w, 58.0 * u)
+	plate(r, paper, ink)
+	text(Vector2(r.position.x + 17.0 * u, r.get_center().y), s, 36, ink) # from the left: the digits do not dance
 
 
-func _draw_callouts() -> void:
-	var cs: Array = main.callouts
-	if cs.is_empty():
-		return
-	var top := _vp.y * 0.22
-	var y := top
-	var cx := _vp.x * 0.5
-	for c in cs:
-		var age: float = c.age
-		var big: bool = c.big
-		var kind: String = c.kind
-		var bold_size := _px(24.0, 4.3, 56.0) if big else _px(18.0, 3.1, 40.0)
-		var sub_size := _px(12.0, 1.7, 22.0)
-		var accent := GOLD
-		var sub_col := GOLD
-		if kind == "good":
-			accent = GOOD_A
-			sub_col = GOOD_B
-		elif kind == "bad":
-			accent = BAD_A
-			sub_col = BAD_B
-		elif kind == "drift":
-			accent = DRIFT_A
-			sub_col = DRIFT_B
-		var text := String(c.text).to_upper()
-		var sub := String(c.sub).to_upper()
-		var pad_l := 1.2 * _vmin
-		var pad_r := 2.2 * _vmin
-		var pad_v := 0.75 * _vmin
-		var gap := 1.2 * _vmin
-		var bar_w := maxf(4.0, 0.75 * _vmin)
-		var text_w := _tw(_font_i, text, bold_size) + _tw(_font_i, text, bold_size) * 0.12 # room for slant
-		var sub_w := (_tw(_font_i, sub, sub_size) * 1.12 + 0.5 * _vmin) if sub != "" else 0.0
-		var content_h := maxf(float(bold_size) * 1.05, float(sub_size) * 1.05)
-		var box_w := pad_l + bar_w + gap + text_w + sub_w + pad_r
-		var box_h := content_h + pad_v * 2.0
-		# animation: in .22s ease-out-back from translateX(-4vw) scale .9; out .28s translateY(-1.2vmin) fade
-		var tx := 0.0
-		var ty := 0.0
-		var sc := 1.0
-		var alpha := 1.0
-		if age < 0.22:
-			var p: float = age / 0.22
-			var e: float = _ease_out_back(p)
-			tx = -4.0 * _vw * (1.0 - _ease_out_cubic(p))
-			sc = lerpf(0.9, 1.0, e)
-			alpha = clampf(p / 0.6, 0.0, 1.0)
-		elif age > 1.9:
-			var o: float = clampf((age - 1.9) / 0.28, 0.0, 1.0)
-			ty = -1.2 * _vmin * _ease_out_cubic(o)
-			alpha = 1.0 - o
-		var cy := y + box_h * 0.5
-		var ccx := cx + tx
-		# background parallelogram (skewX(-10deg) about centre) with drop shadow
-		var sk := tan(deg_to_rad(-10.0))
-		var corners := PackedVector2Array()
-		for corner in [Vector2(-box_w * 0.5, -box_h * 0.5), Vector2(box_w * 0.5, -box_h * 0.5), Vector2(box_w * 0.5, box_h * 0.5), Vector2(-box_w * 0.5, box_h * 0.5)]:
-			var lp: Vector2 = corner * sc
-			var gx: float = ccx + lp.x + sk * lp.y
-			var gy: float = cy + ty + lp.y
-			corners.append(Vector2(gx, gy + 0.3 * _vmin))
-		draw_colored_polygon(corners, Color(0.0, 0.0, 0.0, 0.28 * alpha))
-		corners = PackedVector2Array()
-		for corner in [Vector2(-box_w * 0.5, -box_h * 0.5), Vector2(box_w * 0.5, -box_h * 0.5), Vector2(box_w * 0.5, box_h * 0.5), Vector2(-box_w * 0.5, box_h * 0.5)]:
-			var lp: Vector2 = corner * sc
-			var gx: float = ccx + lp.x + sk * lp.y
-			var gy: float = cy + ty + lp.y
-			corners.append(Vector2(gx, gy))
-		draw_colored_polygon(corners, Color(10.0 / 255.0, 12.0 / 255.0, 16.0 / 255.0, 0.88 * alpha))
-		# content (upright): bar + bold italic text + golden subtext
-		var x := ccx - (box_w * sc) * 0.5 + pad_l * sc
-		var bar_h := maxf(float(bold_size) * 0.98, float(sub_size) * 1.25) * sc
-		draw_rect(Rect2(x, cy + ty - bar_h * 0.5, bar_w * sc, bar_h), Color(accent.r, accent.g, accent.b, alpha))
-		x += (bar_w + gap) * sc
-		var base := cy + ty + (_font.get_ascent(bold_size * sc) - _font.get_descent(bold_size * sc)) * 0.5
-		_draw_italic_raw(Vector2(x, base), text, bold_size * sc, Color(1, 1, 1, alpha))
-		x += _tw(_font_i, text, int(round(float(bold_size) * sc))) * 1.12
-		if sub != "":
-			x += 0.5 * _vmin
-			var sub_b := cy + ty + (_font.get_ascent(sub_size * sc) - _font.get_descent(sub_size * sc)) * 0.5
-			_draw_italic_raw(Vector2(x, sub_b), sub, sub_size * sc, Color(sub_col.r, sub_col.g, sub_col.b, alpha))
-		y += (box_h + 0.9 * _vmin)
+func _draw_speed() -> void:
+	var t := Time.get_ticks_msec() * 0.001
+	var on: bool = main.car.in_boost
+	var c := Vector2(x(1776), by(886))
+	if on and not main._reduce_motion:
+		c += Vector2(sin(t * 71.0), cos(t * 57.0)) * 2.2 * u
+	draw_circle(c, 98.0 * u, paper, true, -1.0, true)
+	draw_circle(c, 84.0 * u, red, false, 16.0 * u, true)
+	text(c - Vector2(0.0, 6.0 * u), str(mini(999, roundi(absf(main.car.v_f) * 3.6))), 74, ink, 1)
+	text(c + Vector2(0.0, 42.0 * u), "KM/H", 18, ink, 1)
+
+	text(Vector2(x(1642), by(977)), "TURBO", 18, yellow, 0, DARK)
+	plate(Rect2(x(1640), by(996), 248.0 * u, 56.0 * u), board, yellow)
+	var full := clampf(main.fuel / 100.0, 0.0, 1.0) * 7.0
+	var last := maxi(0, ceili(full) - 1)
+	var col := red if main.fuel < 20.0 else yellow
+	for i in 7:
+		var k := DIM.lerp(col, clampf(full - i, 0.0, 1.0))
+		if on and i <= last and int(t * 16.0) % (last + 1) == i:
+			k = Color.WHITE
+		elif i == last and _earned > 0.0 and fmod(_earned, 0.2) > 0.1:
+			k = Color.WHITE
+		var p := Vector2(x(1658.0 + 30.0 * i), by(1008))
+		var pts := PackedVector2Array()
+		for q in [[0, 0], [14, 0], [27.5, 16], [14, 32], [0, 32], [13.5, 16]]:
+			pts.append(p + Vector2(q[0], q[1]) * u)
+		draw_colored_polygon(pts, k)
 
 
-func _draw_italic_raw(pos: Vector2, text: String, size: float, color: Color) -> void:
-	var isz := int(round(size))
-	text = JRUtil.glyph(_font_i, text)
-	draw_set_transform_matrix(Transform2D(Vector2(1, 0), Vector2(0.20, 1), Vector2(-0.20 * pos.y, 0.0)))
-	draw_string(_font_i, Vector2(pos.x, pos.y + isz * 0.02), text, HORIZONTAL_ALIGNMENT_LEFT, -1, isz, color)
-	draw_set_transform_matrix(Transform2D.IDENTITY)
-
-
-func _ease_out_cubic(t: float) -> float:
-	var u := 1.0 - clampf(t, 0.0, 1.0)
-	return 1.0 - u * u * u
-
-
-func _ease_out_back(t: float) -> float:
-	var x := clampf(t, 0.0, 1.0) - 1.0
-	var c1 := 1.70158
-	var c3 := c1 + 1.0
-	return 1.0 + c3 * x * x * x + c1 * x * x
-
-
-func _draw_drift_live() -> void:
+## Three lines, each with its own place so none of them jumps: slipstream or WRONG WAY, what was just
+## earned (a new one replaces the last), combo.
+func _draw_notes() -> void:
+	var right := x(1622)
+	if main.wrong_way_shown:
+		text(Vector2(right, by(974)), "WRONG WAY", 24, red.lightened(0.3), 2, DARK)
+	elif main.in_tow and main.draft > 0.12:
+		var full: bool = main.draft > 0.75 # the point where pulling out pays
+		text(Vector2(right, by(974)), "PASS" if full else "SLIPSTREAM", 24, yellow if full else WHITE, 2, DARK)
+	var note := {}
+	for c in main.callouts:
+		if c.kind == "tag" and c.age < TAG_TIME:
+			note = c
 	if main.drift_active and main.drift_pts > 12.0:
-		var size := _px(16.0, 2.3, 30.0)
-		var txt := "DRIFT  +%d" % int(round(main.drift_pts))
-		var w := _tw(_font_i, txt, size) * 1.12
-		var base := _vp.y * 0.44 + (_font.get_ascent(size) - _font.get_descent(size)) * 0.5
-		_italic(Vector2(_vp.x * 0.5 - w * 0.5, base), txt, size, DRIFT_B)
+		note = {"text": "DRIFT", "sub": "%.1f s" % main.drift_time, "stars": 0}
+	if not note.is_empty():
+		var at := right
+		if note.stars > 0:
+			at -= 82.0 * u
+			for i in 3:
+				var star := PackedVector2Array()
+				for k in 10:
+					star.append(Vector2(at + (18.0 + 27.0 * i) * u, by(1006)) + Vector2.UP.rotated(k * PI / 5.0) * (11.0 if k % 2 == 0 else 4.8) * u)
+				draw_colored_polygon(star, yellow if i < note.stars else Color("8d8796"))
+				star.append(star[0])
+				draw_polyline(star, DARK, maxf(1.0, 1.5 * u), true)
+		text(Vector2(at, by(1006)), "%s %s" % [note.text, note.sub], 24, WHITE, 2, DARK)
+	if main.combo > 1:
+		text(Vector2(right, by(1038)), "COMBO x%d" % main.combo, 24, WHITE, 2, DARK)
 
 
-func _draw_overlay_msg() -> void:
-	if not main.msg_active:
+## One sign at the top: the next turn, else the street just reached.
+func _draw_top_sign() -> void:
+	var s: float = main.car.road_s
+	for t in main.route.turns:
+		if s < float(t[1]) and float(t[0]) - s < 230.0:
+			var dist := "%d m" % maxi(0, roundi(float(t[0]) - s))
+			var w := 118.0 * u + tw(t[3], 26) + tw("000 m", 30)
+			var r := Rect2(m(960) - w * 0.5, 34.0 * u, w, 58.0 * u)
+			plate(r, green, edge)
+			_turn_arrow(Vector2(r.position.x + 40.0 * u, r.get_center().y), t[2])
+			text(Vector2(r.position.x + 74.0 * u, r.get_center().y), t[3], 26, cream)
+			text(Vector2(r.end.x - 18.0 * u, r.get_center().y), dist, 30, yellow, 2)
+			return
+	for c in main.callouts:
+		if c.kind == "place":
+			var w := tw(c.text, 28) + 48.0 * u
+			var y := 34.0 * u - 110.0 * u * (1.0 - ease(clampf(minf(c.age, 2.2 - c.age) / 0.2, 0.0, 1.0), 0.4))
+			plate(Rect2(m(960) - w * 0.5, y, w, 58.0 * u), green, edge)
+			text(Vector2(m(960), y + 29.0 * u), c.text, 28, cream, 1)
+
+
+func _turn_arrow(c: Vector2, kind: String) -> void:
+	var pts := PackedVector2Array()
+	var tip := Vector2(-20, -8) # and the way it points
+	var way := Vector2.LEFT
+	if kind == "U":
+		for i in 9:
+			pts.append(Vector2(2.0, -4.0) + Vector2.from_angle(-PI * i / 8.0) * 11.0)
+		pts.insert(0, Vector2(13, 20))
+		tip = Vector2(-9, 14)
+		way = Vector2.DOWN
+	elif kind == "O":
+		for i in 13:
+			pts.append(Vector2(0, -2) + Vector2.from_angle(PI * 0.5 - TAU * 0.75 * i / 12.0) * 13.0)
+		pts.insert(0, Vector2(0, 22))
+		tip = Vector2(-16, -2)
+		way = Vector2.DOWN
+	else:
+		pts = PackedVector2Array([Vector2(12, 20), Vector2(12, -8), Vector2(-8, -8)])
+	draw_polyline(Transform2D(0.0, Vector2(u, u), 0.0, c) * pts, cream, 7.0 * u, true)
+	var n := way.orthogonal() * 12.0
+	draw_colored_polygon(PackedVector2Array([c + tip * u, c + (tip - way * 14.0 + n) * u, c + (tip - way * 14.0 - n) * u]), cream)
+
+
+## 3 2 1 GO and the finishing place.
+func _draw_message() -> void:
+	if not main.msg_active or main.msg_text == "":
 		return
-	var text := String(main.msg_text).to_upper()
-	if text == "":
-		return
-	var kind: String = main.msg_kind
-	var size_f := clampf(24.0 * _vmin, 90.0, 300.0)
-	if kind == "small":
-		size_f *= 0.28
-	elif kind == "warn":
-		size_f *= 0.42
-	var size := int(round(size_f))
-	var col := WHITE
-	if kind == "go":
-		col = GOLD
-	elif kind == "warn":
-		col = BAD_A
-	var age: float = main.msg_age
-	# pop animation: .9s cubic-bezier(.15,1.5,.35,1): opacity 0->1, scale 2.1->1
-	var p := clampf(age / 0.9, 0.0, 1.0)
-	var e := _ease_out_back(p)
-	var sc := lerpf(2.1, 1.0, e)
-	var alpha := clampf(age / 0.18, 0.0, 1.0)
-	var w := _tw(_font_i, text, size) * 1.12
-	var cx := _vp.x * 0.5
-	var cy := _vp.y * 0.5
-	# scale about the centre: draw within transform that scales glyph metrics
-	var draw_size := int(round(float(size) * sc))
-	var w2 := _tw(_font_i, text, draw_size) * 1.12
-	var asc := _font.get_ascent(draw_size)
-	var desc := _font.get_descent(draw_size)
-	var base_y := cy + (asc - desc) * 0.5
-	draw_set_transform_matrix(Transform2D(Vector2(1, 0), Vector2(0.20, 1), Vector2(-0.20 * base_y, 0.0)))
-	# dark shadow + warm gold glow, then the fill
-	draw_string(_font_i, Vector2(cx - w2 * 0.5 + 0.6 * _vmin, base_y + 1.0 * _vmin), text, HORIZONTAL_ALIGNMENT_LEFT, -1, draw_size, Color(0, 0, 0, 0.5 * alpha))
-	draw_string(_font_i, Vector2(cx - w2 * 0.5 - 0.3 * _vmin, base_y + 0.3 * _vmin), text, HORIZONTAL_ALIGNMENT_LEFT, -1, draw_size, Color(1.0, 0.85, 0.23, 0.22 * alpha))
-	draw_string(_font_i, Vector2(cx - w2 * 0.5, base_y), text, HORIZONTAL_ALIGNMENT_LEFT, -1, draw_size, Color(col.r, col.g, col.b, alpha))
-	draw_set_transform_matrix(Transform2D.IDENTITY)
+	var pop := lerpf(1.7, 1.0, ease(clampf(main.msg_age / 0.25, 0.0, 1.0), 0.3))
+	var col := yellow if main.msg_kind == "go" else (Color("fbf6ea"))
+	text(vp * Vector2(0.5, 0.42), main.msg_text, (230.0 if main.msg_text.length() < 5 else 150.0) * pop, col, 1, Color(0.106, 0.102, 0.133, 0.9))
 
 
 func _draw_hint() -> void:
 	if main.hint_t <= 0.0:
 		return
-	var alpha: float = clampf(main.hint_t / 0.6, 0.0, 1.0)
-	var fs := _px(10.0, 1.3, 15.0)
-	var kbd_fs := int(round(fs * 0.82))
-	# segments: [kbd, text] pairs matching the web #hint line
-	var segs: Array = [
-		["W", ""], ["", "/"], ["↑", ""], ["", " accelerate  ·  "],
-		["S", ""], ["", "/"], ["↓", ""], ["", " brake  ·  "],
-		["A", ""], ["D", ""], ["", "/"], ["←", ""], ["→", ""], ["", " steer  ·  "],
-		["SPACE", ""], ["", " jump  ·  "], ["C", ""], ["", " handbrake  ·  "],
-		["SHIFT", ""], ["", " nitro  ·  "], ["B", ""], ["", " look back  ·  "], ["ESC", ""], ["", " pause  ·  "],
-		["R", ""], ["", " restart  ·  "], ["M", ""], ["", " mute"],
-	]
-	var space_w := _tw(_font, " ", fs)
-	var total := 0.0
-	var parts: Array = []
-	for sg in segs:
-		var k: String = sg[0]
-		var t: String = sg[1]
-		if k != "":
-			var kw := _tw(_font_kbd, k, kbd_fs)
-			var pad_x := 0.5 * float(kbd_fs)
-			var pad_top := 0.28 * float(kbd_fs)
-			var pad_bot := 0.24 * float(kbd_fs)
-			var kh := float(kbd_fs) + pad_top + pad_bot
-			parts.append({"type": "kbd", "text": k, "w": kw + pad_x * 2.0, "h": kh, "px": pad_x, "pt": pad_top})
-			total += kw + pad_x * 2.0
-		if t != "":
-			var tw := _tw(_font, t, fs)
-			parts.append({"type": "txt", "text": t, "w": tw})
-			total += tw
-	var pad_all_x := 1.6 * _vmin
-	var pad_y := 0.7 * _vmin
-	var pill_w := total + pad_all_x * 2.0
-	var pill_h := float(kbd_fs) + 0.52 * float(kbd_fs) + pad_y * 2.0
-	var x0 := _vp.x * 0.5 - pill_w * 0.5
-	var y0 := _vp.y - 2.2 * _vmin - pill_h
-	# pill background
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(10.0 / 255.0, 12.0 / 255.0, 16.0 / 255.0, 0.55 * alpha)
-	sb.border_color = Color(1, 1, 1, 0.08 * alpha)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(int(round(pill_h * 0.5)))
-	draw_style_box(sb, Rect2(x0, y0, pill_w, pill_h))
-	var x := x0 + pad_all_x
-	var cy := y0 + pill_h * 0.5
+	var parts := [["W A S D", "drive"], ["SPACE", "jump"], ["C", "handbrake"], ["SHIFT", "turbo"], ["B", "look back"], ["ESC", "pause"], ["R", "restart"], ["M", "mute"]]
+	var w := 0.0
 	for p in parts:
-		if p.type == "kbd":
-			var kw: float = p.w
-			var kh: float = p.h
-			var kb := StyleBoxFlat.new()
-			kb.bg_color = Color(1, 1, 1, 0.14 * alpha)
-			kb.border_color = Color(1, 1, 1, 0.28 * alpha)
-			kb.border_width_left = 1
-			kb.border_width_right = 1
-			kb.border_width_top = 1
-			kb.border_width_bottom = 2
-			kb.set_corner_radius_all(int(round(kbd_fs * 0.3)))
-			var ky := cy - kh * 0.5
-			draw_style_box(kb, Rect2(x, ky, kw, kh))
-			var base := cy + (_font_kbd.get_ascent(kbd_fs) - _font_kbd.get_descent(kbd_fs)) * 0.5
-			draw_string(_font_kbd, Vector2(x + float(p.px), base), JRUtil.glyph(_font_kbd, p.text), HORIZONTAL_ALIGNMENT_LEFT, -1, kbd_fs, Color(1, 1, 1, alpha))
-			x += kw
-		else:
-			var base2 := cy + (_font.get_ascent(fs) - _font.get_descent(fs)) * 0.5
-			draw_string(_font, Vector2(x, base2), JRUtil.glyph(_font, p.text), HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.914, 0.929, 0.949, alpha))
-			x += float(p.w)
+		w += tw(p[0], 16) + tw(p[1], 16) + 30.0 * u
+	var y := by(1044) + 80.0 * u * (1.0 - clampf(main.hint_t / 0.4, 0.0, 1.0))
+	draw_rect(Rect2(m(960) - w * 0.5 - 6.0 * u, y - 17.0 * u, w, 34.0 * u), Color(board, 0.8))
+	var at := m(960) - w * 0.5 + 6.0 * u
+	for p in parts:
+		text(Vector2(at, y), p[0], 16, yellow)
+		at += tw(p[0], 16) + 8.0 * u
+		text(Vector2(at, y), p[1], 16, Color("fbf6ea"))
+		at += tw(p[1], 16) + 22.0 * u

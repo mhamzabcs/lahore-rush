@@ -6,6 +6,7 @@ render_mode cull_back;
 
 uniform sampler2D atlas : source_color, filter_linear_mipmap, repeat_disable;
 
+instance uniform float flash : instance_index(2) = 1.0; // headlights only; 0 and 1 belong to traffic_body
 varying vec2 v_uv2;
 varying vec3 v_p;
 
@@ -25,7 +26,7 @@ void fragment() {
 		c *= 0.62 + 0.38 * cos(v_p.x * 260.0) * cos(v_p.x * 260.0) + 0.22 * step(0.5, fract(v_p.y * 38.0));
 	}
 	ALBEDO = c * 0.06;
-	EMISSION = c * max(v_uv2.x, 0.0);
+	EMISSION = c * max(v_uv2.x, 0.0) * (v_p.z > 0.0 ? flash : 1.0); // traffic faces +Z
 	ROUGHNESS = 0.15;
 	METALLIC = 0.0;
 	SPECULAR = 0.5;

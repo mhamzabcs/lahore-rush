@@ -39,7 +39,7 @@ func _run() -> void:
 			"crosser": crossers += 1
 	print("  kinds: walkers=%d edge=%d crossers=%d" % [walkers, edges, crossers])
 	_check(walkers > 40 and edges > 20 and crossers > 20, "all three pedestrian kinds exist")
-	_check(effects != null and audio != null and main.minimap != null, "effects, audio and minimap nodes built")
+	_check(effects != null and audio != null, "effects and audio nodes built")
 
 	# audio wiring: recorded V8 loops playing, voice + scream streams loaded, synth SFX present
 	var playing_loops := 0
@@ -76,9 +76,9 @@ func _run() -> void:
 	_check(target.state == "fly" or target.state == "down", "pedestrian knocked flying on contact (state=%s)" % target.state)
 	var has_oops := false
 	for c in main.callouts:
-		if c.text == "OOPS!":
+		if c.text == "PEDESTRIAN":
 			has_oops = true
-	_check(has_oops, "OOPS! callout shown")
+	_check(has_oops, "pedestrian tag shown")
 	_check(main.peds_count == 1 and main.score >= 50, "pedestrian counted & +50 score (count=%d score=%d)" % [main.peds_count, main.score])
 	_check(audio._t - audio._ped_last_t < 1.0, "pedestrian scream triggered")
 	for i in 360:

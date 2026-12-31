@@ -4034,10 +4034,9 @@ func _build_glow_pools() -> void:
 
 
 func _build_gantry_frames() -> void:
-	# structural frames of the checkpoint gantries (the FINISH / CHECKPOINT text labels are built by Main's HUD/race layer via gantry_label_pos)
+	# frame of the finish arch; Main puts the FINISH label on it
 	_gantry_posts.clear()
-	for i in route.checkpoints.size():
-		var s: float = route.checkpoints[i]
+	for s: float in [route.checkpoints[-1]]: # only the finish has an arch
 		var y := route.height_at(s)
 		var cfr := route.frame_at(s, 5.5 if route.divided else 0.0)
 		var A: float = cfr.a
