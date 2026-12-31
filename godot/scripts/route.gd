@@ -45,6 +45,10 @@ var ads: Dictionary = {}
 var suburb := 0.0
 var plains := false # open country by day: plains_world.gd instead of city_world.gd
 var verge := 0.0 # drivable grass beyond each road edge
+const RAIL_D := 1.6 # guardrail, metres beyond the road edge
+const RAIL_BACK := 0.8 # room behind it for sign posts, kept clear of cars on the grass
+var rails: Array = [] # [from s, to s, side (+1 left)]: solid, on the outside of bends and at sign posts
+var overheads: Array = [] # s of the signs above the race lanes
 var slopes: Array = []
 var checkpoints: Array = []
 var finish_s := 0.0
@@ -116,6 +120,7 @@ func _init(m: Dictionary) -> void:
 		checkpoints.append(float(c))
 	finish_s = float(m.get("finishS", 0.0))
 	_build_route(m.get("curves", []))
+	_build_rails(m.get("curves", []))
 	_build_bends()
 	_build_rings_paths()
 
@@ -174,6 +179,48 @@ func _build_route(curves: Array) -> void:
 		TZ[i] = c2
 		NX[i] = c2
 		NZ[i] = -s
+
+
+func _build_rails(curves: Array) -> void:
+	rails = []
+	overheads = []
+	if not plains:
+		return
+	var s := 0.0
+	for c in curves:
+		var length := float(c[0])
+		var deg := float(c[1])
+		var mid := s + length * 0.5
+		if deg != 0.0 and length / absf(deg_to_rad(deg)) < 650.0:
+			rails.append([s, s + length, -signf(deg)]) # a positive bend turns left
+		elif deg == 0.0 and s > 0.0 and checkpoints.all(func(cp): return absf(cp - mid) > 90.0):
+			overheads.append(mid)
+			rails.append([mid - 16.0, mid + 12.0, 1.0])
+		s += length
+
+
+## Side limits for a car at (s, d): `lo` and `hi` narrowed by a rail beside it. A rail holds from both
+## sides, and takes hold gradually at its ends so that clipping one does not throw the car sideways.
+func rail_limits(s: float, d: float, lo: float, hi: float, inset: float) -> Vector2:
+	for r in rails:
+		if s <= r[0] or s >= r[1]:
+			continue
+		var side: float = r[2]
+		var rd := road_half + RAIL_D
+		var grip := smoothstep(0.0, 12.0, minf(s - r[0], r[1] - s))
+		if d * side < rd:
+			var lim := side * (rd - inset * grip)
+			if side > 0.0:
+				hi = minf(hi, lim)
+			else:
+				lo = maxf(lo, lim)
+		else:
+			var lim := side * (rd + (inset + RAIL_BACK) * grip)
+			if side > 0.0:
+				lo = maxf(lo, lim)
+			else:
+				hi = minf(hi, lim)
+	return Vector2(lo, hi)
 
 
 func _build_bends() -> void:

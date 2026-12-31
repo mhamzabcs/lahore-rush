@@ -235,7 +235,7 @@ func _variant_materials(kind: String, vi: int) -> Array:
 		_traffic_atlas = load("res://assets/textures/traffic/traffic_atlas.png") as Texture2D
 		_traffic_lamps_mat = ShaderMaterial.new()
 		_traffic_lamps_mat.shader = _traffic_lamps_shader
-		_traffic_lamps_mat.set_shader_parameter("atlas", _traffic_atlas)
+		_traffic_lamps_mat.set_shader_parameter("atlas", _flat_tex(Color.BLACK) if route.plains else _traffic_atlas) # no city names on the plains
 	var body_mat := ShaderMaterial.new()
 	body_mat.shader = _traffic_body_shader
 	body_mat.set_shader_parameter("atlas", _traffic_atlas)

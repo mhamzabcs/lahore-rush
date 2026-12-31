@@ -12,7 +12,7 @@ const NET_COLORS := [
 const MAX_PLAYERS := 8
 ## Players only share a room when this matches (server.js checks). Raise it with every change to the
 ## messages, the maps or the handling, so a tab left open on the old build cannot join the new one.
-const PROTO := 5
+const PROTO := 6
 const SEND_EVERY := 1.0 / 30.0
 const MAX_RETRIES := 3
 const RETRY_DELAY := 0.35

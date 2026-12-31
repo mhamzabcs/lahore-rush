@@ -80,6 +80,7 @@ func _ready() -> void:
 	_build_gantry_frames()
 	_build_ground()
 	_build_roadside()
+	_build_furniture()
 	_build_scatter()
 	print("plains built: %s  L=%.0f m" % [route.name, route.L])
 
@@ -212,9 +213,10 @@ func _build_roadside() -> void:
 	for side in [1.0, -1.0]:
 		var s := 20.0
 		while s < route.L - 5.0:
-			var fr := route.frame_at(s, side * (route.road_half + 1.5))
-			posts.append([s, Transform3D(Basis(Vector3.UP, fr.a), Vector3(fr.x, GROUND_Y, fr.z))])
-			s += 40.0
+			if not route.rails.any(func(r): return r[2] == side and s > r[0] - 2.0 and s < r[1] + 2.0):
+				var fr := route.frame_at(s, side * (route.road_half + 1.5))
+				posts.append([s, Transform3D(Basis(Vector3.UP, fr.a), Vector3(fr.x, GROUND_Y, fr.z))])
+			s += 20.0
 		s = 0.0
 		while s < route.L - 1.0:
 			var e := minf(s + 6.0, route.L)
@@ -232,6 +234,95 @@ func _build_roadside() -> void:
 	_chunked_multimesh(_kit_commit(post, _flat(Color(0.93, 0.91, 0.84))), posts, "MarkerPosts", false, 400.0)
 	_chunked_multimesh(_kit_commit(band, _flat(Color(0.86, 0.28, 0.16))), posts, "MarkerBands", false, 400.0, false)
 	_chunked_multimesh(_kit_commit(fence, _flat(Color(0.52, 0.39, 0.26))), bays, "Fence", false, 450.0, false)
+
+
+## A piece of a long run (rail, wire) from a to b: the mesh is 1 m along +Z, stretched to fit.
+func _bay(s: float, a: Vector3, b: Vector3) -> Array:
+	return [s, Transform3D(Basis(Vector3.UP, atan2(b.x - a.x, b.z - a.z)) * Basis.from_scale(Vector3(1, 1, a.distance_to(b))), a)]
+
+
+## Guardrails (solid, see Route.rail_limits) with turn arrows behind them, signs over the race lanes
+## and a line of poles beyond the fence.
+func _build_furniture() -> void:
+	var steel := _flat(Color(0.80, 0.77, 0.80))
+	var beam := _kit_begin()
+	for y in [0.52, 0.76]:
+		_st_box(beam, Vector3(0.0, y, 0.5), Vector3(0.09, 0.16, 1.0))
+	var leg := _kit_begin()
+	_st_box(leg, Vector3(0.0, 0.4, 0.0), Vector3(0.12, 0.8, 0.14))
+	var beams := []
+	var legs := []
+	var boards := []
+	var arrows := {-1.0: [], 1.0: []} # by the way the bend turns
+	var rail_d := route.road_half + Route.RAIL_D
+	for r in route.rails:
+		var side: float = r[2]
+		var at := func(s: float) -> Vector3: # the ends lean away from the road
+			return route.point_at(s, side * (rail_d + 0.8 * (1.0 - smoothstep(0.0, 12.0, minf(s - r[0], r[1] - s)))), GROUND_Y)
+		var n := int(ceil((r[1] - r[0]) / 4.0))
+		var step: float = (r[1] - r[0]) / n
+		for i in n:
+			var s: float = r[0] + i * step
+			beams.append(_bay(s, at.call(s), at.call(s + step)))
+			legs.append([s, Transform3D(Basis(Vector3.UP, route.road_angle(s)), at.call(s))])
+		if r[1] - r[0] < 100.0:
+			continue
+		var s: float = r[0] + 10.0
+		while s < r[1] - 10.0:
+			var fr := route.frame_at(s, side * (rail_d + 0.55))
+			var e := [s, Transform3D(Basis(Vector3.UP, fr.a), Vector3(fr.x, GROUND_Y, fr.z))]
+			boards.append(e)
+			arrows[-side].append(e)
+			s += 30.0
+	var plate := _kit_begin() # faces the race direction: -Z
+	_st_box(plate, Vector3(0.0, 0.7, 0.05), Vector3(0.1, 1.4, 0.06))
+	_st_box(plate, Vector3(0.0, 1.75, 0.0), Vector3(1.3, 1.1, 0.05))
+	_chunked_multimesh(_kit_commit(beam, steel), beams, "RailBeams", false, 450.0)
+	_chunked_multimesh(_kit_commit(leg, _flat(Color(0.45, 0.42, 0.50))), legs, "RailPosts", false, 250.0, false)
+	_chunked_multimesh(_kit_commit(plate, _dark_metal), boards, "TurnBoards", false, 500.0)
+	for way: float in arrows:
+		var arrow := _kit_begin()
+		for up in [1.0, -1.0]:
+			var q := [Vector2(-0.42, 0.42), Vector2(-0.02, 0.42), Vector2(0.42, 0.0), Vector2(0.02, 0.0)].map(func(p): return Vector3(p.x * way, 1.75 + p.y * up, -0.04))
+			_st_tri(arrow, q[0], q[1], q[2], Vector3.FORWARD)
+			_st_tri(arrow, q[0], q[2], q[3], Vector3.FORWARD)
+		_chunked_multimesh(_kit_commit(arrow, _flat(Color(1.0, 0.78, 0.16))), arrows[way], "TurnArrows", false, 500.0, false)
+
+	var over := _kit_begin()
+	var post_d := rail_d + 0.55
+	_st_box(over, Vector3(post_d, 3.6, 0.0), Vector3(0.34, 7.2, 0.34))
+	_st_box(over, Vector3((post_d + 0.6) * 0.5, 7.0, 0.0), Vector3(post_d - 0.6, 0.26, 0.26))
+	var face := _kit_begin()
+	_st_box(face, Vector3(route.road_half * 0.5 + 0.3, 6.9, -0.22), Vector3(9.6, 2.3, 0.1))
+	var overs := []
+	for s: float in route.overheads:
+		var fr := route.frame_at(s, 0.0)
+		var yaw := Basis(Vector3.UP, fr.a)
+		var o := Vector3(fr.x, 0.0, fr.z)
+		overs.append([s, Transform3D(yaw, o)])
+		_text_label("FINISH  %.1f KM" % ((route.finish_s - s) / 1000.0), 110, 0.0115, Color(0.98, 0.95, 0.86), Color(0, 0, 0, 0), 0,
+			o + yaw * Vector3(route.road_half * 0.5 + 0.3, 6.9, -0.30), Basis(Vector3.UP, fr.a + PI))
+	_chunked_multimesh(_kit_commit(over, _dark_metal), overs, "OverheadPosts")
+	_chunked_multimesh(_kit_commit(face, _flat(Color(0.12, 0.36, 0.42))), overs, "OverheadBoards")
+
+	var pole := _kit_begin()
+	_st_box(pole, Vector3(0.0, 3.9, 0.0), Vector3(0.24, 7.8, 0.24))
+	_st_box(pole, Vector3(0.0, 7.2, 0.0), Vector3(2.2, 0.16, 0.16))
+	var wire := _kit_begin()
+	for x in [-0.95, 0.95]:
+		_st_box(wire, Vector3(x, 7.32, 0.5), Vector3(0.04, 0.04, 1.0))
+	var poles := []
+	var wires := []
+	var d: float = -(route.road_half + route.verge + 3.0)
+	var s := 12.0
+	while s < route.L - 45.0:
+		var a := route.point_at(s, d, GROUND_Y)
+		poles.append([s, Transform3D(Basis(Vector3.UP, route.road_angle(s)), a)])
+		_record_prop("pole", "s%.0f" % s, a.x, a.z, Vector2.RIGHT, Vector2.DOWN, 0.2, 0.2, 0.0, 7.8)
+		wires.append(_bay(s, a, route.point_at(s + 42.0, d, GROUND_Y)))
+		s += 42.0
+	_chunked_multimesh(_kit_commit(pole, _flat(Color(0.40, 0.29, 0.25))), poles, "Poles", false, 600.0)
+	_chunked_multimesh(_kit_commit(wire, _dark_metal), wires, "Wires", false, 160.0, false)
 
 
 ## Trees, rocks and grass. Items: [route s, transform, tint].
@@ -264,6 +355,26 @@ func _build_scatter() -> void:
 			var k := rng.randf_range(0.7, 1.5)
 			tufts.append([s, _on_hill(s, side * (route.road_half + 1.9 + (route.verge + 8.0) * pow(rng.randf(), 1.5)), rng.randf() * TAU, Vector3(k, k, k)), _tint(rng)])
 			s += rng.randf_range(0.6, 1.8)
+	# close to the road, where speed shows: trees and bushes along the fence, tall grass by the shoulder
+	var bushes := []
+	for side in [1.0, -1.0]:
+		var s := 20.0
+		while s < route.L - 10.0:
+			for i in rng.randi_range(1, 3):
+				var k := rng.randf_range(0.7, 1.25)
+				var ts := clampf(s + rng.randf_range(-9.0, 9.0), 0.0, route.L)
+				trees[0 if rng.randf() < 0.6 else 1].append([ts, _on_hill(ts, side * (fence_d + rng.randf_range(6.0, 17.0)), rng.randf() * TAU, Vector3(k, k * rng.randf_range(0.9, 1.25), k)), _tint(rng)])
+			s += rng.randf_range(22.0, 60.0)
+		s = 6.0
+		while s < route.L - 6.0:
+			var k := rng.randf_range(0.6, 1.4)
+			bushes.append([s, _on_hill(s, side * (fence_d + rng.randf_range(1.6, 9.0)), rng.randf() * TAU, Vector3(k * 1.25, k, k)), _tint(rng)])
+			s += rng.randf_range(4.0, 18.0)
+		s = 3.0
+		while s < route.L - 3.0:
+			var k := rng.randf_range(0.9, 1.5)
+			tufts.append([s, _on_hill(s, side * (route.road_half + rng.randf_range(2.6, 5.5)), rng.randf() * TAU, Vector3(k * 0.8, k, k * 0.8)), _tint(rng)])
+			s += rng.randf_range(1.5, 5.0)
 	var leaf := _flat(Color(0.33, 0.44, 0.20))
 	leaf.vertex_color_use_as_albedo = true
 	var pine := _flat(Color(0.20, 0.34, 0.24))
@@ -282,6 +393,9 @@ func _build_scatter() -> void:
 	var cones := _kit_begin()
 	for c in [[1.4, 2.3, 3.6], [3.3, 1.8, 3.2], [5.1, 1.25, 3.0]]:
 		_st_cylinder_y(cones, Vector3(0, c[0], 0), c[1], 0.02, c[2], 8)
+	var bush := _kit_begin()
+	for b in [[Vector3(0, 0.55, 0), 0.8], [Vector3(0.7, 0.4, 0.2), 0.6], [Vector3(-0.6, 0.35, -0.3), 0.55]]:
+		_blob(bush, b[0], b[1])
 	var rock := _kit_begin()
 	_blob(rock, Vector3(0, 0.25, 0), 0.8)
 	var tuft := _kit_begin()
@@ -290,12 +404,13 @@ func _build_scatter() -> void:
 		var out := Vector3(cos(a), 0, sin(a))
 		var across := Vector3(-out.z, 0, out.x) * 0.07
 		_st_tri(tuft, out * 0.08 - across, out * 0.08 + across, out * 0.32 + Vector3(0, 0.55, 0), Vector3.UP)
-	for it in trees[0] + trees[1] + rocks: # footprints for tests/plains_test.gd
+	for it in trees[0] + trees[1] + rocks + bushes: # footprints for tests/plains_test.gd
 		var o: Vector3 = (it[1] as Transform3D).origin
 		_record_prop("scatter", "s%.0f" % it[0], o.x, o.z, Vector2.RIGHT, Vector2.DOWN, 0.5, 0.5, o.y, o.y + 2.0)
 	_chunked_multimesh(_kit_commit(crown, leaf), trees[0], "TreeCrowns", true)
 	_chunked_multimesh(_kit_commit(cones, pine), trees[1], "Pines", true)
 	_chunked_multimesh(_kit_commit(bole, trunk), trees[0] + trees[1], "Trunks")
+	_chunked_multimesh(_kit_commit(bush, leaf), bushes, "Bushes", true, 350.0)
 	_chunked_multimesh(_kit_commit(rock, stone), rocks, "Rocks", true, 400.0)
 	_chunked_multimesh(_kit_commit(tuft, straw), tufts, "Tufts", true, 220.0, false)
 
@@ -309,6 +424,9 @@ func _tint(rng: RandomNumberGenerator) -> Color:
 ## not float where a far tree is closer to another part of the road.
 func _on_hill(s: float, d: float, yaw: float, scale_v: Vector3) -> Transform3D:
 	var p := route.point_at(s, d)
+	if absf(d) < HILL_FROM: # flat there
+		p.y = GROUND_Y - 0.03
+		return Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(scale_v), p)
 	var best := 1e18
 	for i in range(0, route.N, 20):
 		var dx := p.x - route.X[i]

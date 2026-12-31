@@ -391,6 +391,10 @@ func _read_state(delta: float) -> void:
 		var inset := ROAD_INSET
 		var lo_d := (0.0 if route.divided else -route.road_half - route.verge) + inset
 		var hi_d := route.road_half + route.verge - inset
+		if not route.rails.is_empty():
+			var lim := route.rail_limits(road_s, road_d, lo_d, hi_d, inset)
+			lo_d = lim.x
+			hi_d = lim.y
 		if road_d > hi_d or road_d < lo_d:
 			var sgn := 1.0 if road_d > hi_d else -1.0
 			var over := (road_d - hi_d) if sgn > 0.0 else (lo_d - road_d)

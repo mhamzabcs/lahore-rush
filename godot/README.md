@@ -26,7 +26,7 @@ node godot/tools/export_map.mjs
 godot --headless --path godot --script res://tests/smoke_test.gd
 godot --headless --path godot --script res://tests/route_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/bounds_test.gd
-godot --headless --path godot --fixed-fps 120 --script res://tests/plains_test.gd   # Open Plains: lanes, grass, fence
+godot --headless --path godot --fixed-fps 120 --script res://tests/plains_test.gd   # Open Plains: lanes, grass, fence, rails
 godot --headless --path godot --fixed-fps 120 --script res://tests/race_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/traffic_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/ai_test.gd
@@ -70,6 +70,8 @@ Captures go to `godot/captures/` (git-ignored).
 - `rahbar`, `city`: from the web build's `src/05_maps.js`, built by `city_world.gd`.
 - `plains`: Open Plains, a daylight highway with three lanes each way, no divider, and drivable grass
   up to a fence. Godot only: its route is in `tools/export_map.mjs` and its look in `plains_world.gd`.
+  Solid guardrails (`Route.rails`) follow the outside of its bends and guard the posts of the overhead
+  signs; everywhere else the grass stays open.
 
 A new map needs an entry in the exporter and its id in `Route.IDS`.
 

@@ -62,6 +62,36 @@ func _run() -> void:
 		Input.action_release("accelerate")
 		_check(far > r.road_half + 8.0 and far < lim, "side %+.0f: drives onto the grass, fence holds (%.1f of %.1f m)" % [side, far, lim])
 		_check(low > 0.2, "side %+.0f: ground holds the car up (%.2f)" % [side, low])
+	# rails on the outside of bends: solid from the road and from the grass, the inside stays open
+	for rail in [r.rails[0], r.rails[2]]:
+		var side: float = rail[2]
+		var rd := r.road_half + Route.RAIL_D
+		for c in [["from the road", 5.0, 80.0, side], ["from the grass", rd + 14.0, 80.0, -side], ["past its end", rd + 0.3, -25.0, 0.0], ["inside of the bend", -5.0, 80.0, -side]]:
+			main.reset_world(rail[0] + c[2], side * c[1])
+			main.traffic.clear()
+			main.traffic.active = false
+			main.race_state = "race"
+			var press := "" if c[3] == 0.0 else ("steer_left" if c[3] > 0.0 else "steer_right")
+			Input.action_press("accelerate")
+			if press != "":
+				Input.action_press(press)
+			var lo := 99.0
+			var hi := -99.0
+			var jump := 0.0
+			var last: float = car.road_d
+			for i in 400:
+				if press != "" and i == 90:
+					Input.action_release(press) # a bend of its own would carry it round and away
+				await physics_frame
+				lo = minf(lo, car.road_d * side)
+				hi = maxf(hi, car.road_d * side)
+				jump = maxf(jump, absf(car.road_d - last))
+				last = car.road_d
+			Input.action_release("accelerate")
+			if press != "":
+				Input.action_release(press)
+			var held: bool = {"from the road": hi < rd and hi > rd - 3.0, "from the grass": lo > rd and lo < rd + 4.0, "past its end": lo > 0.0, "inside of the bend": lo < -r.road_half - 4.0}[c[0]]
+			_check(held and jump < 0.35, "rail at %.0f, %s: d %.1f to %.1f (rail %.1f), largest step %.2f m" % [rail[0], c[0], lo, hi, rd, jump])
 	var v := []
 	for d in [-5.0, 20.0]:
 		main.reset_world(20.0, d)
