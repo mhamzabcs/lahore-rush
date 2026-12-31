@@ -19,8 +19,9 @@ const STIFF := 34.0
 const COMP := 4.2
 const RELAX := 2.6
 const MAX_SUSP_FORCE := 60000.0
-const FRIC_F := 3.2
-const FRIC_R := 3.2
+const FRIC_F := 3.8 # web 3.2; steering asks for GRIP_USE of it, the rest is held in reserve
+const FRIC_R := 3.8
+const FRIC_HB_F := 3.2 # front tyres while the handbrake is on: more than this and the drift grips up
 const FRIC_HB := 0.52 # web 1.2; lowered with YAW_HB_MUL to match the web's measured handbrake slip (~23 deg) and speed scrub
 const SIDE_STIFF := 1.0
 const HW := 0.86
@@ -57,17 +58,21 @@ const K_YAW_HB := 28.0
 const K_YAW_AIR := 2.0
 const K_YAW_KICK_DECAY := 3.5
 const KICK_MAX := 2.2
-const STEER_RATE := 35.0 # front-wheel attack; with Main.STEER_INPUT_RATE 35 reaches 63% in ~58 ms total
-const STEER_RETURN_RATE := 12.0 # front-wheel return-to-centre stays as gentle as before
+const STEER_RATE := 35.0 # front wheels follow in_steer closely; how gradual a turn is comes from smooth_steer
+# how fast a key press turns into steering: lower = more gradual, higher = sharper
+const STEER_IN_SLOW := 11.0 # standing still
+const STEER_IN_FAST := 6.5 # at VMAX
+const STEER_IN_HB := 40.0 # handbrake on: quick, to throw the car into a drift
+const STEER_UNWIND := 1.4 # times faster when letting go or steering the other way
 const K_AIR_ATT := 1.8
 const K_GROUND_ATT := 1.5
-const GRIP_USE := 1.0
+const GRIP_USE := 0.60 # web 1.0: full lock at speed no longer uses up all the grip
 const YAW_HB_MUL := 1.5 # web 1.45 (see FRIC_HB)
 const YAW_CAP := 2.6
 const YAW_CAP_HB := 2.6
 const STEER_MAX := 0.55
 const YAW_LOW := 1.1
-const CURVE_FAST := 0.058
+const CURVE_FAST := 0.056 # web 0.058; below 0.052 the 20 m bends on DHA Rahbar need a crawl
 # Calibrated against the web sim: brake force per Rapier brake-unit (N), matched to the web's 160->0 stop (2.08 s, 44.9 m)
 const BRAKE_N_PER_UNIT := 122.0
 
@@ -75,6 +80,8 @@ const REST_SUSP := REST_H + CONN_Y - WHEEL_R
 const WHEEL_COUNT := 4
 # road-edge clamp inset (web: halfWid 1.04 + 0.05); the boundaries come from Route
 const ROAD_INSET := 1.09
+const ROUTE_END := 3.0 # metres kept clear at each end of the route
+const GRASS_DRAG := 0.3 # extra drag per second on the grass, well below road speed
 
 # local wheel positions (Godot frame: front = -Z)
 const WHEELS := [
@@ -97,7 +104,7 @@ const HUD_CYAN := Color("5fe3f0")
 # ============================ inputs (set by Main each physics tick) ============================
 var in_throttle := 0.0
 var in_brake := 0.0
-var in_steer := 0.0 # +1 right, -1 left (already smoothed by Main)
+var in_steer := 0.0 # +1 right, -1 left (set through smooth_steer)
 var in_handbrake := false
 var in_boost := false # only true while nitro is actually firing
 var cond_factor := 1.0
@@ -141,6 +148,7 @@ var _touches := {} # vehicle id -> [hardest blow, last contact, axis]
 var scrape_event := 0.0 # kerb scrape speed
 
 # ============================ internals ============================
+var _steer_cmd := 0.0
 var _steer_angle := 0.0
 var _shift_t := 0.0
 var _shift_dir := 0
@@ -237,6 +245,7 @@ func reset_at(ground_pos: Vector3, yaw: float) -> void:
 	in_throttle = 0.0
 	in_brake = 0.0
 	in_steer = 0.0
+	_steer_cmd = 0.0
 	in_handbrake = false
 	in_boost = false
 	contacts = 4
@@ -268,6 +277,18 @@ func reset_on_route(s: float, d: float) -> void:
 	road_angle = fr.a
 	road_y = fr.y
 	road_slope = 0.0
+
+
+## Raw key (-1 left .. +1 right) -> in_steer. Call once per physics tick.
+func smooth_steer(cmd: float, delta: float) -> void:
+	var rate := lerpf(STEER_IN_SLOW, STEER_IN_FAST, clampf(absf(v_f) / VMAX, 0.0, 1.0))
+	if in_handbrake:
+		rate = STEER_IN_HB
+	elif absf(cmd) < absf(in_steer) or cmd * in_steer < 0.0:
+		rate *= STEER_UNWIND
+	# two stages, so the turn eases in as well as out
+	_steer_cmd = JRUtil.damp(_steer_cmd, cmd, rate, delta)
+	in_steer = JRUtil.damp(in_steer, _steer_cmd, rate, delta)
 
 
 func jump(vy: float) -> void:
@@ -356,9 +377,20 @@ func _read_state(delta: float) -> void:
 	# ---- road coordinates + kerb / road-edge clamp (ported from web updatePlayer lines ~896-937)
 	if route != null:
 		_update_road(xf.origin)
+		# the ground stops at both ends of the route: hold the car on it
+		var past := maxf(ROUTE_END - road_s, road_s - (route.L - ROUTE_END))
+		if past > 0.0:
+			var way_out := -1.0 if road_s < ROUTE_END else 1.0
+			var tan := Vector3(route.TX[road_i], 0.0, route.TZ[road_i]) * way_out
+			lin -= tan * maxf(0.0, lin.dot(tan))
+			xf.origin -= tan * past
+			global_transform = xf
+			linear_velocity = lin
+			v_f = lin.dot(fwd)
+			_update_road(xf.origin)
 		var inset := ROAD_INSET
-		var lo_d := (0.0 if route.divided else -route.road_half) + inset
-		var hi_d := route.road_half - inset
+		var lo_d := (0.0 if route.divided else -route.road_half - route.verge) + inset
+		var hi_d := route.road_half + route.verge - inset
 		if road_d > hi_d or road_d < lo_d:
 			var sgn := 1.0 if road_d > hi_d else -1.0
 			var over := (road_d - hi_d) if sgn > 0.0 else (lo_d - road_d)
@@ -524,14 +556,14 @@ func _substep(dt: float) -> void:
 
 	# ---- steering target: one curvature drives both yaw rate and visible wheel angle
 	var hb_mul := YAW_HB_MUL if hb else 1.0
+	var grip := FRIC_HB_F if hb else FRIC_F * GRIP_USE
 	var curve := maxf(CURVE_FAST, minf(tan(STEER_MAX) / WHEELBASE, YAW_LOW / maxf(avF, 0.1)))
-	var yaw_base := minf(2.0, minf(avF * curve, (FRIC_F * G * GRIP_USE) / maxf(avF, 1.0)))
+	var yaw_base := minf(2.0, minf(avF * curve, (grip * G) / maxf(avF, 1.0)))
 	var yaw_max := yaw_base * hb_mul * (1.0 if grounded_now else 0.28)
 	var yaw_des := -in_steer * yaw_max * (-1.0 if vF < 0.0 else 1.0) + (_spin_kick if _disturb_t > 0.0 else 0.0)
 	var max_angle := minf(STEER_MAX, atan(WHEELBASE * hb_mul * (yaw_base / avF if avF > 1.0 else curve)))
 	var steer_target := -in_steer * max_angle
-	var steer_k := STEER_RATE if (absf(steer_target) > absf(_steer_angle) or steer_target * _steer_angle < 0.0) else STEER_RETURN_RATE
-	_steer_angle += (steer_target - _steer_angle) * (1.0 - exp(-steer_k * dt))
+	_steer_angle += (steer_target - _steer_angle) * (1.0 - exp(-STEER_RATE * dt))
 
 	# ---- engine / brakes / reverse (drive is cut while a shift is in progress)
 	var engine_total := 0.0
@@ -598,8 +630,8 @@ func _substep(dt: float) -> void:
 		var hit_pos := hit_points[i]
 		var f_n := normal_forces[i]
 		var mu := FRIC_F if front else FRIC_R
-		if hb and not front:
-			mu = FRIC_HB
+		if hb:
+			mu = FRIC_HB_F if front else FRIC_HB
 		var wf_local: Vector3 = steer_basis * Vector3(0.0, 0.0, -1.0) if front else Vector3(0.0, 0.0, -1.0)
 		var wl_local: Vector3 = steer_basis * Vector3(1.0, 0.0, 0.0) if front else Vector3(1.0, 0.0, 0.0)
 		var fw := (b * wf_local).normalized()
@@ -639,6 +671,8 @@ func _substep(dt: float) -> void:
 	var sp := Vector2(lin.x, lin.z).length()
 	if sp > 0.01:
 		var kd := (0.018 + 0.0011 * sp) if grounded_now else (0.004 + 0.00025 * sp)
+		if grounded_now and route != null and route.verge > 0.0 and absf(road_d) > route.road_half + 0.4:
+			kd += GRASS_DRAG
 		var dv := minf(sp, kd * sp * dt)
 		apply_central_impulse(Vector3(-lin.x / sp * dv * MASS, 0.0, -lin.z / sp * dv * MASS))
 	if grounded_now and in_throttle <= 0.0 and in_brake <= 0.0:
@@ -960,12 +994,12 @@ func _sync_visual_pose(delta: float) -> void:
 	if _visual == null:
 		return
 	# sprung-body lean / squat / shift settle (web updatePlayer)
-	var roll_t := clampf(v_f * yaw_rate * 0.0018, -0.08, 0.08)
+	var roll_t := clampf(v_f * yaw_rate * 0.0024, -0.11, 0.11)
 	var a_long := (v_f - _prev_vf) / delta if delta > 0.0 else 0.0
 	_prev_vf = v_f
-	var squat_t := clampf(a_long * 0.0034, -0.05, 0.044)
-	_lean_roll = JRUtil.damp(_lean_roll, roll_t, 10.0, delta)
-	_lean_pitch = JRUtil.damp(_lean_pitch, squat_t, 9.0, delta)
+	var squat_t := clampf(a_long * 0.0034, -0.075, 0.055)
+	_lean_roll = JRUtil.damp(_lean_roll, roll_t, 6.0, delta)
+	_lean_pitch = JRUtil.damp(_lean_pitch, squat_t, 6.0, delta)
 	_shift_pitch = JRUtil.damp(_shift_pitch, shift_jerk * 0.03, 16.0, delta)
 	# Godot axes: +X right, -Z forward. Turning left (yaw>0) leans body to the right (outside).
 	_body_pivot.rotation.z = -_lean_roll

@@ -60,7 +60,7 @@ func _run() -> void:
 	Input.action_press("steer_left")
 	await _frames(18)
 	Input.action_release("steer_left")
-	await _frames(300)
+	await _frames(240) # measured before the bend at s~100, which nobody steers through here
 	print("after pulling off the kerb: s=%.1f d=%.2f speed=%.0f km/h" % [_car.road_s, _car.road_d, absf(_car.v_f) * 3.6])
 	_check(_car.v_f > 18.0, "accelerates again after pulling off the kerb (%.0f km/h)" % (_car.v_f * 3.6))
 

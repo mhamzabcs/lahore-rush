@@ -12,6 +12,7 @@ const SIDEWALK := 4.6
 const CURB_H := 0.2
 const RACE_LANES := [2.0, 5.6, 9.2]
 const NCP := 8
+const IDS := ["rahbar", "city", "plains"] # every map, in title-screen order
 
 var id := ""
 var name := ""
@@ -42,6 +43,8 @@ var gate: Variant = null
 var minar := 0.0
 var ads: Dictionary = {}
 var suburb := 0.0
+var plains := false # open country by day: plains_world.gd instead of city_world.gd
+var verge := 0.0 # drivable grass beyond each road edge
 var slopes: Array = []
 var checkpoints: Array = []
 var finish_s := 0.0
@@ -101,6 +104,8 @@ func _init(m: Dictionary) -> void:
 	minar = float(m.get("minar", 0.0))
 	ads = m.get("ads", {})
 	suburb = float(m.get("suburb", 0.0))
+	plains = bool(m.get("plains", false))
+	verge = float(m.get("verge", 0.0))
 	slopes = []
 	for b in bridges:
 		slopes.append(b)

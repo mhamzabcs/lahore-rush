@@ -32,7 +32,6 @@ const GOLD := Color("ffd83a")
 const GRAY := Color("aeb6c2")
 const DIM := Color("8f98a6")
 const LIGHT := Color("e9edf2")
-const OPTIONS := ["rahbar", "city"]
 
 
 func _ready() -> void:
@@ -62,8 +61,8 @@ func _ready() -> void:
 			img.set_pixel(x, y, Color(6.0 / 255.0, 7.0 / 255.0, 18.0 / 255.0, lerpf(0.42, 0.86, t)))
 	_backdrop = ImageTexture.create_from_image(img)
 	# pre-build both route outlines once (map data only, no world) so switching the picker never lags
-	_route_for("rahbar")
-	_route_for("city")
+	for map_id in Route.IDS:
+		_route_for(map_id)
 
 
 func _process(delta: float) -> void:
@@ -600,10 +599,10 @@ func _draw_title() -> void:
 	var grid_w: float = minf(760.0, sec_w)
 	var gx := cx - grid_w * 0.5
 	var mb_gap := 1.2 * _vmin
-	var item_w := (grid_w - mb_gap) * 0.5
+	var item_w := (grid_w - mb_gap * float(Route.IDS.size() - 1)) / float(Route.IDS.size())
 	_map_rects.clear()
-	for i in OPTIONS.size():
-		var map_id: String = OPTIONS[i]
+	for i in Route.IDS.size():
+		var map_id: String = Route.IDS[i]
 		var rt := _route_for(map_id)
 		if rt == null:
 			continue

@@ -8,7 +8,6 @@ const DT := 1.0 / 120.0
 const WARMUP := 0.5
 
 var car: RigidBody3D
-var _steer := 0.0
 
 
 func _init() -> void:
@@ -36,17 +35,15 @@ func _setup_world() -> void:
 
 func _reset() -> void:
 	car.reset_at(Vector3.ZERO, 0.0)
-	_steer = 0.0
 	await _drive(WARMUP)
 
 
 func _drive(seconds: float, thr := 0.0, brk := 0.0, steer_cmd := 0.0, hb := false, boost := false) -> void:
 	var n := int(round(seconds / DT))
 	for i in n:
-		_steer = JRUtil.damp(_steer, steer_cmd, 12.0, DT)
 		car.in_throttle = thr
 		car.in_brake = brk
-		car.in_steer = _steer
+		car.smooth_steer(steer_cmd, DT)
 		car.in_handbrake = hb
 		car.in_boost = boost and car.v_f > 4.0
 		await physics_frame
@@ -157,6 +154,10 @@ func _run() -> void:
 			t += DT
 		print("steer @%.0f: avg yaw=%.2f rad/s heading change=%.2f rad in 2s max|vL|=%.2f" % [target, yaw_sum / n, car.heading - h0, max_vl])
 
+	# 8b. how gradually the turn builds, dies away and reverses, at a held speed
+	for target in [60.0, 100.0, 160.0]:
+		await _turn_in(target)
+
 	# 9. handbrake turn at 100
 	await _reset()
 	while car.v_f * 3.6 < 100.0:
@@ -194,3 +195,41 @@ func _run() -> void:
 
 	print("=== PROBE DONE ===")
 	quit(0)
+
+
+func _hold(kmh: float, cmd: float) -> void:
+	await _drive(DT, 1.0 if car.v_f * 3.6 < kmh else 0.0, 0.0, cmd)
+
+
+func _turn_in(kmh: float) -> void:
+	await _reset()
+	while car.v_f * 3.6 < kmh:
+		await _drive(DT, 1.0)
+	var x0: float = car.global_position.x
+	var yaw: Array[float] = []
+	var t_side := -1.0
+	var slide := 0.0
+	for i in 180:
+		await _hold(kmh, 1.0)
+		yaw.append(-car.yaw_rate)
+		# rear axle's own sideways speed: the centre of mass always swings a little in a turn
+		slide = maxf(slide, absf(car.v_lat_left + car.yaw_rate * car.REAR_Z))
+		if t_side < 0.0 and car.global_position.x - x0 > 3.5:
+			t_side = (i + 1) * DT
+	var full: float = yaw[-1]
+	var jump := 0.0
+	for i in range(1, yaw.size()):
+		jump = maxf(jump, (yaw[i] - yaw[i - 1]) / DT)
+	var t63 := yaw.find_custom(func(y: float) -> bool: return y > full * 0.63) * DT
+	var t90 := yaw.find_custom(func(y: float) -> bool: return y > full * 0.9) * DT
+	var t_rev := 0.0
+	while -car.yaw_rate > -0.63 * full and t_rev < 3.0:
+		await _hold(kmh, -1.0)
+		t_rev += DT
+	await _drive(0.8, 0.0, 0.0, -1.0)
+	var y0: float = car.yaw_rate
+	var t_out := 0.0
+	while car.yaw_rate > y0 * 0.1 and t_out < 3.0:
+		await _hold(kmh, 0.0)
+		t_out += DT
+	print("turn-in @%.0f: full yaw=%.2f 63%%=%.2fs 90%%=%.2fs sharpest=%.1f rad/s2 | reverse=%.2fs release=%.2fs | 3.5 m across=%.2fs rear slide=%.2f m/s" % [kmh, full, t63, t90, jump, t_rev, t_out, t_side, slide])

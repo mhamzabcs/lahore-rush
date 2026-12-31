@@ -97,9 +97,6 @@ var _callout_last: Dictionary = {}
 var _now := 0.0
 
 var _long := 1.0 # web LONG = min(1, 3400 / L): fuel burn/refuel scale on long routes
-var _steer := 0.0
-const STEER_INPUT_RATE := 35.0 # fast attack: key press -> 63% front wheel target in ~58 ms total (120 Hz)
-const STEER_RELEASE_RATE := 12.0 # original gentle return-to-centre, keeps high-speed corrections calm
 const RENDER_PIXELS: Array[float] = [1920.0 * 1200.0, 1600.0 * 1000.0, 1440.0 * 900.0, 1280.0 * 720.0]
 # the browser renderer is lighter on the GPU: an M1 Pro drives as fast at full Retina size as at
 # 1440 x 900 (the CPU is the limit there), so start sharp and step down only if frames come late
@@ -126,6 +123,7 @@ func _ready() -> void:
 	if not root_vp.size_changed.is_connected(_on_viewport_size_changed):
 		root_vp.size_changed.connect(_on_viewport_size_changed)
 	_apply_render_scale()
+	route = Route.load_map(selected_map)
 	_build_environment()
 	_build_moon()
 	_build_city()
@@ -277,6 +275,9 @@ func _watch_gpu(delta: float) -> void:
 # ============================================================ scene assembly
 
 func _build_environment() -> void:
+	if route.plains:
+		add_child(load("res://scripts/plains_world.gd").make_environment(_make_cloud_tex()))
+		return
 	var env := Environment.new()
 	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
 	# Monsoon sky; its static cubemap pass is also the ambient light: cool from the cloud above,
@@ -376,6 +377,9 @@ func _update_sky(delta: float) -> void:
 
 
 func _build_moon() -> void:
+	if route.plains:
+		add_child(load("res://scripts/plains_world.gd").make_sun())
+		return
 	var moon := DirectionalLight3D.new()
 	moon.name = "Moon"
 	# soft cool key through the cloud; an overcast sky casts no sharp shadows (saves about 1.5 ms)
@@ -393,13 +397,13 @@ func _build_audio() -> void:
 	an.set_script(load("res://scripts/audio.gd"))
 	add_child(an)
 	audio = an
+	audio.dry = route.plains
 
 
 func _build_city() -> void:
-	route = Route.load_map(selected_map)
 	var world_node = Node3D.new()
 	world_node.name = "CityWorld"
-	world_node.set_script(load("res://scripts/city_world.gd"))
+	world_node.set_script(load("res://scripts/plains_world.gd" if route.plains else "res://scripts/city_world.gd"))
 	world_node.route = route
 	var we := get_node_or_null("WorldEnvironment") as WorldEnvironment
 	if we != null:
@@ -447,6 +451,9 @@ func _build_car() -> void:
 	car.route = route
 	car.reset_on_route(START_S, START_D)
 	world.target = car
+	if route.plains: # daylight: no headlight throw or tail-lamp wash on the road
+		for n in ["Headlight", "HeadlightBeam", "TailPool"]:
+			car.get_node("Visual/" + n).visible = false
 	car.shift_engaged.connect(func(up: bool, gear: int) -> void: audio.shift_engage(up, gear))
 	car.landed.connect(func(impact: float) -> void: audio.land(impact))
 	car.scraped.connect(func(speed: float) -> void: audio.scrape(speed))
@@ -499,11 +506,12 @@ func _build_effects() -> void:
 	en.set_script(load("res://scripts/effects.gd"))
 	add_child(en)
 	effects = en
-	var spl := Node3D.new()
-	spl.set_script(load("res://scripts/splash.gd"))
-	spl.main = self
-	add_child(spl)
-	splash = spl
+	if not route.plains: # dry road, nothing to splash
+		var spl := Node3D.new()
+		spl.set_script(load("res://scripts/splash.gd"))
+		spl.main = self
+		add_child(spl)
+		splash = spl
 	traffic.player_hit.connect(_on_player_hit)
 	rivals.player_hit.connect(_on_player_hit)
 	rivals.net_bump.connect(_on_net_bump)
@@ -580,6 +588,8 @@ func _build_screen_fx() -> void:
 	mat.shader = load("res://shaders/screen_fx.gdshader")
 	if _reduce_motion:
 		mat.set_shader_parameter("grain_amount", 0.0)
+	if route.plains:
+		mat.set_shader_parameter("vignette", 0.25)
 	screen_fx.material = mat
 	layer.add_child(screen_fx)
 	screen_fx.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -693,7 +703,7 @@ func back_to_title() -> void:
 
 
 func select_map(delta: int) -> void:
-	var opts := ["rahbar", "city"]
+	var opts := Route.IDS
 	var i := opts.find(selected_map)
 	i = (i + delta + opts.size()) % opts.size()
 	select_map_id(opts[i])
@@ -709,7 +719,6 @@ func reset_world(s: float, start_d: float = START_D, online_seed: int = -1, onli
 	car.route = route
 	car.reset_on_route(s, start_d)
 	fuel = 100.0
-	_steer = 0.0
 	_jump_cool = 0.0
 	_was_boosting = false
 	camera.title_mode = false
@@ -1207,8 +1216,6 @@ func _physics_process(delta: float) -> void:
 	var hb: bool = race_state == "countdown" or race_state == "title" or (live and Input.is_action_pressed("handbrake"))
 	var want_nitro := live and Input.is_action_pressed("nitro")
 
-	var steer_rate := STEER_INPUT_RATE if (absf(steer_in) > absf(_steer) or steer_in * _steer < 0.0) else STEER_RELEASE_RATE
-	_steer = JRUtil.damp(_steer, steer_in, steer_rate, delta)
 	_jump_cool = maxf(0.0, _jump_cool - delta)
 	var boosting: bool = want_nitro and fuel > 0.6 and car.v_f > 4.0 and thr > 0.0 and brk <= 0.0
 
@@ -1270,7 +1277,7 @@ func _physics_process(delta: float) -> void:
 
 	car.in_throttle = thr
 	car.in_brake = brk
-	car.in_steer = _steer
+	car.smooth_steer(steer_in, delta)
 	car.in_handbrake = hb
 	car.in_boost = boosting
 	hud.fuel = fuel

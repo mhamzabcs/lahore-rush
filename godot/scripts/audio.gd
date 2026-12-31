@@ -43,6 +43,7 @@ var _load_cur := 0.25
 var _rev_cur := 0.0
 var _boost_cur := 0.0
 var _boosting := false
+var dry := false # dry road: no wet-tyre hiss (set by main)
 var wet_now := 0.0 # 0..1, how much water the tyres are throwing right now (set by main)
 var _splash_t := -9.0
 var _splash_i := 0
@@ -561,7 +562,7 @@ func update(dt: float, car: RigidBody3D, throttle: float, boosting: bool, rivals
 	var sp := clampf(kmh / 190.0, 0.0, 1.2)
 	_set_layer("wind", 0.16 * pow(sp, 2.1), 1.0 + 0.6 * sp)
 	# tyres on wet asphalt, louder in standing water
-	_set_layer("wet", (0.30 * pow(clampf(kmh / 150.0, 0.0, 1.1), 1.4) + 0.22 * wet_now) if car.grounded else 0.0, 0.88 + 0.22 * sp)
+	_set_layer("wet", (0.30 * pow(clampf(kmh / 150.0, 0.0, 1.1), 1.4) + 0.22 * wet_now) if car.grounded and not dry else 0.0, 0.88 + 0.22 * sp)
 	_set_layer("road", 0.1 * minf(1.0, sp * 2.0), 1.0 + 0.3 * sp)
 	var slip: float = absf(car.v_lat_left)
 	var skid: float = 0.0

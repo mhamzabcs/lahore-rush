@@ -977,7 +977,8 @@ func _collide_player_racer(a: Racer, car: RigidBody3D) -> void:
 	var sep: float = 0.55 * maxf(0.0, pl - 0.08 - skin) / pl
 	car.nudge(wpx * sep, wpz * sep)
 	a.s -= push_s * sep
-	a.d = clampf(a.d - push_d * sep, 1.2, route.road_half - 1.2)
+	var d_hi: float = route.road_half - 1.2 + (route.verge if a.is_net else 0.0) # friends may be on the grass
+	a.d = clampf(a.d - push_d * sep, 1.2 if route.divided else -d_hi, d_hi)
 	var m_p := 1400.0
 	var m_e := 1400.0
 	var ang: float = route.road_angle(a.s)
@@ -1094,6 +1095,9 @@ func _collide_racers_traffic() -> void:
 					# head-on with oncoming traffic
 					a.speed *= 0.5
 					e.speed *= 0.5
+					# nose to nose neither can drive on: slide apart, the rival to its own side of the road
+					a.d += 0.02
+					e.d -= 0.02
 			else:
 				var sgn: float = signf(dd) if dd != 0.0 else 1.0
 				a.d += sgn * o_d * 0.6

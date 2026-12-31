@@ -31,12 +31,12 @@ func _run() -> void:
 	await _case("clip its corner", "car", 14.0, 1.2, 40.0, 14.0, 0.0, 1)
 	await _case("rear-end a bus, foot down", "bus", 20.0, 0.0, 35.0, 10.0, 0.0, 1)
 	await _case("lean on a bus side", "bus", -2.0, 2.4, 16.0, 12.0, 1.0, 1)
-	await _case("scrape past a bus", "bus", 14.0, 1.9, 38.0, 10.0, 0.4, 1)
+	await _case("scrape past a bus", "bus", 14.0, 1.9, 38.0, 10.0, 0.4, 1, 3) # crash, a soft silent rub along the bus, then the road edge
 	print("COLLISION TEST: ", "FAILED" if _failed else "PASSED")
 	quit(1 if _failed else 0)
 
 
-func _case(what: String, kind: String, ahead: float, side: float, v_me: float, v_it: float, steer: float, allowed: int) -> void:
+func _case(what: String, kind: String, ahead: float, side: float, v_me: float, v_it: float, steer: float, allowed: int, jolts := 2) -> void:
 	var tr = _main.traffic
 	var car = _main.car
 	var s0 := _straight()
@@ -83,7 +83,7 @@ func _case(what: String, kind: String, ahead: float, side: float, v_me: float, v
 		worst = maxf(worst, dv)
 		prev_v = car.linear_velocity
 	Input.action_release("accelerate")
-	var ok := sounds >= 1 and sounds <= allowed and _dents <= allowed and kicks <= 2 # the crash, and the road edge the shove may end in
+	var ok := sounds >= 1 and sounds <= allowed and _dents <= allowed and kicks <= jolts # by default the crash, and the road edge the shove may end in
 	_failed = _failed or not ok
 	print("  ok   " if ok else "  FAIL ", what, ": %d crash sounds at %s, %d hits, %d speed jolts (worst %.1f m/s), gap now %.1f m, side %.1f" % [sounds, when, _dents, kicks, worst, e.s - car.road_s, e.d - car.road_d])
 

@@ -155,6 +155,8 @@ func _add_lanes(lanes: Array, dir: int, step_min: float, step_max: float, mul: A
 		var s := 62.0 + _rng.randf_range(0.0, 30.0)
 		while s < route.L - 34.0:
 			var kind := _pick_kind(_rng.randf())
+			if route.plains and kind == "rickshaw":
+				kind = "car"
 			var def: Dictionary = TRAFFIC_DEFS[kind]
 			var variants: Array = def.variants
 			var vi := _rng.randi() % variants.size()
@@ -242,8 +244,64 @@ func _variant_materials(kind: String, vi: int) -> Array:
 	var out: Array = []
 	for si in mesh.get_surface_count():
 		out.append(by_name[mesh.surface_get_material(si).resource_name])
+	if route.plains: # plain vans and coaches: no painted panels, destination boards or local plates
+		body_mat.set_shader_parameter("atlas", _flat_tex(c2))
+		body_mat.set_shader_parameter("plates", _flat_tex(Color(0.82, 0.82, 0.78)))
 	_variant_mats[key] = out
 	return out
+
+
+## Plain box truck for the open plains, the size of the truck it replaces. Laid out nose along -Z, then
+## turned: traffic models face +Z.
+## ponytail: wheels do not turn and the tail lamps do not brighten; model it in Blender if that shows.
+func _box_truck(cab: Color) -> Mesh:
+	var key := "box_truck:" + cab.to_html()
+	if _kind_meshes.has(key):
+		return _kind_meshes[key]
+	var mesh := ArrayMesh.new()
+	var turn := Transform3D(Basis(Vector3.UP, PI), Vector3.ZERO)
+	# [colour, glow, boxes of [centre, size]]
+	for part in [
+		[cab, 0.0, [[Vector3(0, 1.45, -2.65), Vector3(2.15, 1.9, 1.6)]]],
+		[Color(0.86, 0.84, 0.78), 0.0, [[Vector3(0, 1.98, 0.85), Vector3(2.3, 2.14, 5.2)]]],
+		[Color(0.09, 0.09, 0.12), 0.0, [
+			[Vector3(0, 0.75, 0.3), Vector3(1.7, 0.3, 6.0)], [Vector3(0, 0.5, -3.4), Vector3(2.2, 0.3, 0.12)],
+			[Vector3(0, 1.85, -3.44), Vector3(1.9, 0.75, 0.05)], [Vector3(0, 1.85, -2.85), Vector3(2.19, 0.65, 0.8)],
+			[Vector3(0, 0.6, 3.38), Vector3(2.2, 0.16, 0.1)]]],
+		[Color(1.0, 0.12, 0.06), 1.0, [[Vector3(-0.9, 0.78, 3.42), Vector3(0.3, 0.16, 0.06)], [Vector3(0.9, 0.78, 3.42), Vector3(0.3, 0.16, 0.06)]]],
+		[Color(1.0, 0.95, 0.8), 1.0, [[Vector3(-0.8, 0.82, -3.45), Vector3(0.32, 0.2, 0.06)], [Vector3(0.8, 0.82, -3.45), Vector3(0.32, 0.2, 0.06)]]],
+	]:
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		for b in part[2]:
+			var bm := BoxMesh.new()
+			bm.size = b[1]
+			st.append_from(bm, 0, turn * Transform3D(Basis.IDENTITY, b[0]))
+		if part[0].v < 0.2: # wheels go with the dark parts
+			var wheel := CylinderMesh.new()
+			wheel.top_radius = 0.5
+			wheel.bottom_radius = 0.5
+			wheel.height = 0.34
+			wheel.radial_segments = 12
+			wheel.rings = 0
+			for x in [-0.95, 0.95]:
+				for z in [-2.55, 1.3, 2.4]:
+					st.append_from(wheel, 0, turn * Transform3D(Basis(Vector3.BACK, PI * 0.5), Vector3(x, 0.5, z)))
+		var m := StandardMaterial3D.new()
+		m.albedo_color = part[0]
+		m.roughness = 0.8
+		m.emission_enabled = part[1] > 0.0
+		m.emission = part[0]
+		st.set_material(m)
+		st.commit(mesh)
+	_kind_meshes[key] = mesh
+	return mesh
+
+
+func _flat_tex(c: Color) -> ImageTexture:
+	var img := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+	img.fill(c)
+	return ImageTexture.create_from_image(img)
 
 
 func _make_vehicle_node(kind: String, vi: int) -> Node3D:
@@ -251,9 +309,10 @@ func _make_vehicle_node(kind: String, vi: int) -> Node3D:
 	var mesh := _kind_mesh(def.glb)
 	var node := Node3D.new()
 	var mi := MeshInstance3D.new()
-	mi.mesh = mesh
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var mats := _variant_materials(kind, vi)
+	var box_truck: bool = route.plains and kind == "truck"
+	mi.mesh = _box_truck(Color(def.variants[vi].color)) if box_truck else mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if route.plains else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mats := [] if box_truck else _variant_materials(kind, vi)
 	for si in mats.size():
 		mi.set_surface_override_material(si, mats[si])
 	mi.lod_bias = 2.0

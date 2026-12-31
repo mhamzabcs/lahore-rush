@@ -12,6 +12,19 @@ const head = src.slice(0, src.indexOf('const MAP_ID'));
 vm.runInThisContext(head + '\nglobalThis.__MAPS = MAPS;', { filename: '05_maps.js' });
 const MAPS = globalThis.__MAPS;
 
+// Godot-only map: a daylight highway through open fields (scripts/plains_world.gd). Not in
+// 05_maps.js because the web build can only dress a map as a city. Bends stay above a 350 m radius:
+// undivided maps have no bend speeds, so nothing brakes for them.
+MAPS.plains = {
+  name: 'OPEN PLAINS', info: 'DAYLIGHT HIGHWAY · 3 + 3 LANES · 5.4 KM', north: 0,
+  plains: true,
+  verge: 26, // metres of drivable grass beyond each road edge, up to the fence
+  curves: [
+    [420, 0], [380, 42], [260, 0], [460, -66], [300, 0], [420, 48], [220, -14], [340, 0],
+    [440, -58], [280, 0], [400, 52], [360, 0], [380, -40], [300, 24], [440, 0],
+  ],
+};
+
 const NCP = 8;
 const within = (list, s, pad = 0) => !!list && list.some((r) => s > r[0] - pad && s < r[1] + pad);
 

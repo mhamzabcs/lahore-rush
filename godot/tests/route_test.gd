@@ -19,7 +19,7 @@ func _check(ok: bool, what: String) -> void:
 
 
 func _run() -> void:
-	for map_id in ["rahbar", "city"]:
+	for map_id in Route.IDS:
 		var r := Route.load_map(map_id)
 		_check(r != null, "map '%s' loads" % map_id)
 		if r == null:

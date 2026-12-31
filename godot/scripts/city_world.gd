@@ -304,6 +304,13 @@ func _make_materials() -> void:
 	_wet_shader = _asphalt_mat
 	puddle_lattice = load("res://scripts/splash.gd").make_lattice()
 	_asphalt_mat.set_shader_parameter("puddle_lattice", ImageTexture.create_from_image(puddle_lattice))
+	var noise := Image.create(256, 256, false, Image.FORMAT_RH)
+	var noise_rng := RandomNumberGenerator.new()
+	noise_rng.seed = 77
+	for y in 256:
+		for x in 256:
+			noise.set_pixel(x, y, Color(noise_rng.randf(), 0.0, 0.0))
+	_asphalt_mat.set_shader_parameter("noise_lattice", ImageTexture.create_from_image(noise))
 	_concrete_mat = _make_concrete_mat(Color(0.52, 0.50, 0.48), 0.78, false)
 	_kerb_mat = _make_concrete_mat(Color(0.60, 0.58, 0.55), 0.64, true)
 	_paint_mat = _std_mat(Color(0.70, 0.70, 0.72), 0.08, 0.22) # wet lane paint, near-neutral
@@ -478,11 +485,11 @@ func _build_collider() -> void:
 	var prev_a := Vector3.ZERO
 	var prev_b := Vector3.ZERO
 	var prev_valid := false
-	var d_a := 0.0 if route.divided else -route.road_half
+	var d_a := 0.0 if route.divided else -route.road_half - route.verge
 	for k in n + 1:
 		var s := minf(route.L, float(k) * step)
 		var fa := route.frame_at(s, d_a)
-		var fb := route.frame_at(s, route.road_half)
+		var fb := route.frame_at(s, route.road_half + route.verge)
 		var va := Vector3(fa.x, fa.y, fa.z)
 		var vb := Vector3(fb.x, fb.y, fb.z)
 		if prev_valid:
@@ -3866,7 +3873,8 @@ func _build_lamps() -> void:
 	for i in head_items.size():
 		glare.multimesh.set_instance_transform(i, Transform3D(Basis.IDENTITY, (head_items[i][1] as Transform3D).origin))
 		glare.multimesh.set_instance_color(i, head_items[i][2])
-	for i in 10:
+	# one light per post for both heads: every spot on screen costs about 0.4 ms at full-screen size
+	for i in 5:
 		var l := SpotLight3D.new()
 		l.light_color = LAMP_WHITE
 		l.light_energy = LAMP_ENERGY
@@ -3881,13 +3889,13 @@ func _build_lamps() -> void:
 		l.visible = false
 		add_child(l)
 		_lamp_lights.append(l)
-		_lamp_sel.append(0.0)
+	_lamp_sel.resize(10)
 	_lamp_head_positions = heads
 
 
 var _lamp_head_positions: Array = []
 var _lamp_codes: Array = [] # per lamp [left head, right head]
-var _lamp_sel: Array[float] = [] # condition of the lamp behind each pooled light
+var _lamp_sel: Array[float] = [] # condition of the nearest heads, two per pooled light
 var lamp_time := 0.0 # set by main, the value of the cloud_time shader global
 
 
@@ -4068,8 +4076,8 @@ func _build_sign_lights() -> void:
 	for i in 6:
 		var l := OmniLight3D.new()
 		l.light_color = Color(0.2, 0.8, 1.0)
-		l.light_energy = 2.4
-		l.omni_range = 16.0
+		l.light_energy = 2.7
+		l.omni_range = 11.0 # cost follows the screen area reached; 16 m took 0.8 ms more and looked the same
 		l.omni_attenuation = 1.35
 		l.light_volumetric_fog_energy = 1.5
 		l.shadow_enabled = false
@@ -4162,8 +4170,8 @@ func _update_rain_lamp_positions() -> void:
 	var arr := PackedVector3Array()
 	arr.resize(10)
 	for i in 10:
-		if i < _lamp_lights.size() and _lamp_lights[i].visible:
-			arr[i] = _lamp_lights[i].position
+		if _lamp_sel[i] <= 0.99:
+			arr[i] = _lamp_head_positions[_lamp_center + i / 2 - 2][i % 2]
 		else:
 			arr[i] = Vector3(0.0, -9999.0, 0.0)
 	# rain streaks, trees and people are unshaded, so they get the nearest lamps by position
@@ -4365,8 +4373,10 @@ func _process(delta: float) -> void:
 			var li := 0
 			for span in range(-2, 3):
 				var i2 := best + span
+				var light := _lamp_lights[span + 2]
+				var at := Vector3.ZERO
+				var working := 0
 				for side in 2:
-					var light := _lamp_lights[li]
 					var code: float = _lamp_codes[i2][side] if i2 >= 0 and i2 < _lamps.size() else 1.0
 					_lamp_sel[li] = code
 					if li < _lamp_shafts.size():
@@ -4377,19 +4387,24 @@ func _process(delta: float) -> void:
 							shaft.visible = true
 							shaft.position = _lamp_head_positions[i2][side] + Vector3(0.0, -4.0, 0.0)
 					li += 1
-					if code > 0.99:
-						light.visible = false
-						continue
-					light.visible = true
-					light.position = _lamp_head_positions[i2][side]
+					if code <= 0.99:
+						at += _lamp_head_positions[i2][side]
+						working += 1
+				light.visible = working > 0
+				if working > 0:
+					light.position = at / working
+					# between two heads 8 m apart: a wider cone covers the same ground
+					light.spot_angle = 62.0 if working == 2 and route.divided else 55.0
 			_update_rain_lamp_positions()
-	for i in _lamp_sel.size():
-		if _lamp_sel[i] > 0.01 and _lamp_sel[i] < 0.99:
-			var on := lamp_on(_lamp_sel[i])
-			_lamp_lights[i].light_energy = LAMP_ENERGY * on
-			_lamp_shafts[i].visible = on > 0.5
-		else:
-			_lamp_lights[i].light_energy = LAMP_ENERGY
+	for i in _lamp_lights.size():
+		var sum := 0.0
+		for h in [i * 2, i * 2 + 1]:
+			var on := lamp_on(_lamp_sel[h])
+			sum += on
+			if _lamp_sel[h] > 0.01 and _lamp_sel[h] < 0.99:
+				_lamp_shafts[h].visible = on > 0.5
+		# the middle of a twin post is nearer the road centre than either head was
+		_lamp_lights[i].light_energy = LAMP_ENERGY * sum * (0.85 if sum > 1.0 and route.divided else 1.0)
 	if absf(car_s - _last_sign_s) > 3.0:
 		_last_sign_s = car_s
 		_update_sign_lights(target.get_global_transform_interpolated().origin)

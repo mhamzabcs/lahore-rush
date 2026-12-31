@@ -103,6 +103,9 @@ func spawn() -> void:
 	_mm_nodes.clear()
 	_mms.clear()
 	_rng.seed = 777001
+	if route.plains:
+		_build_multimeshes()
+		return
 	var rh := route.road_half
 	var rt := route.right
 	# 1) strollers on the pavements

@@ -10,7 +10,6 @@ const NET_COLORS := [
 	Color("b06aff"), Color("ff4fd0"), Color("9fe8ff"), Color("f2f6ff"),
 ]
 const MAX_PLAYERS := 8
-const MAP_IDS := ["rahbar", "city"]
 const SEND_EVERY := 1.0 / 30.0
 const MAX_RETRIES := 3
 const RETRY_DELAY := 0.35
@@ -443,7 +442,7 @@ func _on_msg(m: Dictionary, now := _now()) -> void:
 		return
 	if t == "room":
 		var mp := String(m.get("map", "")) if m.get("map", null) != null else ""
-		if mp != "" and main != null and mp != main.route.id and mp in MAP_IDS:
+		if mp != "" and main != null and mp != main.route.id and mp in Route.IDS:
 			var mname: String = main.map_display_name(mp)
 			leave()
 			ui_open = true

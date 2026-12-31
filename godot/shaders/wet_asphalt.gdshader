@@ -23,6 +23,7 @@ uniform vec3 cam_pos = vec3(0.0, 0.0, 0.0);
 uniform float planar_on : hint_range(0.0, 1.0) = 0.0;
 uniform float time_sec = 0.0;
 uniform sampler2D puddle_lattice : filter_nearest, repeat_enable; // shared with scripts/splash.gd
+uniform sampler2D noise_lattice : filter_linear, repeat_enable; // random values behind wn()
 uniform float ripple_on : hint_range(0.0, 1.0) = 1.0;
 
 varying vec3 world_pos;
@@ -34,9 +35,9 @@ float wh(vec2 p) {
 
 float wn(vec2 p) {
 	vec2 i = floor(p);
-	vec2 f = fract(p);
+	vec2 f = p - i;
 	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(wh(i), wh(i + vec2(1.0, 0.0)), f.x), mix(wh(i + vec2(0.0, 1.0)), wh(i + vec2(1.0, 1.0)), f.x), f.y);
+	return textureLod(noise_lattice, (i + f + 0.5) / 256.0, 0.0).r; // the sampler blends the four corners
 }
 
 // value noise on a small shared lattice instead of sin() hashing, which no CPU can reproduce
