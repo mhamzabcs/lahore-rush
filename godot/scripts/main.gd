@@ -858,9 +858,10 @@ func _on_traffic_hit(e) -> void:
 		net.traffic_hit(e)
 
 
-## Raw-speed wind strength: starts curling off the car at ~137 km/h, fully developed at ~216 km/h.
+## Raw-speed wind strength: starts curling off the car at ~137 km/h, strong at ~216 km/h,
+## and still growing up to 300.
 static func speed_wind(v: float) -> float:
-	return smoothstep(38.0, 60.0, absf(v))
+	return smoothstep(38.0, 60.0, absf(v)) + 0.6 * smoothstep(60.0, 83.0, absf(v))
 
 
 ## Used by tests / the capture tool: jump straight into racing (skips countdown).
@@ -1339,7 +1340,7 @@ func _process(delta: float) -> void:
 
 	# slipstream wind ribbons + screen speed streaks / nitro burst + tyre marks
 	if car != null:
-		rush = JRUtil.damp(rush, clampf((car.v_f - 26.0) / 30.0, 0.0, 0.75) + (0.45 if car.in_boost else 0.0) + draft * 0.15, 4.0, delta)
+		rush = JRUtil.damp(rush, 0.75 * clampf((car.v_f - 40.0) / 43.0, 0.0, 1.0) + (0.25 if car.in_boost else 0.0) + draft * 0.15, 4.0, delta)
 		if wind_fx != null and camera != null:
 			var cam_local: Vector3 = car.get_node("Visual").to_local(camera.global_position)
 			wind_fx.update(delta, draft, speed_wind(car.v_f), slip_burst, cam_local, race_state == "race")

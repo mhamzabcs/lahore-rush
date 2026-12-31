@@ -15,6 +15,7 @@ const PTS := SEG + 1
 
 var _ribbons: Array = []
 var _flow := 0.0
+var _stretch := 1.0 # the ribbons behind the car grow longer above 216 km/h
 var _t := 0.0
 var _im: ImmediateMesh
 var _mat: StandardMaterial3D
@@ -139,9 +140,9 @@ func _point(r: Dictionary, u: float, z_head: float, time: float) -> Vector3:
 		var wav := sin(u * 4.6 - time * 7.0 + float(r.ph))
 		return Vector3(side * (0.9 + 0.03 * u + 0.055 * wav * u), 0.92 + 0.075 * sin(u * 3.8 + float(r.ph) + time * 5.5) * (0.25 + 0.75 * u) + 0.05 * u, -z)
 	if kind == 3:
-		var z: float = float(r.z0) - u * float(r.len)
+		var z: float = float(r.z0) - u * float(r.len) * _stretch
 		return Vector3(side * (float(r.x0) + 0.11 * u + float(r.amp) * sin(u * 3.2 - time * 6.5 + float(r.ph)) * u), float(r.y) + 0.04 * u + 0.02 * sin(u * 3.8 + float(r.ph) + time * 5.0) * (0.3 + 0.7 * u), -z)
-	var z4: float = float(r.z0) - u * float(r.len)
+	var z4: float = float(r.z0) - u * float(r.len) * _stretch
 	return Vector3(side * (float(r.x0) + 0.1 * u + float(r.amp) * sin(u * 3.0 - time * 6.0 + float(r.ph)) * u), float(r.y) - 0.02 * u + 0.028 * sin(u * 3.4 + float(r.ph) + time * 4.5) * (0.25 + 0.75 * u), -z4)
 
 
@@ -154,7 +155,7 @@ func reset() -> void:
 ## dt frame seconds, draft 0..1, wind speedWind(vF), burst slipBurst, cam_local camera in car space
 func update(dt: float, draft: float, wind: float, burst: float, cam_local: Vector3, live: bool) -> void:
 	var slip_amp := clampf(draft * 0.72 + burst * 0.85, 0.0, 1.45)
-	var fast_amp := clampf(wind * 1.0 + burst * 0.08, 0.0, 1.0)
+	var fast_amp := clampf(wind * 1.0 + burst * 0.08, 0.0, 1.6)
 	if not live or maxf(slip_amp, fast_amp) < 0.025:
 		visible = false
 		return
@@ -162,6 +163,7 @@ func update(dt: float, draft: float, wind: float, burst: float, cam_local: Vecto
 	_t += dt
 	var time := _t
 	_flow += dt * (1.0 + burst * 0.8)
+	_stretch = 1.0 + maxf(0.0, wind - 1.0) * 1.2
 	_im.clear_surfaces()
 	_im.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 	for i in N:

@@ -8,6 +8,7 @@ const BACK_MIN := 2.6 # just clear of the nose (2.14)
 
 var target: RigidBody3D # car (reads state fields from scripts/car.gd)
 var title_mode := false # title screen: slow orbit around the parked car (web updateCamera TITLE branch)
+var _buzz_t := 0.0
 var _cam_yaw := 0.0
 var _pos := Vector3.ZERO # damped chase position; kept apart from global_position for the look-back view
 var _back_dist := BACK_DIST
@@ -146,9 +147,16 @@ func _process(delta: float) -> void:
 		look_target = car_ground - cfwd * 4.0 + Vector3(sx, 0.9 - rise * 4.0 + sy, 0.0)
 	else:
 		_back_dist = BACK_DIST
+	# fine road buzz from 200 km/h, full at 300: a few hundredths of a metre, so steering stays readable
+	var buzz := smoothstep(55.0, 83.0, speed) * (0.03 if target.grounded else 0.0)
+	if buzz > 0.0:
+		_buzz_t += delta
+		var off := Vector3(sin(_buzz_t * 71.0) + sin(_buzz_t * 43.0), sin(_buzz_t * 83.0) + sin(_buzz_t * 57.0), 0.0) * 0.5 * buzz
+		global_position += global_basis * (off * 0.5)
+		look_target += global_basis * (off * 1.6)
 	look_at(look_target, Vector3.UP)
 	# slight roll into a slide
 	rotate_object_local(Vector3(0.0, 0.0, 1.0), clampf(v_lat_left * 0.0045, -0.05, 0.05) * (-1.0 if back else 1.0))
 
-	var fov_t := 60.0 + clampf(speed * 3.6, 0.0, 210.0) * 0.055 + (5.0 if boosting else 0.0) + shift_kick * 0.55
+	var fov_t := 60.0 + clampf(speed * 3.6, 0.0, 300.0) * 0.055 + 5.0 * smoothstep(42.0, 83.0, speed) + (7.0 if boosting else 0.0) + shift_kick * 0.55
 	fov = JRUtil.damp(fov, fov_t, 3.5, delta)
