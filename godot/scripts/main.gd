@@ -6,7 +6,7 @@ extends Node3D
 
 static var selected_map := "rahbar" # title map picker (persists across scene reloads)
 static var start_pending := false # set when the title selection differs from the loaded map: reload + start
-static var online_pending := {} # create/join to carry on with after the reload that loads the room's map
+static var _kept_net: Node = null # the room's connection, carried over the reload that loads its map
 
 const START_S := 18.0 # gridSlot(0): P8, back of the grid
 const START_D := 2.3
@@ -162,10 +162,8 @@ func _ready() -> void:
 		camera.title_mode = true
 		if auto_start:
 			start_race()
-		elif not online_pending.is_empty():
-			var p := online_pending
-			online_pending = {}
-			net.resume(p.action, p.code, p.name)
+		elif net.loading:
+			net.map_loaded()
 	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
 		_steady_lights()
 		_warm_shaders()
@@ -418,11 +416,13 @@ func _build_city() -> void:
 
 
 func _build_net() -> void:
-	var n = Node.new()
-	n.set_script(load("res://scripts/net.gd"))
-	add_child(n)
-	net = n
+	net = _kept_net
+	_kept_net = null
+	if net == null:
+		net = Node.new()
+		net.set_script(load("res://scripts/net.gd"))
 	net.main = self
+	add_child(net)
 
 
 static func grid_slot(i: int) -> Dictionary:
@@ -654,11 +654,14 @@ func start_race() -> void:
 	_begin_countdown()
 
 
-## An online room needs its map loaded before we are in it: load it, then create / join.
-func load_map_online(map_id: String, action: String, code: String, player: String) -> void:
+## The room races on a map we do not have loaded: reload the scene with it, keeping the connection.
+func load_room_map(map_id: String) -> void:
 	selected_map = map_id
-	online_pending = {"action": action, "code": code, "name": player}
-	if get_tree().current_scene == self:
+	for i in 2: # let the lobby say so before the page stands still
+		await get_tree().process_frame
+	if net.loading and get_tree().current_scene == self: # did not leave in the meantime
+		_kept_net = net
+		remove_child(net)
 		get_tree().reload_current_scene()
 
 
@@ -671,11 +674,10 @@ func restart_to_countdown() -> void:
 	_begin_countdown()
 
 
-## Enter / click on the result card: solo restarts at once, online the host asks the relay to start again.
+## Enter / click on the result card: solo restarts at once, online it is back to the room.
 func result_primary_action() -> void:
 	if online_active():
-		if net.you == net.host:
-			net.send_start()
+		net.back_to_room()
 		return
 	restart_to_countdown()
 
@@ -802,8 +804,6 @@ func reset_world(s: float, start_d: float = START_D, online_seed: int = -1, onli
 func start_online_race(players: Array, seed_val: int) -> void:
 	if net == null:
 		return
-	if net.racing and (race_state == "countdown" or race_state == "race"):
-		return # ignore duplicate starts mid-race
 	net.racing = true
 	net.in_lobby = false
 	net.ui_open = false

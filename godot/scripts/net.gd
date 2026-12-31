@@ -12,7 +12,7 @@ const NET_COLORS := [
 const MAX_PLAYERS := 8
 ## Players only share a room when this matches (server.js checks). Raise it with every change to the
 ## messages, the maps or the handling, so a tab left open on the old build cannot join the new one.
-const PROTO := 2
+const PROTO := 4
 const SEND_EVERY := 1.0 / 30.0
 const MAX_RETRIES := 3
 const RETRY_DELAY := 0.35
@@ -31,6 +31,11 @@ var you := ""
 var host := ""
 var players: Array = [] # [{id, name}]
 var started := false
+var map := "" # the room's
+var starting := false # the host pressed start; the server waits until everyone has the map
+var loading := false # the room's map
+var _map_wait := -1.0 # the host is still flicking through the maps: tell the room when they settle
+var _start_msg := {} # a start that came before our map was ready
 
 var lag := 0.0
 var pings: Array = []
@@ -39,6 +44,8 @@ var ping_at := 0.0
 var _hidden_cb # kept, or the browser callback is freed
 var rtc = load("res://scripts/rtc.gd").new()
 var _last_at := {} # sender id + message type -> send time of the newest one used
+var _hits := 0 # sent so far, to number them
+var _seen_hits := {} # "sender number" of those received
 var _best_off := {} # sender id -> smallest (our clock - their send time) seen
 var send_t := 0.0
 var traffic_t := 0.0
@@ -97,7 +104,15 @@ func name_val() -> String:
 
 
 func guest() -> bool:
-	return racing and you != host
+	return racing and you != host and _in_race(host)
+
+
+## Someone back in the lobby no longer drives, and a host there no longer moves the traffic.
+func _in_race(id: String) -> bool:
+	for p in players:
+		if String(p.get("id", "")) == id:
+			return bool(p.get("racing", true))
+	return false
 
 
 # ============================================================ panel / form / socket lifecycle
@@ -196,18 +211,7 @@ func connect_server(action: String) -> void:
 func create_room() -> void:
 	if main == null or main.race_state != "title":
 		return
-	if main.MAP_NAME() != main.route.id: # picked on the title screen, not loaded yet
-		main.load_map_online(main.MAP_NAME(), "create", "", name_input)
-		return
 	connect_server("create")
-
-
-## Carry on with a create / join after the room's map was loaded (main.load_map_online).
-func resume(action: String, code_s: String, player: String) -> void:
-	name_input = player
-	code_input = code_s
-	ui_open = true
-	connect_server(action)
 
 
 func join_room() -> void:
@@ -236,7 +240,55 @@ func send_stream(o: Dictionary, both := false) -> void:
 
 func send_start() -> void:
 	if in_lobby and you == host:
+		if _map_wait > 0.0:
+			_send_map()
 		send({"t": "start"})
+
+
+## The host picks the room's next map; everyone loads it once they stop choosing.
+func pick_map(id: String) -> void:
+	if in_lobby and you == host and not loading and main != null:
+		main.selected_map = id
+		_map_wait = 0.8
+
+
+func _send_map() -> void:
+	_map_wait = -1.0
+	send({"t": "map", "map": main.selected_map})
+
+
+## From the result card to the lobby of the same room.
+func back_to_room() -> void:
+	if not racing:
+		return
+	racing = false
+	racer_leave()
+	main.on_net_leave(false)
+	send_here()
+	_enter_room()
+
+
+func send_here() -> void:
+	send({"t": "here", "map": main.route.id, "racing": racing})
+
+
+func _enter_room() -> void:
+	in_lobby = true
+	ui_open = true
+	if _map_wait <= 0.0:
+		main.selected_map = map if map != "" else main.route.id # the title shows the map this room races on
+	if map != "" and map != main.route.id and not loading:
+		loading = true
+		main.load_room_map(map)
+
+
+## The scene is back with a new map (main._ready).
+func map_loaded() -> void:
+	loading = false
+	send_here()
+	_enter_room() # the host may have picked yet another one
+	if not loading and not _start_msg.is_empty():
+		_on_msg(_start_msg)
 
 
 ## Leave the room / close the panel: reset local state and return the game to the title screen.
@@ -244,6 +296,8 @@ func leave(disconnected_status: String = "") -> void:
 	racing = false
 	in_lobby = false
 	ui_open = false
+	if code != "":
+		code_input = code # one click to come back
 	racer_leave()
 	close_socket()
 	if disconnected_status != "":
@@ -272,6 +326,10 @@ func tick(dt: float) -> void:
 			_open_socket()
 	_poll_socket()
 	rtc.poll(dt)
+	if _map_wait > 0.0:
+		_map_wait -= dt
+		if _map_wait <= 0.0:
+			_send_map()
 	if not racing:
 		return
 	send_t -= dt
@@ -285,7 +343,7 @@ func tick(dt: float) -> void:
 		ping_at = _now()
 		send({"t": "ping"})
 	traffic_t -= dt
-	if traffic_t <= 0.0 and not guest():
+	if traffic_t <= 0.0 and you == host:
 		traffic_t = 0.1
 		send_traffic()
 
@@ -304,12 +362,12 @@ func _poll_socket() -> void:
 				pending_action = ""
 				var nm := _pending_name if _pending_name != "" else name_val()
 				if a == "create":
-					send({"t": "create", "v": PROTO, "name": nm, "map": main.route.id})
+					send({"t": "create", "v": PROTO, "name": nm, "map": main.MAP_NAME(), "has": main.route.id})
 				elif a == "join":
 					var c := _pending_code if _pending_code != "" else code_input.strip_edges().to_upper()
-					send({"t": "join", "v": PROTO, "code": c, "name": nm})
+					send({"t": "join", "v": PROTO, "code": c, "name": nm, "has": main.route.id})
 				elif a == "rejoin":
-					send({"t": "join", "v": PROTO, "code": _pending_code, "name": nm})
+					send({"t": "join", "v": PROTO, "code": _pending_code, "name": nm, "has": main.route.id})
 		while ws != null and ws.get_ready_state() == WebSocketPeer.STATE_OPEN and ws.get_available_packet_count() > 0:
 			var sock := ws
 			var pkt := sock.get_packet()
@@ -390,6 +448,11 @@ func _poll_socket() -> void:
 
 func was_open_reset() -> void:
 	rtc.close_all()
+	loading = false
+	starting = false
+	map = ""
+	_map_wait = -1.0
+	_start_msg = {}
 	_last_at.clear()
 	ws = null
 	connected = false
@@ -454,37 +517,39 @@ func _on_msg(m: Dictionary, now := _now()) -> void:
 	var t := String(m.get("t", ""))
 	if (t == "s" or t == "tr") and _stale(m):
 		return
+	if (t == "bump" or t == "th") and m.has("k"):
+		var hit := "%s %d" % [m.get("id", ""), int(m["k"])]
+		if _seen_hits.has(hit):
+			return
+		_seen_hits[hit] = true
 	if t == "room":
 		var mp := String(m.get("map", "")) if m.get("map", null) != null else ""
 		if mp != "" and not mp in Route.IDS:
 			leave("Room %s races on a map this version does not have. Reload the page, then join again." % String(m.get("code", "")))
 			ui_open = true
 			return
-		if mp != "" and main != null and mp != main.route.id:
-			leave()
-			ui_open = true
-			status = "Room %s races on %s. Loading that map…" % [String(m.get("code", "")), main.map_display_name(mp)]
-			main.load_map_online(mp, "join", String(m.get("code", "")), name_input)
-			return
-		if mp != "" and main != null and mp == main.route.id:
-			main.selected_map = mp # the title shows the map this room races on
 		code = String(m.get("code", ""))
 		you = String(m.get("you", ""))
 		host = String(m.get("host", ""))
 		players = m.get("players", [])
 		started = bool(m.get("started", false))
 		rtc.sync(players, you, m.get("ice", null))
+		map = mp
+		starting = bool(m.get("starting", false))
 		if racing and main != null and main.rivals != null:
 			# someone left mid-race: remove their ghost
 			main.rivals.drop_missing_net(players)
+			main.traffic.follow_host = guest()
+			if starting and mp != "" and mp != main.route.id:
+				back_to_room() # a new race on another map: go and load it
 		var i_am_in := false
 		for p in players:
 			if String(p.get("id", "")) == you:
 				i_am_in = true
 				break
 		if i_am_in and main != null and main.race_state == "title" and not racing:
-			in_lobby = true
-			ui_open = true
+			if not loading:
+				_enter_room()
 			if _rejoining:
 				_rejoining = false
 				status = "Reconnected to room %s." % code
@@ -508,6 +573,10 @@ func _on_msg(m: Dictionary, now := _now()) -> void:
 				break
 		if not in_room:
 			return
+		if loading or (map != "" and main != null and map != main.route.id):
+			_start_msg = m
+			return
+		_start_msg = {}
 		var seed_val := int(m.get("seed", 786)) & 0x7fffffff
 		start_online(players, seed_val)
 	elif t == "pong":
@@ -544,15 +613,15 @@ func _on_msg(m: Dictionary, now := _now()) -> void:
 # ============================================================ outgoing protocol
 
 func start_online(list: Array, seed_val: int) -> void:
-	if racing and main != null and (main.race_state == "countdown" or main.race_state == "race"):
-		return # ignore duplicate starts mid-race
 	racing = true
+	send_here()
 	in_lobby = false
 	ui_open = false
 	send_t = 0.0
 	traffic_t = 0.0
 	traffic_n = 0
 	_best_off.clear()
+	_seen_hits.clear()
 	if main != null:
 		main.start_online_race(list.duplicate(true), seed_val)
 
@@ -584,10 +653,19 @@ func send_state(standing := false) -> void:
 	send_stream(msg, standing) # a lost "I stopped" is never repeated: send it both ways
 
 
+## A hit must arrive, and soon: straight to the player and through the relay. Whichever comes second is ignored.
+func _send_hit(to_id: String, m: Dictionary) -> void:
+	_hits += 1
+	m["k"] = _hits
+	m["to"] = to_id
+	rtc.to(to_id, m)
+	send(m)
+
+
 func send_bump(to_id: String, x: float, z: float) -> void:
 	if to_id == "":
 		return
-	send({"t": "bump", "to": to_id, "x": snappedf(x, 0.01), "z": snappedf(z, 0.01)})
+	_send_hit(to_id, {"t": "bump", "x": snappedf(x, 0.01), "z": snappedf(z, 0.01)})
 
 
 func traffic_hit(e) -> void:
@@ -605,7 +683,7 @@ func traffic_hit(e) -> void:
 	}
 	if e.pull > 0.0:
 		st["pull"] = snappedf(e.pull, 0.01)
-	send({"t": "th", "to": host, "i": idx, "e": st})
+	_send_hit(host, {"t": "th", "i": idx, "e": st})
 
 
 func send_traffic() -> void:

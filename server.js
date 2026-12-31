@@ -171,20 +171,38 @@ function leaveRoom(client) {
   client.room = null;
   if (!room.players.has(client.id)) return;
   room.players.delete(client.id);
-  if (room.players.size === 0) { rooms.delete(room.code); return; }
+  if (room.players.size === 0) { // keep the code for a while: a reload or a dropped connection can come back to it
+    clearTimeout(room.wait); room.wait = null;
+    room.empty = setTimeout(() => rooms.delete(room.code), 600e3).unref();
+    return;
+  }
   if (room.hostId === client.id) room.hostId = room.players.keys().next().value;
   room.started = false;
-  broadcastRoom(room);
+  if (room.wait && everyoneReady(room)) startRoom(room); else broadcastRoom(room);
 }
 function sanitizeName(n) { return String(n || '').toUpperCase().replace(/[^A-Z0-9 _-]/g, '').trim().slice(0, 10) || 'PLAYER'; }
 function roomMsg(room, forClient) {
   return {
-    t: 'room', code: room.code, you: forClient ? forClient.id : null, host: room.hostId, map: room.map, started: room.started, ice: ice || undefined,
-    players: [...room.players.values()].map((c) => ({ id: c.id, name: c.name })),
+    t: 'room', code: room.code, you: forClient ? forClient.id : null, host: room.hostId, map: room.map, started: room.started, starting: !!room.wait, ice: ice || undefined,
+    players: [...room.players.values()].map((c) => ({ id: c.id, name: c.name, racing: !!c.racing, ready: isReady(room, c) })),
   };
 }
 function broadcastRoom(room) {
   for (const c of room.players.values()) sendJSON(c, roomMsg(room, c));
+}
+
+const mapName = (m) => (typeof m === 'string' && /^[a-z]{1,16}$/.test(m) ? m : null);
+const isReady = (room, c) => room.v === 0 || c.map === room.map; // has the room's map loaded (the old game never says)
+const everyoneReady = (room) => [...room.players.values()].every((c) => isReady(room, c));
+function startRoom(room) {
+  clearTimeout(room.wait); room.wait = null;
+  room.started = true; room.startedAt = Date.now();
+  for (const c of room.players.values()) c.racing = true;
+  broadcastRoom(room);
+  const players = [...room.players.values()].map((c) => ({ id: c.id, name: c.name }));
+  const seed = crypto.randomBytes(4).readUInt32BE(0); // same fresh traffic layout for the host and every guest
+  for (const c of room.players.values()) sendJSON(c, { t: 'start', players, seed });
+  console.log(`[room ${room.code}] race started with ${players.length} player(s)`);
 }
 
 /* ---------- how each player's links and frame rate are doing, one line every few seconds ---------- */
@@ -212,9 +230,9 @@ function handleMessage(client, m) {
   if (m.t === 'create') {
     leaveRoom(client);
     client.name = sanitizeName(m.name);
-    const room = { code: newCode(), hostId: client.id, map: typeof m.map === 'string' && /^[a-z]{1,16}$/.test(m.map) ? m.map : null, v, started: false, players: new Map() };
+    const room = { code: newCode(), hostId: client.id, map: mapName(m.map), v, started: false, players: new Map() };
     rooms.set(room.code, room);
-    client.room = room;
+    client.room = room; client.map = mapName(m.has); client.racing = false;
     room.players.set(client.id, client);
     broadcastRoom(room);
     console.log(`[room ${room.code}] created by ${client.name}`);
@@ -230,18 +248,27 @@ function handleMessage(client, m) {
     if (room.players.size >= MAX_PLAYERS) { sendJSON(client, { t: 'error', msg: 'Room is full (8 players max).' }); return; }
     leaveRoom(client);
     client.name = sanitizeName(m.name);
-    client.room = room;
+    client.room = room; client.map = mapName(m.has); client.racing = false;
+    if (room.players.size === 0) { clearTimeout(room.empty); room.hostId = client.id; }
     room.players.set(client.id, client);
     broadcastRoom(room);
     console.log(`[room ${room.code}] ${client.name} joined (${room.players.size} players)`);
   } else if (m.t === 'start') {
     const room = client.room;
-    if (!room || room.hostId !== client.id) return;
-    room.started = true;
-    const players = [...room.players.values()].map((c) => ({ id: c.id, name: c.name }));
-    const seed = crypto.randomBytes(4).readUInt32BE(0); // same fresh traffic layout for the host and every guest
-    for (const c of room.players.values()) sendJSON(c, { t: 'start', players, seed });
-    console.log(`[room ${room.code}] race started with ${players.length} player(s)`);
+    if (!room || room.hostId !== client.id || room.wait || Date.now() - (room.startedAt || 0) < 3000) return;
+    if (everyoneReady(room)) { startRoom(room); return; }
+    room.wait = setTimeout(() => startRoom(room), 10e3); // a page in the background never loads: do not wait for ever
+    broadcastRoom(room);
+  } else if (m.t === 'map') { // the host picks where the room races next
+    const room = client.room, map = mapName(m.map);
+    if (!room || room.hostId !== client.id || !map || map === room.map) return;
+    room.map = map;
+    broadcastRoom(room);
+  } else if (m.t === 'here') { // in the lobby or in the race, with this map loaded
+    const room = client.room;
+    if (!room) return;
+    client.map = mapName(m.map); client.racing = !!m.racing;
+    if (room.wait && everyoneReady(room)) startRoom(room); else broadcastRoom(room);
   } else if (m.t === 's') {
     const room = client.room;
     if (!room) return;

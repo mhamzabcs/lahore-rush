@@ -118,11 +118,14 @@ func _input(event: InputEvent) -> void:
 		if main.race_state == "title" and net != null and net.ui_open and not net.racing:
 			_online_key(event, kc)
 			return
-		# online race: Esc leaves the room, M mutes, Enter on the result asks the host to start again
+		# online race: Esc leaves the room, M mutes; once finished, Esc and Enter go back to the room
 		if net != null and net.racing:
 			match kc:
 				KEY_ESCAPE:
-					net.leave()
+					if main.race_state == "finished" or main.race_state == "result":
+						net.back_to_room()
+					else:
+						net.leave()
 				KEY_M:
 					main.audio.toggle_mute()
 				KEY_ENTER, KEY_KP_ENTER:
@@ -163,8 +166,10 @@ func _online_key(event: InputEvent, kc: int) -> void:
 	if net.in_lobby:
 		if kc == KEY_ESCAPE or kc == KEY_O:
 			net.leave()
-		elif kc == KEY_TAB or kc == KEY_LEFT or kc == KEY_RIGHT or kc == KEY_UP or kc == KEY_DOWN:
-			_cycle_online_focus(-1 if (event.shift_pressed or kc == KEY_LEFT or kc == KEY_UP) else 1)
+		elif kc == KEY_LEFT or kc == KEY_RIGHT:
+			net.pick_map(Route.IDS[posmod(Route.IDS.find(main.selected_map) + (1 if kc == KEY_RIGHT else -1), Route.IDS.size())])
+		elif kc == KEY_TAB or kc == KEY_UP or kc == KEY_DOWN:
+			_cycle_online_focus(-1 if (event.shift_pressed or kc == KEY_UP) else 1)
 		elif kc == KEY_ENTER or kc == KEY_KP_ENTER:
 			# guests wait for the host: Enter only starts the race for the host (web Enter handler)
 			if net.you == net.host:
@@ -282,6 +287,9 @@ func _gui_input(event: InputEvent) -> void:
 							return
 						_activate_online()
 						return
+				for map_id in _map_rects:
+					if net.in_lobby and (_map_rects[map_id] as Rect2).has_point(pos):
+						net.pick_map(map_id) # the host's choice; nothing happens for the others
 				return
 			if _online_btn_rect.has_point(pos):
 				if net != null:
@@ -815,8 +823,15 @@ func _draw_rich_center(cx: float, y: float, lines: Array, font: Font, size: int,
 
 func _online_status_text(net) -> String:
 	if net.in_lobby:
+		if net.loading:
+			return "Loading **%s**…" % main.map_display_name(net.map)
+		if net.starting:
+			return "Starting as soon as everyone has loaded the map…"
 		if net.you == net.host:
-			return "Press **ENTER** (or Start Race) when everyone has joined — code **%s** · max 8 players" % net.code
+			for p in net.players:
+				if String(p.get("id", "")) != net.you and p.get("racing", false):
+					return "**%s** is still in the last race — wait, or press **ENTER** to start a new one for everyone" % p.get("name", "")
+			return "Press **ENTER** (or Start Race) when everyone has joined, **LEFT / RIGHT** (or click) to change the map — code **%s** · max 8 players" % net.code
 		return "Waiting for the host to start the race…"
 	return net.status
 
@@ -855,6 +870,10 @@ func _online_layout(net, panel_w: float) -> Dictionary:
 				label += " *"
 			if String(p.get("id", "")) == net.you:
 				label += " (YOU)"
+			elif p.get("racing", false):
+				label += " · IN RACE"
+			elif not p.get("ready", true):
+				label += " · LOADING MAP"
 			elif net.rtc.enabled:
 				label += " · " + net.link_text(String(p.get("id", "")))
 			var dot := 0.85 * float(fs_p)
@@ -1278,12 +1297,6 @@ func _draw_result() -> void:
 		draw_line(Vector2(t_x0 + 0.9 * vmin, ry + trow_h), Vector2(t_x0 + table_w - 0.9 * vmin, ry + trow_h), Color(1, 1, 1, 0.07), 1.0)
 	y += table_h + 2.4 * vmin
 	if online:
-		# online: no solo restart prompt; host can restart via the relay, guests wait (web #res-online-hint)
-		var hint := ("ENTER — RACE AGAIN" if net.you == net.host else "WAITING FOR HOST") + "  ·  ESC — LEAVE ROOM"
-		var hs := int(round(clampf(1.45 * vmin, 11.0, 16.0)))
-		var hw := _spaced_w(_font, hint, hs, 0.22)
-		var hy := y + start_h * 0.5
-		_spaced(_font, cx, hy + float(hs) * 0.35, hint, hs, DIM, 0.22, 1)
-		_res_start_rect = Rect2(cx - hw * 0.5 - 1.0 * vmin, y, hw + 2.0 * vmin, start_h)
+		_res_start_rect = _draw_prompt(cx, y, start_h, "ENTER", "BACK TO ROOM", start_s, kbd_s, _blink())
 	else:
 		_res_start_rect = _draw_prompt(cx, y, start_h, "ENTER", "TO RACE AGAIN", start_s, kbd_s, _blink())

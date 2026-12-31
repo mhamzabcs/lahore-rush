@@ -117,8 +117,11 @@ A new map needs an entry in the exporter and its id in `Route.IDS`.
   10 Hz (all every second), guests follow it (`followHost`), traffic hits are reported to the host
   (`th`), solid bump impulses go to the hit driver (`bump`). Live online rank/ahead/behind with
   room size (`POSITION n OF N`, HUD `/N`), online finish rank + live result standings table
-  (`BEST —`, host `ENTER — RACE AGAIN`, guest `WAITING FOR HOST · ESC — LEAVE ROOM`); P/R/pause
-  disabled online, Esc leaves the room back to the title. Relay URL defaults to
+  (`BEST —`, `ENTER BACK TO ROOM`); P/R/pause disabled online, Esc mid-race leaves the room.
+  The room stays: after a race everyone goes back to its lobby, where the host can pick another map
+  (Left/Right or a click) and start again. The connection is kept while the scene reloads with the new
+  map (`main.load_room_map`), the start waits up to 10 s for whoever is still loading, and an empty room
+  keeps its code for 10 minutes. Relay URL defaults to
   `ws://localhost:8080` (`LR_SERVER` env overrides). `tests/net_test.gd` covers the game-level
   online race plus a real relay integration (spawns `node server.js`, two clients, typing/join via
   the title UI).

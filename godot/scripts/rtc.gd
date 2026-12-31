@@ -1,7 +1,8 @@
 extends RefCounted
-## Direct links between the browsers in a room (WebRTC), set up through the relay. Only the constant
-## streams go this way: car states and the host's traffic, unordered and never resent, so a lost packet
-## does not hold up the next one. Whoever has no working link keeps getting them through the relay.
+## Direct links between the browsers in a room (WebRTC), set up through the relay. Car states and the
+## host's traffic go this way, unordered and never resent, so a lost packet does not hold up the next one.
+## Hits go both ways: here to be quick, through the relay so that none is lost.
+## Whoever has no working link keeps getting everything through the relay.
 
 # to find a direct route; the server may send its own list, with a relay for networks that block direct links
 const STUN := [{"urls": ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"]}]
@@ -193,7 +194,7 @@ func _on_packet(p: Link, m: Dictionary) -> void:
 		p.samples.append([trip, float(m.get("at", 0.0)) + trip * 0.5 - now])
 		if p.samples.size() > 10:
 			p.samples.pop_front()
-	elif t == "s" or (t == "tr" and p.id == net.host): # nobody checked these on the way: only what we expect
+	elif t in ["s", "bump", "th"] or (t == "tr" and p.id == net.host): # nobody checked these on the way: only what we expect
 		m["id"] = p.id
 		net._on_msg(m, now)
 
@@ -257,10 +258,15 @@ func cast(m: Dictionary) -> bool:
 		var id := String(pl.get("id", ""))
 		if id == net.you:
 			continue
-		var l := pick(id)
-		if l != null:
-			for part in parts:
-				_put(l, part)
-		else:
-			all = false
+		for part in parts:
+			if not to(id, part):
+				all = false
 	return all
+
+
+## Sends to one player on their quickest link. False if there is none.
+func to(id: String, m: Dictionary) -> bool:
+	var l := pick(id)
+	if l != null:
+		_put(l, m)
+	return l != null

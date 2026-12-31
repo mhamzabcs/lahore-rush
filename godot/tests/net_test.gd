@@ -122,6 +122,7 @@ class StubRivals:
 
 
 class StubTraffic:
+	var follow_host := false
 	var vehicles: Array = []
 	var host_calls: Array = []
 	var hit_calls: Array = []
@@ -137,7 +138,7 @@ class StubMain extends Node:
 	var race_state := "title"
 	var map_id := "rahbar"
 	var selected_map := ""
-	var online_load: Array = []
+	var online_load := ""
 	var route: StubRoute
 	var car: StubCar
 	var rivals: StubRivals
@@ -158,8 +159,8 @@ class StubMain extends Node:
 	func MAP_NAME() -> String:
 		return map_id
 
-	func load_map_online(id: String, action: String, code: String, player: String) -> void:
-		online_load = [id, action, code, player]
+	func load_room_map(id: String) -> void:
+		online_load = id
 
 	func map_display_name(id: String) -> String:
 		return "OLD CITY" if id == "city" else "GULBERG → DHA RAHBAR"
@@ -186,9 +187,13 @@ func _make_net(stub: StubMain) -> Node:
 
 
 func _wait_until(cond: Callable, max_frames := 900) -> bool:
-	for i in max_frames:
+	# frames run faster than real time here, but the server does not: allow both
+	var end := Time.get_ticks_msec() + 5000
+	var i := 0
+	while i < max_frames or Time.get_ticks_msec() < end:
 		if cond.call():
 			return true
+		i += 1
 		await process_frame
 	return bool(cond.call())
 
@@ -397,6 +402,29 @@ func _test_map_loads(city_code: String) -> void:
 	ok = await _wait_until(in_room.bind("city"))
 	_check(ok and current_scene.net.code == city_code and current_scene.net.players.size() == 2, "joining a room on another map loads it and lands in that lobby")
 	current_scene.net.leave()
+	# a race, the result card, back to the room, another map, another race: one connection all along
+	current_scene.net.create_room()
+	await _wait_until(in_room.bind("city"))
+	var net = current_scene.net
+	var room: String = net.code
+	net.send_start()
+	await _wait_until(func(): return current_scene.race_state == "countdown")
+	current_scene.race_state = "result"
+	await _key(KEY_ENTER)
+	_check(current_scene.race_state == "title" and net.in_lobby and net.code == room, "Enter on the result card goes back to the same room")
+	await _key(KEY_LEFT)
+	ok = await _wait_until(in_room.bind("rahbar"))
+	_check(ok and current_scene.net == net and net.code == room and not net.loading, "Left in the lobby changes the room's map without leaving it")
+	var again := Time.get_ticks_msec() + 3100 # the server takes no second start right after the first
+	await _wait_until(func(): return Time.get_ticks_msec() > again)
+	await _key(KEY_ENTER)
+	ok = await _wait_until(func(): return current_scene.race_state == "countdown")
+	_check(ok and current_scene.online_active(), "and the host starts the next race there")
+	net.leave()
+	net.join_room()
+	ok = await _wait_until(func(): return net.in_lobby)
+	_check(ok and net.code == room and net.you == net.host, "an empty room can be joined again with its code")
+	net.leave()
 	current_scene.selected_map = "rahbar"
 	unload_current_scene()
 	await _frames(4)
@@ -507,8 +535,30 @@ func _test_relay() -> void:
 	n5.name_input = "ERIN"
 	n5.code_input = other_code
 	n5.join_room()
-	ok = await _wait_until(func(): return n5.status.contains("races on"), 600)
-	_check(ok and not n5.in_lobby and st5.online_load == ["city", "join", other_code, "ERIN"], "joining a room on another map loads that map, then joins (%s)" % n5.status)
+	ok = await _wait_until(func(): return n4.players.size() == 2 and n5.loading, 600)
+	_check(ok and st5.online_load == "city" and n5.loading and not n4.players[1].ready, "joining a room on another map loads that map; the host sees who is not ready")
+	n4.send_start()
+	ok = await _wait_until(func(): return n5.starting, 600)
+	_check(ok and st4.starts.is_empty(), "the start waits for the one who is loading")
+	st5.route.id = "city" # loaded
+	n5.map_loaded()
+	ok = await _wait_until(func(): return st4.starts.size() == 1 and st5.starts.size() == 1, 600)
+	_check(ok and n5.guest() and not n4.guest(), "and comes once they are ready")
+	n4.back_to_room()
+	ok = await _wait_until(func(): return not n5.guest(), 600)
+	_check(ok and n4.in_lobby and n5.racing and n5.players.size() == 2, "host back in the room early: the others race on, with traffic of their own")
+	n5.back_to_room()
+	n4.pick_map("plains")
+	ok = await _wait_until(func(): return st5.online_load == "plains" and n4.loading, 600)
+	st4.route.id = "plains"
+	n4.map_loaded()
+	_check(ok and n5.in_lobby and n5.code == other_code, "same room after the race, and the host's new map reaches everyone")
+	n5.pick_map("rahbar")
+	_check(n5._map_wait < 0.0, "a guest cannot change the map")
+	n4.pick_map("city")
+	await _wait_until(func(): return n4.loading, 600)
+	st4.route.id = "city"
+	n4.map_loaded()
 	n5.leave()
 	await _test_map_loads(other_code)
 	await _frames(4)
@@ -593,6 +643,15 @@ func _test_relay() -> void:
 	n1.send_bump(n2.you, 1.5, -2.5)
 	ok = await _wait_until(func(): return st2.bumps.size() >= 1, 600)
 	_check(ok and st2.bumps[0].id == n1.you and absf(st2.bumps[0].x - 1.5) < 0.01 and absf(st2.bumps[0].z + 2.5) < 0.01, "bump relayed to the target player")
+	# hits come twice, over the live link and through the relay: count each once, whichever is first
+	var live = n2.rtc.Link.new()
+	live.id = n1.you
+	n2.rtc._on_packet(live, {"t": "bump", "k": n1._hits, "x": 1.5, "z": -2.5})
+	_check(st2.bumps.size() == 1, "the second copy of a bump is ignored")
+	n2.rtc._on_packet(live, {"t": "bump", "k": n1._hits + 1, "x": 3.0, "z": 0.0})
+	n1.send_bump(n2.you, 3.0, 0.0)
+	await _frames(30)
+	_check(st2.bumps.size() == 2 and st2.bumps[1].id == n1.you, "a bump over the live link counts at once, its relay copy does not")
 
 	# traffic snapshot (host -> guest)
 	var veh := StubVeh.new()

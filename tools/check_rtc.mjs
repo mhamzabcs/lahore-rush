@@ -21,7 +21,7 @@ const HOOK = `(() => {
   const send = WebSocket.prototype.send;
   WebSocket.prototype.send = function (d) { const t = type(d); if (block && t === 'rtc') return; S.ws[t] = (S.ws[t] || 0) + 1; return send.call(this, d); };
   const WS = window.WebSocket;
-  window.WebSocket = class extends WS { constructor(...a) { super(...a); this.addEventListener('message', (e) => { if (typeof e.data !== 'string') return; const m = JSON.parse(e.data); if (m.t === 'room') { S.code = m.code; S.n = m.players.length; } if (m.t === 'start') S.start++; }); } };
+  window.WebSocket = class extends WS { constructor(...a) { super(...a); this.addEventListener('message', (e) => { if (typeof e.data !== 'string') return; const m = JSON.parse(e.data); if (m.t === 'room') { S.code = m.code; S.map = m.map; S.n = m.players.length; } if (m.t === 'start') S.start++; }); } };
   const PC = window.RTCPeerConnection;
   window.RTCPeerConnection = class extends PC { constructor(c) { super(location.hash === '#relay' ? { ...c, iceTransportPolicy: 'relay' } : c); S.ice = c.iceServers; S.pcs.push(this); } createDataChannel(l, o) { S.opts = { ordered: o.ordered, maxRetransmits: o.maxRetransmits, negotiated: o.negotiated }; const c = super.createDataChannel(l, o); c.addEventListener('message', async (e) => { const t = type(e.data instanceof Blob ? await e.data.arrayBuffer() : e.data); S.dcIn[t] = (S.dcIn[t] || 0) + 1; }); return c; } };
   const ds = RTCDataChannel.prototype.send;
@@ -79,8 +79,12 @@ try {
   console.log('       channel', await a.js('JSON.stringify(__s.opts)'));
   check(await a.js("__s.ice.some((x) => x.credential && String(x.urls).includes('turn:'))"), 'browser got the relay and its password from our server');
   if (process.env.SHOTS) await a.shot(process.env.SHOTS + '/lobby.png');
-  await a.key('Enter', 13);
-  check(await b.until('__s.start'), 'race starts'); await wait(5000);
+  const t0 = Date.now(), links = await b.js('__s.pcs.length');
+  await a.key('ArrowRight', 39);
+  await a.until("__s.map !== 'rahbar'"); await a.key('Enter', 13); // at once: the start waits for whoever is still loading
+  check(await b.until('__s.start', 25000) && await a.js('__s.start'), `host changes the map, both load it, race starts (${Date.now() - t0} ms)`);
+  check(await b.js('__s.pcs.length') === links && await b.js('__s.map') === 'city', 'same room, same links');
+  await wait(5000);
   if (process.env.SHOTS) await a.shot(process.env.SHOTS + '/race.png');
   let [x, y] = await Promise.all([counts(a, 4000), counts(b, 4000)]);
   console.log('       4 s, host ', JSON.stringify(x), '\n       4 s, guest', JSON.stringify(y));
