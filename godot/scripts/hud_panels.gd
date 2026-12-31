@@ -183,6 +183,14 @@ func _draw() -> void:
 
 
 func _draw_panel_shades() -> void:
+	if main.route.plains: # a soft scrim smears a bright sky: small solid labels instead
+		var u := maxf(_vmin, 6.0) # the text stops shrinking here too
+		var col := Color(0.09, 0.075, 0.15, 0.86)
+		var lean := 2.4 * u
+		var mid := _vp.x * 0.5
+		for q in [[0.0, 30.0 * u, 0.0, 10.8 * u], [_vp.x - 23.0 * u, _vp.x + lean, 0.0, 10.8 * u], [mid - 9.5 * u, mid + 14.0 * u, 1.2 * u, 6.8 * u]]:
+			draw_colored_polygon(PackedVector2Array([Vector2(q[0], q[2]), Vector2(q[1], q[2]), Vector2(q[1] - lean, q[3]), Vector2(q[0] - (lean if q[0] > 0.0 else 0.0), q[3])]), col)
+		return
 	var h := 26.0 * _vmin
 	var wl := 56.0 * _vmin
 	draw_texture_rect(_shade_left, Rect2(0.0, 0.0, wl, h), false)

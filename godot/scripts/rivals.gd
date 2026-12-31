@@ -268,7 +268,7 @@ func _make_racer_visual(r: Racer) -> Node3D:
 	# racing number: first two digits of the plate, or the grid slot for an online racer
 	var digits := r.plate.get_slice(" ", 1)
 	var number := int(digits.left(2)) if digits.length() >= 2 else 11 * (r.paint + 1)
-	RaceCar.dress(mi, RaceCar.body_mats(r.color, clampi(number, 10, 99), 0.10 + 0.04 * float(r.idx % 4)))
+	RaceCar.dress(mi, RaceCar.body_mats(r.color, clampi(number, 10, 99), 0.0 if RaceCar.clean else 0.10 + 0.04 * float(r.idx % 4)))
 	holder.add_child(mi)
 	r.flames = RaceCar.add_flames(body)
 	r.flames.position = holder.position # back down to road level

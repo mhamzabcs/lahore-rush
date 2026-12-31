@@ -9,6 +9,7 @@ const DARK := Color(0.072, 0.072, 0.080)
 
 const FLAME_POOL := Color(0.26, 0.04, 0.14) # pink light on the road under the nitro flames
 
+static var clean := false # daylight maps: flat, glossy paint, marked only by crashes. Set by main before any car is built
 static var _meshes := {}
 static var _wheel_mats := {}
 static var _glass: StandardMaterial3D
@@ -94,6 +95,11 @@ static func body_mats(color: Color, number: int, damage: float) -> Dictionary:
 	var body := paint(color, 0.42, 0.30, 1.0, 0.08, number, true, damage)
 	if color.get_luminance() > 0.45: # white stripe and number would vanish on light paint
 		body.set_shader_parameter("livery_color", Color(0.05, 0.05, 0.06))
+	if clean:
+		body.set_shader_parameter("metallic", 0.0)
+		for m: ShaderMaterial in [body, dark, chrome]:
+			for k in ["clean_scratch", "scratch_normal_strength", "grime_strength", "bead_strength", "flake_strength"]:
+				m.set_shader_parameter(k, 0.0)
 	return {
 		"paint": body, "dark": dark, "chrome": chrome, "glass": _glass,
 		"ledF": emit(Color(0.76, 0.9, 1.0), 4.6),

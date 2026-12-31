@@ -32,6 +32,13 @@ const TRAFFIC_DEFS := {
 		]},
 }
 
+# Open Plains paints by kind and variant: strong colours that read against the dark road at speed
+const PLAINS_PAINT := {
+	"car": ["#e8543a", "#f1e6cf", "#2f9a94", "#f0b531", "#7fb4d6", "#d9793a", "#6484d6"],
+	"truck": ["#2f9a94", "#e8543a", "#f0b531"],
+	"bus": ["#d9793a", "#6484d6"],
+}
+
 signal player_hit(world_pos: Vector3, power: float, dir: Vector3)
 signal player_traffic_hit(e) # online guest: tell the host we hit traffic car `e` (web net.trafficHit)
 
@@ -116,7 +123,7 @@ func _ready() -> void:
 	_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_shadow_mat.albedo_texture = JRUtil.make_radial_tex(32, 1.6)
-	_shadow_mat.albedo_color = Color(0.0, 0.0, 0.0, 0.55)
+	_shadow_mat.albedo_color = Color(0.08, 0.05, 0.18, 0.6) if route.plains else Color(0.0, 0.0, 0.0, 0.55)
 	_shadow_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 
@@ -244,7 +251,10 @@ func _variant_materials(kind: String, vi: int) -> Array:
 	var out: Array = []
 	for si in mesh.get_surface_count():
 		out.append(by_name[mesh.surface_get_material(si).resource_name])
-	if route.plains: # plain vans and coaches: no painted panels, destination boards or local plates
+	if route.plains:
+		body_mat.set_shader_parameter("color1", Color(PLAINS_PAINT[kind][vi]).srgb_to_linear())
+		body_mat.set_shader_parameter("dirt_amount", 0.0)
+		# plain vans and coaches: no painted panels, destination boards or local plates
 		body_mat.set_shader_parameter("atlas", _flat_tex(c2))
 		body_mat.set_shader_parameter("plates", _flat_tex(Color(0.82, 0.82, 0.78)))
 	_variant_mats[key] = out
@@ -310,7 +320,7 @@ func _make_vehicle_node(kind: String, vi: int) -> Node3D:
 	var node := Node3D.new()
 	var mi := MeshInstance3D.new()
 	var box_truck: bool = route.plains and kind == "truck"
-	mi.mesh = _box_truck(Color(def.variants[vi].color)) if box_truck else mesh
+	mi.mesh = _box_truck(Color(PLAINS_PAINT.truck[vi])) if box_truck else mesh
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if route.plains else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var mats := [] if box_truck else _variant_materials(kind, vi)
 	for si in mats.size():

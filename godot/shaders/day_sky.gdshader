@@ -4,10 +4,10 @@ shader_type sky;
 
 global uniform float cloud_time;
 uniform sampler2D cloud_tex : filter_linear_mipmap, repeat_enable;
-uniform vec3 zenith_color : source_color = vec3(0.40, 0.62, 0.72);
+uniform vec3 zenith_color : source_color = vec3(0.36, 0.64, 0.78);
 uniform vec3 horizon_color : source_color = vec3(0.95, 0.87, 0.70); // same colour as the fog
-uniform vec3 cloud_color : source_color = vec3(0.98, 0.93, 0.82);
-uniform vec3 cloud_shade : source_color = vec3(0.84, 0.72, 0.64);
+uniform vec3 cloud_color : source_color = vec3(1.0, 0.96, 0.87);
+uniform vec3 cloud_shade : source_color = vec3(0.93, 0.80, 0.80);
 uniform vec3 ground_color : source_color = vec3(0.50, 0.48, 0.24);
 uniform vec3 sun_dir = vec3(0.4, 0.5, 0.7);
 
@@ -28,11 +28,11 @@ void sky() {
 			float n2 = texture(cloud_tex, uv * 0.21 + cloud_time * vec2(0.0016, 0.0009)).r;
 			float d = n * 0.72 + n2 * 0.28;
 			float show = smoothstep(0.03, 0.14, h);
-			col = mix(col, cloud_shade, smoothstep(0.535, 0.550, d) * show * 0.55);
-			col = mix(col, cloud_color, smoothstep(0.585, 0.600, d) * show);
+			col = mix(col, cloud_shade, smoothstep(0.560, 0.572, d) * show * 0.75);
+			col = mix(col, cloud_color, smoothstep(0.590, 0.602, d) * show);
 			float m = dot(EYEDIR, sun_dir);
-			col = mix(col, vec3(1.0, 0.95, 0.80), smoothstep(0.90, 1.0, m) * 0.45);
-			col = mix(col, vec3(1.25, 1.18, 0.98), smoothstep(0.99840, 0.99865, m));
+			col = mix(col, vec3(1.0, 0.95, 0.80), smoothstep(0.90, 1.0, m) * 0.40);
+			col = mix(col, vec3(1.25, 1.18, 0.98), smoothstep(0.9964, 0.9967, m));
 		}
 		float az = atan(EYEDIR.z, EYEDIR.x);
 		float far_top = 0.030 + 0.050 * ridge(az, 1.7);

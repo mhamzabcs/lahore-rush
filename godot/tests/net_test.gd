@@ -301,6 +301,7 @@ func _test_game_online() -> void:
 	_check(main.ahead.fin == false and main.behind.fin == false, "drivers still racing are not marked FIN")
 	# OVERTAKEN when both are ahead (uses room size in the callout)
 	main.callouts.clear()
+	main.overtaken_call_t = -9.0 # an earlier one, moments ago on the real clock, would hold this one back
 	rivals.apply_net_state("p3", car.road_s + 30.0, 6.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0)
 	await _frames(4)
 	var saw_overtaken := false

@@ -9,7 +9,9 @@ const TILE := 16 # cells per side of one terrain mesh
 const REACH := 620.0 # terrain ends here, inside the haze
 const HILL_FROM := 55.0 # flat this far from the road, so nothing rises inside the fence
 const HAZE := Color(0.95, 0.87, 0.70)
-const SUN_ANGLES := Vector3(-34.0, 200.0, 0.0)
+const SHADE := Color(0.70, 0.62, 0.92) # light in the shadows: lavender against the warm sun
+const SUN_ANGLES := Vector3(-38.0, 112.0, 0.0) # light from the left, a little behind: cars ahead show lit paint
+const DISC_ANGLES := Vector3(-17.0, 34.0, 0.0) # the disc is drawn further round, where the driver sees it
 
 var _noise_tex: ImageTexture
 var _hills := FastNoiseLite.new()
@@ -19,12 +21,11 @@ static func make_sun() -> DirectionalLight3D:
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
 	sun.light_color = Color(1.0, 0.92, 0.76)
-	sun.light_energy = 1.25
+	sun.light_energy = 1.3
 	sun.rotation_degrees = SUN_ANGLES
 	# the browser renderer draws a shadowed light in a second pass that burns out the colours; vehicles
 	# keep their soft contact shadow there
 	sun.shadow_enabled = RenderingServer.get_current_rendering_method() != "gl_compatibility"
-	sun.shadow_opacity = 0.8
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = 130.0
 	return sun
@@ -35,7 +36,7 @@ static func make_environment(cloud_tex: Texture2D) -> WorldEnvironment:
 	mat.shader = load("res://shaders/day_sky.gdshader")
 	mat.set_shader_parameter("cloud_tex", cloud_tex)
 	mat.set_shader_parameter("horizon_color", HAZE)
-	mat.set_shader_parameter("sun_dir", Basis.from_euler(SUN_ANGLES * (PI / 180.0)).z)
+	mat.set_shader_parameter("sun_dir", Basis.from_euler(DISC_ANGLES * (PI / 180.0)).z)
 	var sky := Sky.new()
 	sky.sky_material = mat
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
@@ -43,8 +44,9 @@ static func make_environment(cloud_tex: Texture2D) -> WorldEnvironment:
 	var env := Environment.new()
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_energy = 0.75
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = SHADE
+	env.ambient_light_energy = 0.72
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR # keeps the flat colours as picked
 	env.fog_enabled = true
@@ -100,7 +102,7 @@ func _make_materials() -> void:
 
 func _build_road() -> void:
 	var rh := route.road_half
-	_add_ribbons([[-rh, rh, 0.0, false]], _flat(Color(0.215, 0.205, 0.255)), "RoadAsphalt")
+	_add_ribbons([[-rh, rh, 0.0, false]], _flat(Color(0.225, 0.208, 0.270)), "RoadAsphalt")
 	# gravel shoulder, just above the grass
 	_add_ribbons([[rh, rh + 1.3, -0.02, false], [-rh - 1.3, -rh, -0.02, false]], _flat(Color(0.66, 0.58, 0.42)), "Shoulder")
 

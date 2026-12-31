@@ -126,6 +126,7 @@ func _ready() -> void:
 		root_vp.size_changed.connect(_on_viewport_size_changed)
 	_apply_render_scale()
 	route = Route.load_map(selected_map)
+	load("res://scripts/race_car.gd").clean = route.plains
 	_build_environment()
 	_build_moon()
 	_build_city()
@@ -458,7 +459,7 @@ func _build_car() -> void:
 	car.reset_on_route(START_S, START_D)
 	world.target = car
 	if route.plains: # daylight: no headlight throw or tail-lamp wash on the road
-		for n in ["Headlight", "HeadlightBeam", "TailPool"]:
+		for n in ["Headlight", "HeadlightBeam", "TailPool", "BodyFill", "GroundBounce"]:
 			car.get_node("Visual/" + n).visible = false
 	car.shift_engaged.connect(func(up: bool, gear: int) -> void: audio.shift_engage(up, gear))
 	car.landed.connect(func(impact: float) -> void: audio.land(impact))

@@ -8,6 +8,7 @@ render_mode cull_back, specular_schlick_ggx;
 uniform sampler2D atlas : source_color, filter_linear_mipmap, repeat_disable;
 uniform vec3 color1 = vec3(0.3, 0.03, 0.02);
 uniform vec3 color2 = vec3(0.6, 0.2, 0.02);
+uniform float dirt_amount = 1.0; // 0 on daylight maps: flat, clean paint
 instance uniform float wheel_dist = 0.0;
 instance uniform int plate = 0; // row in plates.png
 uniform sampler2D plates : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
@@ -78,7 +79,7 @@ void fragment() {
 		// road spray up to knee height, thin rain streaks below the roof line, dust in between
 		float low = 1.0 - smoothstep(0.22, 0.95, v_p.y + (n - 0.5) * 0.5);
 		float streak = smoothstep(0.62, 0.90, noise3(vec3(v_p.x * 16.0, v_p.y * 0.8, v_p.z * 16.0))) * (1.0 - abs(v_on.y));
-		float dirt = clamp(low * 0.72 + streak * 0.22 + n * 0.10, 0.0, 0.85);
+		float dirt = clamp(low * 0.72 + streak * 0.22 + n * 0.10, 0.0, 0.85) * dirt_amount;
 		ALBEDO = mix(ALBEDO, vec3(0.062, 0.055, 0.048), dirt);
 		ROUGHNESS = mix(ROUGHNESS, 0.86, dirt);
 		METALLIC *= 1.0 - dirt;
