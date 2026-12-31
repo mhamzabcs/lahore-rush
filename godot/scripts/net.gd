@@ -10,6 +10,9 @@ const NET_COLORS := [
 	Color("b06aff"), Color("ff4fd0"), Color("9fe8ff"), Color("f2f6ff"),
 ]
 const MAX_PLAYERS := 8
+## Players only share a room when this matches (server.js checks). Raise it with every change to the
+## messages, the maps or the handling, so a tab left open on the old build cannot join the new one.
+const PROTO := 2
 const SEND_EVERY := 1.0 / 30.0
 const MAX_RETRIES := 3
 const RETRY_DELAY := 0.35
@@ -193,7 +196,18 @@ func connect_server(action: String) -> void:
 func create_room() -> void:
 	if main == null or main.race_state != "title":
 		return
+	if main.MAP_NAME() != main.route.id: # picked on the title screen, not loaded yet
+		main.load_map_online(main.MAP_NAME(), "create", "", name_input)
+		return
 	connect_server("create")
+
+
+## Carry on with a create / join after the room's map was loaded (main.load_map_online).
+func resume(action: String, code_s: String, player: String) -> void:
+	name_input = player
+	code_input = code_s
+	ui_open = true
+	connect_server(action)
 
 
 func join_room() -> void:
@@ -290,12 +304,12 @@ func _poll_socket() -> void:
 				pending_action = ""
 				var nm := _pending_name if _pending_name != "" else name_val()
 				if a == "create":
-					send({"t": "create", "name": nm, "map": main.MAP_NAME()})
+					send({"t": "create", "v": PROTO, "name": nm, "map": main.route.id})
 				elif a == "join":
 					var c := _pending_code if _pending_code != "" else code_input.strip_edges().to_upper()
-					send({"t": "join", "code": c, "name": nm})
+					send({"t": "join", "v": PROTO, "code": c, "name": nm})
 				elif a == "rejoin":
-					send({"t": "join", "code": _pending_code, "name": nm})
+					send({"t": "join", "v": PROTO, "code": _pending_code, "name": nm})
 		while ws != null and ws.get_ready_state() == WebSocketPeer.STATE_OPEN and ws.get_available_packet_count() > 0:
 			var sock := ws
 			var pkt := sock.get_packet()
@@ -442,13 +456,18 @@ func _on_msg(m: Dictionary, now := _now()) -> void:
 		return
 	if t == "room":
 		var mp := String(m.get("map", "")) if m.get("map", null) != null else ""
-		if mp != "" and main != null and mp != main.route.id and mp in Route.IDS:
-			var mname: String = main.map_display_name(mp)
+		if mp != "" and not mp in Route.IDS:
+			leave("Room %s races on a map this version does not have. Reload the page, then join again." % String(m.get("code", "")))
+			ui_open = true
+			return
+		if mp != "" and main != null and mp != main.route.id:
 			leave()
 			ui_open = true
-			status = "Room %s races on %s. Pick that map on the title screen, then join again." % [String(m.get("code", "")), mname]
-			status_kind = "error"
+			status = "Room %s races on %s. Loading that map…" % [String(m.get("code", "")), main.map_display_name(mp)]
+			main.load_map_online(mp, "join", String(m.get("code", "")), name_input)
 			return
+		if mp != "" and main != null and mp == main.route.id:
+			main.selected_map = mp # the title shows the map this room races on
 		code = String(m.get("code", ""))
 		you = String(m.get("you", ""))
 		host = String(m.get("host", ""))

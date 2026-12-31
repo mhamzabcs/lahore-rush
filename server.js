@@ -55,7 +55,10 @@ function serveWeb(name, req, res) {
 
 const server = http.createServer((req, res) => {
   const url = (req.url || '/').split('?')[0];
-  if (url === '/' || url === '/index.html') {
+  // the plain link opens the Godot game, so nobody lands in the old one by accident; that one is at /old/
+  if (url === '/play' || ((url === '/' || url === '/index.html') && fs.existsSync(path.join(WEB, 'index.html')))) {
+    res.writeHead(302, { Location: '/play/' }); res.end();
+  } else if (url === '/' || url === '/index.html' || url === '/old' || url === '/old/') {
     fs.stat(INDEX, (err, st) => {
       if (err) { res.writeHead(500); res.end('index.html not found next to server.js'); return; }
       try {
@@ -70,8 +73,7 @@ const server = http.createServer((req, res) => {
       res.writeHead(200, headers);
       res.end(body);
     });
-  } else if (url === '/play') { res.writeHead(302, { Location: '/play/' }); res.end(); }
-  else if (/^\/play\/(index[\w.]*)?$/.test(url)) serveWeb(url.slice(6) || 'index.html', req, res);
+  } else if (/^\/play\/(index[\w.]*)?$/.test(url)) serveWeb(url.slice(6) || 'index.html', req, res);
   else if (url === '/health') { res.writeHead(200); res.end('ok'); }
   else if (url === '/favicon.ico') { res.writeHead(204); res.end(); }
   else { res.writeHead(404); res.end('not found'); }
@@ -185,13 +187,32 @@ function broadcastRoom(room) {
   for (const c of room.players.values()) sendJSON(c, roomMsg(room, c));
 }
 
+/* ---------- how each player's links and frame rate are doing, one line every few seconds ---------- */
+const LOG = process.env.LR_LOG || path.join(__dirname, 'builds', 'net.log');
+const LOG_MAX = 5e6; // bytes; full = no more lines until the file is deleted
+function logLinks(client, m) {
+  const room = client.room, now = Date.now();
+  if (!room || now - (client.diagAt || 0) < 3000 || !Array.isArray(m.links)) return;
+  client.diagAt = now;
+  const text = (x, max) => String(x).replace(/[^\w /.-]/g, '').slice(0, max);
+  const n = (x) => (Number.isFinite(x) ? Math.round(x) : '?');
+  const links = m.links.slice(0, MAX_PLAYERS).map((l) => {
+    const other = room.players.get(l && l.id);
+    return other && ` | ${other.name} ${other.id}: ${l.live ? 'live' : 'SERVER'} now ${n(l.ms)} best ${n(l.best)} ms by ${text(l.route, 20)}, browser: ${text(l.web, 60)}, all: ${text(l.routes, 120)}`;
+  });
+  const line = `${new Date(now).toLocaleTimeString('en-GB')} ${room.code} ${client.name} ${client.id} ${m.racing ? 'race' : 'lobby'} ${n(m.fps)} fps, worst frame ${n(m.worst)} ms, server ${n(m.server)} ms${links.filter(Boolean).join('')}\n`;
+  fs.stat(LOG, (err, st) => { if (err || st.size < LOG_MAX) fs.appendFile(LOG, line, () => { }); });
+}
+
 /* ---------- protocol ---------- */
 function handleMessage(client, m) {
   if (!m || typeof m !== 'object') return;
+  // v: the game's PROTO (godot/scripts/net.gd). The old game and tabs from before it send none, so they count as 0.
+  const v = Number.isInteger(m.v) ? m.v : 0;
   if (m.t === 'create') {
     leaveRoom(client);
     client.name = sanitizeName(m.name);
-    const room = { code: newCode(), hostId: client.id, map: typeof m.map === 'string' && /^[a-z]{1,16}$/.test(m.map) ? m.map : null, started: false, players: new Map() };
+    const room = { code: newCode(), hostId: client.id, map: typeof m.map === 'string' && /^[a-z]{1,16}$/.test(m.map) ? m.map : null, v, started: false, players: new Map() };
     rooms.set(room.code, room);
     client.room = room;
     room.players.set(client.id, client);
@@ -201,6 +222,11 @@ function handleMessage(client, m) {
     const code = String(m.code || '').toUpperCase().trim();
     const room = rooms.get(code);
     if (!room) { sendJSON(client, { t: 'error', msg: 'Room ' + code + ' not found — check the code.' }); return; }
+    if (v !== room.v) { // other maps, physics or messages: their cars would drive sideways through ours
+      sendJSON(client, { t: 'error', msg: v < room.v ? `Room ${code} needs the new version of the game. Close this tab and open the link again.` : `Room ${code} was made in an older version of the game. Its host should close the tab, open the link again and make a new room.` });
+      console.log(`[room ${code}] refused ${sanitizeName(m.name)}: game version ${v}, room has ${room.v}`);
+      return;
+    }
     if (room.players.size >= MAX_PLAYERS) { sendJSON(client, { t: 'error', msg: 'Room is full (8 players max).' }); return; }
     leaveRoom(client);
     client.name = sanitizeName(m.name);
@@ -225,6 +251,8 @@ function handleMessage(client, m) {
     if (!room || (m.t === 'tr' && room.hostId !== client.id)) return; // only the host drives the traffic
     const out = { ...m, id: client.id };
     for (const c of room.players.values()) if (c !== client && (!m.to || c.id === m.to)) sendJSON(c, out);
+  } else if (m.t === 'diag') {
+    logLinks(client, m);
   } else if (m.t === 'ping') {
     sendJSON(client, { t: 'pong' });
   }
@@ -238,7 +266,7 @@ server.listen(PORT, () => {
   console.log('');
   console.log('  LAHORE RUSH — multiplayer relay running');
   console.log('  Local:    http://localhost:' + PORT);
-  console.log('  Godot version: add /play/ to any of these addresses');
+  console.log('  Old version of the game: add /old/ to any of these addresses');
   const nets = os.networkInterfaces();
   for (const name of Object.keys(nets)) for (const ni of nets[name] || []) {
     if (ni.family === 'IPv4' && !ni.internal) console.log('  Network:  http://' + ni.address + ':' + PORT + '   (friends on the same Wi-Fi open this)');

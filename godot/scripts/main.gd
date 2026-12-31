@@ -6,6 +6,7 @@ extends Node3D
 
 static var selected_map := "rahbar" # title map picker (persists across scene reloads)
 static var start_pending := false # set when the title selection differs from the loaded map: reload + start
+static var online_pending := {} # create/join to carry on with after the reload that loads the room's map
 
 const START_S := 18.0 # gridSlot(0): P8, back of the grid
 const START_D := 2.3
@@ -161,6 +162,10 @@ func _ready() -> void:
 		camera.title_mode = true
 		if auto_start:
 			start_race()
+		elif not online_pending.is_empty():
+			var p := online_pending
+			online_pending = {}
+			net.resume(p.action, p.code, p.name)
 	if RenderingServer.get_current_rendering_method() == "gl_compatibility":
 		_steady_lights()
 		_warm_shaders()
@@ -647,6 +652,14 @@ func start_race() -> void:
 		return
 	reset_world(START_S)
 	_begin_countdown()
+
+
+## An online room needs its map loaded before we are in it: load it, then create / join.
+func load_map_online(map_id: String, action: String, code: String, player: String) -> void:
+	selected_map = map_id
+	online_pending = {"action": action, "code": code, "name": player}
+	if get_tree().current_scene == self:
+		get_tree().reload_current_scene()
 
 
 func restart_to_countdown() -> void:

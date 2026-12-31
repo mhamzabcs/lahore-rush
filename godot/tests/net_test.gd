@@ -136,6 +136,8 @@ class StubTraffic:
 class StubMain extends Node:
 	var race_state := "title"
 	var map_id := "rahbar"
+	var selected_map := ""
+	var online_load: Array = []
 	var route: StubRoute
 	var car: StubCar
 	var rivals: StubRivals
@@ -155,6 +157,9 @@ class StubMain extends Node:
 
 	func MAP_NAME() -> String:
 		return map_id
+
+	func load_map_online(id: String, action: String, code: String, player: String) -> void:
+		online_load = [id, action, code, player]
 
 	func map_display_name(id: String) -> String:
 		return "OLD CITY" if id == "city" else "GULBERG → DHA RAHBAR"
@@ -373,6 +378,30 @@ func route_tz(main) -> float:
 	return float(main.route.TZ[clampi(main.car.road_i, 0, main.route.N - 2)])
 
 
+## The real scene: create on a map that is only picked, then join a room on yet another map.
+func _test_map_loads(city_code: String) -> void:
+	var had = current_scene
+	change_scene_to_file("res://scenes/main.tscn")
+	await _wait_until(func(): return current_scene != null and current_scene != had and current_scene.net != null)
+	current_scene.select_map_id("plains")
+	current_scene.net.name_input = "LEGO"
+	current_scene.net.create_room()
+	var in_room := func(map_id: String) -> bool:
+		var m = current_scene
+		return m != null and m.net != null and m.net.in_lobby and m.route.id == map_id
+	var ok: bool = await _wait_until(in_room.bind("plains"))
+	_check(ok and String(current_scene.net.players[0].name) == "LEGO", "creating a room on a map that is picked but not loaded loads it and opens the lobby")
+	current_scene.net.leave()
+	current_scene.net.code_input = city_code
+	current_scene.net.join_room()
+	ok = await _wait_until(in_room.bind("city"))
+	_check(ok and current_scene.net.code == city_code and current_scene.net.players.size() == 2, "joining a room on another map loads it and lands in that lobby")
+	current_scene.net.leave()
+	current_scene.selected_map = "rahbar"
+	unload_current_scene()
+	await _frames(4)
+
+
 func _test_relay() -> void:
 	print("-- relay integration (node server.js)")
 	var port := 18091
@@ -417,6 +446,52 @@ func _test_relay() -> void:
 	_check(ok, "guest joins with the 4-letter code; both lobbies list 2 players")
 	_check(n2.you != n2.host and n2.host == n1.you and n2.players.size() == 2, "guest sees host + 2 players")
 
+	# the old game (no version in its messages) and this one must not share a room, whoever made it
+	var old := WebSocketPeer.new()
+	var got := []
+	var old_says := func(type: String) -> bool:
+		old.poll()
+		while old.get_available_packet_count() > 0:
+			got.append(JSON.parse_string(old.get_packet().get_string_from_utf8()))
+		return got.any(func(m): return m.t == type)
+	old.connect_to_url(OS.get_environment("LR_SERVER"))
+	await _wait_until(func(): old.poll(); return old.get_ready_state() == WebSocketPeer.STATE_OPEN)
+	old.send_text(JSON.stringify({"t": "join", "code": room_code, "name": "OLD"}))
+	ok = await _wait_until(old_says.bind("error"))
+	_check(ok and String(got[-1].msg).contains("new version") and not old_says.call("room") and n1.players.size() == 2, "the old game is refused from a new room (%s)" % got[-1].msg)
+	got.clear()
+	old.send_text(JSON.stringify({"t": "create", "name": "OLD", "map": "rahbar"}))
+	await _wait_until(old_says.bind("room"))
+	n3.code_input = String(got[-1].code)
+	n3.join_room()
+	ok = await _wait_until(func(): return n3.status.contains("older version"), 600)
+	_check(ok and not n3.in_lobby, "a room made by the old game refuses this one (%s)" % n3.status)
+	n3._on_msg({"t": "room", "code": "MARS", "map": "mars", "you": "p1", "host": "p1", "players": [{"id": "p1", "name": "X"}]})
+	_check(not n3.in_lobby and n3.status.contains("does not have"), "a room on an unknown map is left (%s)" % n3.status)
+	old.close()
+
+	# of several routes to a player, send on the quickest that works
+	var rtc = n3.rtc
+	var routes := []
+	for ms in [400.0, 90.0, 60.0]:
+		var l = rtc.Link.new()
+		l.open = true
+		l.pong_at = n3._now()
+		l.samples = [[ms / 1000.0 + 0.3, 0.0], [ms / 1000.0, 0.0]]
+		routes.append(l)
+	rtc.peers["p9"] = routes
+	var picks := [rtc.pick("p9")]
+	routes[1].samples = [[0.055, 0.0]]
+	picks.append(rtc.pick("p9"))
+	routes[2].pong_at -= 5.0
+	picks.append(rtc.pick("p9"))
+	routes[0].open = false
+	routes[1].open = false
+	picks.append(rtc.pick("p9"))
+	_check(picks == [routes[2], routes[2], routes[1], null], "quickest route wins, no hopping for 5 ms, a dead one is dropped, none = server")
+	rtc.peers.clear()
+	rtc.used.clear()
+
 	# map mismatch (fresh room on the other city)
 	var st4 := StubMain.new("city")
 	root.add_child(st4)
@@ -433,8 +508,9 @@ func _test_relay() -> void:
 	n5.code_input = other_code
 	n5.join_room()
 	ok = await _wait_until(func(): return n5.status.contains("races on"), 600)
-	_check(ok and not n5.in_lobby and n5.status.contains("OLD CITY"), "joining a room on another map is refused with the map name (%s)" % n5.status)
+	_check(ok and not n5.in_lobby and st5.online_load == ["city", "join", other_code, "ERIN"], "joining a room on another map loads that map, then joins (%s)" % n5.status)
 	n5.leave()
+	await _test_map_loads(other_code)
 	await _frames(4)
 	n4.leave()
 	await _frames(4)

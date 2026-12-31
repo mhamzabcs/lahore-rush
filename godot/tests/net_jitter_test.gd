@@ -79,9 +79,9 @@ func _sim(stamped: bool, switch := false) -> Dictionary:
 			else:
 				queue.append([last_arrive, m])
 			if switch and t > 28.0 and net.rtc.peers.is_empty(): # the link is up, its pings answered
-				var peer = net.rtc.Peer.new()
+				var peer = net.rtc.Link.new()
 				peer.samples = [[0.03, CLOCK_SKEW]]
-				net.rtc.peers["p1"] = peer
+				net.rtc.peers["p1"] = [peer]
 		var now := t + rng.randf() * 0.003
 		riv._update_net_racers(dt) # as in the game: main moves the cars, then its child net reads the socket
 		while not queue.is_empty() and queue[0][0] <= t:

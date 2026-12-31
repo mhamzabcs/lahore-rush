@@ -19,7 +19,8 @@ WebGL 2 is required. On desktop use a keyboard (best on a 1280×720 or larger wi
 ## Play online with friends (easiest way)
 
 1. **Host runs the tiny relay** that ships in this folder (zero dependencies — it serves the game and relays room messages):
-   `node server.js`  → prints `http://localhost:8080` plus a `Network:` address.
+   `node server.js`  → prints `http://localhost:8080` plus a `Network:` address. If the Godot web build is
+   exported (`builds/web/`), that link opens it, and this version is at `/old/`.
 2. **Everyone opens that link.** Same Wi-Fi: use the printed `Network:` URL. Remote friends: deploy this folder to any free Node host (Railway / Render / Fly), or start a quick tunnel and share its link: `npx cloudflared tunnel --url http://localhost:8080` (or `ngrok http 8080`).
 3. On the title screen press **`O`** (or click *Online Race with friends*). The host clicks **Create Room** and shares the 4-letter code; everyone else types the code and clicks **Join Room**.
 4. Host presses **`ENTER`** (or *Start Race*) — up to **8 humans** race together. `ESC` leaves the room; on the results screen the host presses `ENTER` for a rematch.

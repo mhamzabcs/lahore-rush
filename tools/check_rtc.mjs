@@ -2,13 +2,14 @@
 // relay when the link dies or cannot be made. Needs a fresh web export.   node tools/check_rtc.mjs
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const ROOT = path.join(import.meta.dirname, '..'), PORT = 18093;
 const CHROME = process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const REPORT = / race \d+ fps.*live now \d+ best \d+ ms by [\w -]+, browser: [\w/]+ to \w+ \d+ ms/;
 const kids = [], dirs = [];
 let failed = false;
 const check = (ok, what) => { if (!ok) failed = true; console.log(ok ? '  ok  ' : '  FAIL', what); };
@@ -64,7 +65,8 @@ const counts = async (p, ms) => { const x = JSON.parse(await p.js('JSON.stringif
 try {
   // with a real key in .env, also race through the real relay; without one, a stand-in hands out the passwords
   try { process.loadEnvFile(path.join(ROOT, '.env')); } catch { /* none */ }
-  const real = process.env.TURN_KEY_ID && process.env.TURN_KEY_API_TOKEN, env = { ...process.env };
+  const real = process.env.TURN_KEY_ID && process.env.TURN_KEY_API_TOKEN, logDir = mkdtempSync(path.join(tmpdir(), 'lr-rtc-')), env = { ...process.env, LR_LOG: path.join(logDir, 'net.log') };
+  dirs.push(logDir);
   if (!real) {
     const api = createServer((q, r) => { const ok = q.url.includes('/keys/test-id/') && q.headers.authorization === 'Bearer test-token'; r.writeHead(ok ? 201 : 401); r.end(JSON.stringify({ iceServers: [{ urls: ['stun:stun.cloudflare.com:3478'] }, { urls: ['turn:127.0.0.1:9?transport=udp'], username: 'u', credential: 'c' }] })); });
     await new Promise((ok) => api.listen(0, ok));
@@ -84,6 +86,7 @@ try {
   console.log('       4 s, host ', JSON.stringify(x), '\n       4 s, guest', JSON.stringify(y));
   check(x.dcS > 40 && y.dcS > 40 && x.inS > 40 && y.inS > 40 && y.inTr > 20, 'cars and traffic go directly');
   check(x.wsS + x.wsTr + y.wsS === 0, 'and not through the relay as well');
+  for (let i = 0; i < 30 && !REPORT.test(readFileSync(env.LR_LOG, 'utf8')); i++) await wait(300); // the browser's part comes with the second one
   await b.js('__s.pcs.forEach((p) => p.close())'); await wait(2800);
   [x, y] = await Promise.all([counts(a, 2500), counts(b, 2500)]);
   check(x.wsS > 25 && y.wsS > 25 && x.wsTr > 10, `link cut mid-race: back on the relay (host ${x.wsS}, guest ${y.wsS} states in 2.5 s)`);
@@ -94,7 +97,13 @@ try {
   if (real) {
     check(await race(a, b, '#relay'), 'again, allowed to use only the Cloudflare relay');
     check(await a.until('__s.dcIn.dq > 4', 20000), 'link up through the Cloudflare relay');
+    await wait(11000);
   } else console.log('  --   no TURN key in .env: the real relay was not tried');
+  const log = readFileSync(env.LR_LOG, 'utf8').trim().split('\n');
+  check(log.some((l) => REPORT.test(l)), 'both players report their link and frame rate');
+  if (real) check(log.some((l) => /all: direct \d+ . relay of p-low \d+ . relay of p-high \d+ . both relays \d+/.test(l)), 'all four routes come up and are timed');
+  check(!/\d+\.\d+\.\d+\.\d+/.test(log.join()), 'no addresses in the log');
+  console.log('       ' + [log[2], log.at(-1)].join('\n       '));
 } catch (e) { failed = true; console.log('  FAIL', e); }
 for (const k of kids) k.kill();
 await wait(500);
