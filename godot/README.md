@@ -232,12 +232,12 @@ at speed keeps some tyre grip in reserve:
 
 | Metric | Web (Rapier) | Godot (Jolt) |
 | --- | --- | --- |
-| 0–100 km/h | 2.70 s | 2.68 s |
-| 0–160 km/h | 7.58 s | 6.93 s |
-| Top speed (gear 6) | 189.7 km/h | 214.6 km/h after 30 s (less drag than the web, on purpose) |
-| Nitro top speed | 245.4 km/h | 279.0 km/h |
-| Brake 160 → 0 | 2.08 s / 44.9 m | 2.04 s / 43.4 m |
-| Coast 100 km/h, 2 s | 69.1 km/h | 70.6 km/h |
+| 0–100 km/h | 2.70 s | 2.67 s |
+| 0–160 km/h | 7.58 s | 6.68 s |
+| Top speed (gear 6) | 189.7 km/h | 231.2 km/h after 30 s (less drag than the web, on purpose) |
+| Nitro top speed | 245.4 km/h | 301.6 km/h |
+| Brake 160 → 0 | 2.08 s / 44.9 m | 2.05 s / 43.7 m |
+| Coast 100 km/h, 2 s | 69.1 km/h | 71.2 km/h |
 | Reverse 4 s | −30.7 km/h | −30.7 km/h |
 | Full-lock yaw @ 30 / 60 / 100 / 160 km/h | −1.00 / −1.02 / −1.48 / −1.09 rad/s | −1.01 / −1.01 / −1.41 / −0.93 rad/s (2 s average, including the build-up) |
 | Handbrake turn @ 100 km/h: avg yaw / max slip / speed @ 1.26 s | −1.81 rad/s / 23° / 22 km/h | −1.68 rad/s / 22° / 19 km/h |
