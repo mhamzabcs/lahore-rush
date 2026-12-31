@@ -295,6 +295,9 @@ func _test_game_online() -> void:
 	# ghosts: state packets + rank / callouts
 	rivals.apply_net_state("p1", car.road_s + 20.0, 2.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0)
 	rivals.apply_net_state("p3", car.road_s - 10.0, 6.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0)
+	while main.go_at <= 5.0: # below zero means "not online"; a quick run gets here within 5 s of starting
+		await process_frame
+		main.go_at = Time.get_ticks_usec() / 1.0e6
 	main.go_at -= 5.0 # the race clock is real time online
 	await _frames(4)
 	_check(main.rank == 2 and main.ahead != null and main.ahead.name == "ALICE" and main.behind != null and main.behind.name == "CHEN", "online ranking: ALICE ahead, CHEN behind -> P2 (rank=%d)" % main.rank)

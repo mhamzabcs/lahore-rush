@@ -1,7 +1,7 @@
 extends Control
-## Title / pause / result overlays rebuilt from the web build's DOM/CSS (overlay-title,
-## overlay-result, overlay-pause), adapted to the new map picker: selection only previews the
-## chosen track on an enlarged route map (no loading / no lag); the map loads when the race starts.
+## Title, online room, pause and result screens. Title, room and result share one row of map cards
+## (_draw_map_cards): picking a card only selects it (no loading / no lag); the map loads when the
+## race starts.
 ## Pause menu (Esc / P) offers Resume and Back to map selection. This node keeps processing while
 ## the tree is paused, so it also owns the global menu keys and clicks.
 
@@ -13,10 +13,11 @@ var _vp := Vector2(1280, 720)
 var _vmin := 7.2
 var _t := 0.0
 var _backdrop: ImageTexture
-var _route_cache: Dictionary = {}
+var _font_r: SystemFont # rounded, for the full-screen menus
+var _previews: Dictionary = {} # map id -> its route drawn once in metres, see _bake_preview
 var _map_rects: Dictionary = {}
 var _start_rect := Rect2()
-var _res_start_rect := Rect2()
+var _back_rect := Rect2()
 var _pause_rects: Array[Rect2] = [Rect2(), Rect2()]
 var _pause_sel := 0
 var _active := false
@@ -30,8 +31,15 @@ var _was_in_lobby := false
 const CYAN := Color("5fe3f0")
 const GOLD := Color("ffd83a")
 const GRAY := Color("aeb6c2")
-const DIM := Color("8f98a6")
-const LIGHT := Color("e9edf2")
+const NAVY := Color("0c1a33")
+const BLUE := Color("1597e5")
+const GREEN := Color("3fae3a")
+# card paper and route edge per map; a map without an entry gets the first one
+const CARD_LOOK := {
+	"rahbar": [Color("1f63a6"), Color("f0568c")],
+	"city": [Color("b98a52"), Color("5a3416")],
+	"plains": [Color("4d9a4a"), Color("f2a93b")],
+}
 
 
 func _ready() -> void:
@@ -49,6 +57,9 @@ func _ready() -> void:
 	_font_kbd = SystemFont.new()
 	_font_kbd.font_names = PackedStringArray(["Arial Narrow", "Helvetica Neue", "Arial"])
 	_font_kbd.font_weight = 700
+	_font_r = SystemFont.new()
+	_font_r.font_names = PackedStringArray(["Arial Rounded MT Bold", "Avenir Next", "Trebuchet MS", "Arial"])
+	_font_r.font_weight = 800
 	# radial backdrop: centre rgba(6,7,18,.42) -> edge rgba(5,6,16,.86)
 	var s := 160
 	var img := Image.create(s, s, false, Image.FORMAT_RGBA8)
@@ -60,9 +71,8 @@ func _ready() -> void:
 			var t := clampf((r - 0.15) / 0.9, 0.0, 1.0)
 			img.set_pixel(x, y, Color(6.0 / 255.0, 7.0 / 255.0, 18.0 / 255.0, lerpf(0.42, 0.86, t)))
 	_backdrop = ImageTexture.create_from_image(img)
-	# pre-build both route outlines once (map data only, no world) so switching the picker never lags
 	for map_id in Route.IDS:
-		_route_for(map_id)
+		_bake_preview(map_id)
 
 
 func _process(delta: float) -> void:
@@ -139,13 +149,17 @@ func _input(event: InputEvent) -> void:
 				if main.race_state == "title" and net != null:
 					net.open_panel(true)
 			KEY_ESCAPE:
-				if main.can_pause():
+				if main.race_state == "result":
+					main.back_to_title()
+				elif main.can_pause():
 					main.toggle_pause()
 			KEY_P:
 				if main.can_pause():
 					main.toggle_pause()
 			KEY_R:
-				if main.race_state != "title":
+				if main.race_state == "result":
+					main.result_primary_action()
+				elif main.race_state != "title":
 					main.restart_to_countdown()
 			KEY_ENTER, KEY_KP_ENTER:
 				if main.race_state == "title":
@@ -153,10 +167,10 @@ func _input(event: InputEvent) -> void:
 				elif main.race_state == "result":
 					main.result_primary_action()
 			KEY_LEFT:
-				if main.race_state == "title":
+				if main.race_state == "title" or main.race_state == "result":
 					main.select_map(-1)
 			KEY_RIGHT:
-				if main.race_state == "title":
+				if main.race_state == "title" or main.race_state == "result":
 					main.select_map(1)
 
 
@@ -288,8 +302,11 @@ func _gui_input(event: InputEvent) -> void:
 						_activate_online()
 						return
 				for map_id in _map_rects:
-					if net.in_lobby and (_map_rects[map_id] as Rect2).has_point(pos):
-						net.pick_map(map_id) # the host's choice; nothing happens for the others
+					if (_map_rects[map_id] as Rect2).has_point(pos):
+						if net.in_lobby:
+							net.pick_map(map_id) # the host's choice; nothing happens for the others
+						else:
+							main.select_map_id(map_id)
 				return
 			if _online_btn_rect.has_point(pos):
 				if net != null:
@@ -302,11 +319,17 @@ func _gui_input(event: InputEvent) -> void:
 			if _start_rect.has_point(pos):
 				main.start_race()
 		elif main.race_state == "result":
-			if _res_start_rect.has_point(pos):
+			if _start_rect.has_point(pos):
+				main.result_primary_action()
+			elif _back_rect.has_point(pos):
 				if net != null and net.racing:
-					main.result_primary_action()
+					net.back_to_room()
 				else:
-					main.restart_to_countdown()
+					main.back_to_title()
+			else:
+				for map_id in _map_rects:
+					if (_map_rects[map_id] as Rect2).has_point(pos):
+						main.select_map_id(map_id)
 
 
 # ============================================================ text helpers
@@ -364,48 +387,6 @@ func _italic(x: float, baseline: float, text: String, size: int, color: Color, a
 	return w
 
 
-func _italic_glow(x: float, baseline: float, text: String, size: int, color: Color, align := 0) -> float:
-	text = JRUtil.glyph(_font_i, text)
-	var w := _tw(_font_i, text, size) * 1.1
-	var start := x - (w * 0.5 if align == 1 else w if align == 2 else 0.0)
-	draw_set_transform_matrix(_skew(float(baseline)))
-	draw_string(_font_i, Vector2(start - 1.0, baseline), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(1.0, 0.72, 0.2, 0.30))
-	draw_string(_font_i, Vector2(start + 1.0, baseline), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(1.0, 0.3, 0.5, 0.18))
-	draw_string(_font_i, Vector2(start, baseline), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
-	draw_set_transform_matrix(Transform2D.IDENTITY)
-	return w
-
-
-func _wrap(font: Font, text: String, size: int, max_w: float) -> Array:
-	text = JRUtil.glyph(font, text)
-	var lines: Array = []
-	var cur := ""
-	for word in text.split(" "):
-		var trial := word if cur == "" else cur + " " + word
-		if _tw(font, trial, size) > max_w and cur != "":
-			lines.append(cur)
-			cur = word
-		else:
-			cur = trial
-	if cur != "":
-		lines.append(cur)
-	return lines
-
-
-func _wrap_center(font: Font, cx: float, y: float, text: String, size: int, color: Color, max_w: float) -> float:
-	var lines := _wrap(font, text, size, max_w)
-	var lh := float(size) * 1.3
-	for i in lines.size():
-		var ln: String = JRUtil.glyph(font, lines[i])
-		var w := _tw(font, ln, size)
-		draw_string(font, Vector2(cx - w * 0.5, y + float(i) * lh + float(size) * 0.85), ln, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
-	return float(lines.size()) * lh
-
-
-func _blink() -> float:
-	return 0.45 + 0.55 * (0.5 + 0.5 * sin(TAU * _t / 1.3))
-
-
 func _card(rect: Rect2, corner: float, bg := Color(14.0 / 255.0, 16.0 / 255.0, 22.0 / 255.0, 0.84)) -> void:
 	var sh := StyleBoxFlat.new()
 	sh.bg_color = Color(0, 0, 0, 0.35)
@@ -443,12 +424,6 @@ func _draw_backdrop() -> void:
 	draw_texture_rect(_backdrop, Rect2(Vector2.ZERO, _vp), false)
 
 
-func _route_for(map_id: String) -> Route:
-	if not _route_cache.has(map_id):
-		_route_cache[map_id] = Route.load_map(map_id)
-	return _route_cache[map_id]
-
-
 # ============================================================ draw dispatch
 
 func _draw() -> void:
@@ -456,265 +431,263 @@ func _draw() -> void:
 		return
 	_vp = get_viewport_rect().size
 	_vmin = minf(_vp.x, _vp.y) / 100.0
-	_draw_backdrop()
+	_map_rects.clear()
 	if main.race_state == "title":
 		_draw_title()
 	elif main.paused:
+		_draw_backdrop()
 		_draw_pause()
 	elif main.race_state == "result":
 		_draw_result()
 
 
-# ============================================================ map drawing helpers
+# ============================================================ full-screen menu pieces
 
-func _route_points(rt: Route, box: Rect2, samples: int) -> Dictionary:
-	var minx := 1.0e9
-	var maxx := -1.0e9
-	var minz := 1.0e9
-	var maxz := -1.0e9
-	var step := maxi(1, int(rt.N / samples))
-	var xs: Array = []
-	var zs: Array = []
-	var i := 0
-	while i < rt.N:
-		xs.append(rt.X[i])
-		zs.append(rt.Z[i])
-		minx = minf(minx, rt.X[i])
-		maxx = maxf(maxx, rt.X[i])
-		minz = minf(minz, rt.Z[i])
-		maxz = maxf(maxz, rt.Z[i])
-		i += step
-	var w := maxx - minx
-	var h := maxz - minz
-	# tall, narrow tracks are drawn rotated 90 deg so the enlarged map fills a landscape panel
-	var rotate := h > w * 1.15
-	var uw := h if rotate else w
-	var uh := w if rotate else h
-	var k: float = minf(box.size.x / maxf(uw, 1.0), box.size.y / maxf(uh, 1.0)) * 0.94
-	var cc := box.position + box.size * 0.5
-	var map_pt := func(x: float, z: float) -> Vector2:
-		var dx := x - (minx + maxx) * 0.5
-		var dz := z - (minz + maxz) * 0.5
-		if rotate:
-			return cc + Vector2(dz * k, dx * k)
-		return cc + Vector2(dx * k, dz * k)
-	return {"xs": xs, "zs": zs, "pt": map_pt}
+func _box(rect: Rect2, bg: Color, radius: float, border := Color.TRANSPARENT, bw := 0.0) -> void:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(int(round(bw)))
+	sb.set_corner_radius_all(int(round(radius)))
+	draw_style_box(sb, rect)
 
 
-func _draw_route_preview(rt: Route, box: Rect2, selected: bool) -> void:
-	# small route outline on the map buttons
-	var d := _route_points(rt, box, 90)
+## Rounded text with a dark edge, centred on cy; align as in _spaced. Returns its width.
+func _label(x: float, cy: float, text: String, size: int, color := Color.WHITE, align := 0, edge := true) -> float:
+	text = JRUtil.glyph(_font_r, text)
+	var w := _tw(_font_r, text, size)
+	var at := Vector2(x - w * 0.5 * float(align), cy + (_font_r.get_ascent(size) - _font_r.get_descent(size)) * 0.5)
+	if edge:
+		draw_string_outline(_font_r, at + Vector2(0.0, float(size) * 0.05), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, maxi(2, int(float(size) * 0.28)), Color(0.02, 0.05, 0.12, 0.9))
+	draw_string(_font_r, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, color)
+	return w
+
+
+func _fs(vmins: float) -> int:
+	return maxi(9, int(round(vmins * _vmin)))
+
+
+func _fit_label(text: String, size: int, max_w: float) -> int:
+	return _fit_size(_font_r, JRUtil.glyph(_font_r, text), size, max_w, 0.0)
+
+
+## Blue sheet over the whole screen with a title bar; returns the bar's height.
+func _draw_menu_page(title: String, back: bool) -> float:
+	var top := Color("24528a", 0.95)
+	var bottom := Color("10264a", 0.97)
+	draw_polygon(PackedVector2Array([Vector2.ZERO, Vector2(_vp.x, 0.0), _vp, Vector2(0.0, _vp.y)]), PackedColorArray([top, top, bottom, bottom]))
+	var h := 9.6 * _vmin
+	draw_rect(Rect2(0.0, 0.0, _vp.x, h), NAVY)
+	draw_rect(Rect2(0.0, h, _vp.x, 0.5 * _vmin), Color(0, 0, 0, 0.22))
+	_label(_vp.x * 0.5, h * 0.5, title, _fs(4.4), Color.WHITE, 1)
+	_back_rect = Rect2()
+	if back:
+		_back_rect = Rect2(0.0, 0.0, 15.0 * _vmin, h)
+		var hot := _back_rect.has_point(get_local_mouse_position())
+		var r := Rect2(-3.0 * _vmin, 1.2 * _vmin, 16.0 * _vmin, h - 2.4 * _vmin)
+		_box(Rect2(r.position + Vector2(0.0, 0.5 * _vmin), r.size), Color("6d7684"), 3.0 * _vmin)
+		_box(r, Color.WHITE if hot else Color("c9d0da"), 3.0 * _vmin)
+		var c := Vector2(6.6 * _vmin, h * 0.5)
+		var a := 1.7 * _vmin
+		draw_polyline(PackedVector2Array([c + Vector2(a * 0.6, -a), c - Vector2(a * 0.6, 0.0), c + Vector2(a * 0.6, a)]), NAVY, 0.9 * _vmin, true)
+	else:
+		_label(3.0 * _vmin, h * 0.5, "LAHORE RUSH", _fs(2.5), GOLD)
+	return h
+
+
+## Section heading with a dark count pill, centred on cy.
+func _draw_section(x: float, cy: float, text: String, count: String) -> void:
+	var size := _fs(2.7)
+	var cx := x + _label(x, cy, text, size) + 1.8 * _vmin
+	var w := _tw(_font_r, count, size) + 3.6 * _vmin
+	_box(Rect2(cx, cy - 1.9 * _vmin, w, 3.8 * _vmin), NAVY, 1.9 * _vmin)
+	_label(cx + w * 0.5, cy, count, _fs(2.2), Color.WHITE, 1, false)
+
+
+func _big_button_w(text: String, key: String) -> float:
+	return _tw(_font_r, text, _fs(3.0)) + _tw(_font_kbd, key, _fs(1.7)) * 1.04 + float(_fs(1.7)) + 7.4 * _vmin
+
+
+## Chunky button with its key next to the label.
+func _draw_big_button(rect: Rect2, text: String, key: String, color: Color) -> void:
+	var hot := rect.has_point(get_local_mouse_position())
+	var rad := 1.6 * _vmin
+	_box(Rect2(rect.position + Vector2(0.0, 0.8 * _vmin), rect.size), color.darkened(0.45), rad)
+	_box(rect, color.lightened(0.15) if hot else color, rad, Color(1, 1, 1, 0.3), maxf(1.0, 0.25 * _vmin))
+	var cy := rect.get_center().y
+	var x := rect.position.x + 3.0 * _vmin
+	x += _label(x, cy, text, _fs(3.0)) + 1.4 * _vmin
+	_kbd(x, cy, key, _fs(1.7), true)
+
+
+## Big buttons side by side, centred; each is [text, key, color]. Returns their rects.
+func _draw_big_buttons(y: float, h: float, buttons: Array) -> Array:
+	var gap := 2.4 * _vmin
+	var total := gap * float(buttons.size() - 1)
+	for b in buttons:
+		total += _big_button_w(b[0], b[1])
+	var x := (_vp.x - total) * 0.5
+	var rects := []
+	for b in buttons:
+		var r := Rect2(x, y, _big_button_w(b[0], b[1]), h)
+		_draw_big_button(r, b[0], b[1], b[2])
+		rects.append(r)
+		x += r.size.x + gap
+	return rects
+
+
+# ============================================================ map cards
+
+## The route, its side streets and checkpoints in metres around the middle of the map. Tall routes
+## are turned a quarter so they fill a landscape card.
+func _bake_preview(map_id: String) -> void:
+	var rt := Route.load_map(map_id)
+	if rt == null:
+		return
 	var pts := PackedVector2Array()
-	for j in d.xs.size():
-		pts.append(d.pt.call(d.xs[j], d.zs[j]))
-	draw_polyline(pts, GOLD if selected else Color("8f98a6"), maxf(2.5, 0.45 * _vmin), true)
-	if pts.size() > 0:
-		draw_circle(pts[0], maxf(2.5, 0.45 * _vmin), Color(1, 1, 1))
-		draw_circle(pts[pts.size() - 1], maxf(2.5, 0.45 * _vmin), Color("ff4a4a"))
+	var step := maxi(1, int(rt.N / 160.0))
+	for i in range(0, rt.N, step):
+		pts.append(Vector2(rt.X[i], rt.Z[i]))
+	pts.append(Vector2(rt.X[rt.N - 1], rt.Z[rt.N - 1]))
+	var arms := PackedVector2Array()
+	for a in rt.arms:
+		var fr := rt.frame_at(float(a[0]), 0.0)
+		var ang: float = fr.a + float(a[2]) * PI / 180.0
+		var at := Vector2(fr.x, fr.z)
+		arms.append(at)
+		arms.append(at + Vector2(sin(ang), cos(ang)) * rt.L * (0.05 if float(a[3]) > 10.0 else 0.03))
+	var cps := PackedVector2Array()
+	for ci in rt.checkpoints.size() - 1:
+		var i := clampi(int(round(rt.checkpoints[ci])), 0, rt.N - 1)
+		cps.append(Vector2(rt.X[i], rt.Z[i]))
+	var b := Rect2(pts[0], Vector2.ZERO)
+	for p in pts:
+		b = b.expand(p)
+	var turn := Transform2D(-PI * 0.5 if b.size.y > b.size.x * 1.15 else 0.0, Vector2.ZERO)
+	var xf := turn * Transform2D(0.0, -b.get_center())
+	_previews[map_id] = {"name": rt.name, "info": rt.info.replace("·", "|"), "size": (turn * b).size, "pts": xf * pts, "arms": xf * arms, "cps": xf * cps}
 
 
-func _draw_route_big(rt: Route, box: Rect2) -> void:
-	# enlarged track outline: whole route fitted in the panel, checkpoints as gold dots,
-	# start (white) and finish (red) markers
-	var d := _route_points(rt, box, 420)
-	var pts := PackedVector2Array()
-	for j in d.xs.size():
-		pts.append(d.pt.call(d.xs[j], d.zs[j]))
-	draw_polyline(pts, Color(0.02, 0.03, 0.05, 0.85), maxf(5.0, 1.25 * _vmin), true)
-	draw_polyline(pts, GOLD, maxf(3.0, 0.62 * _vmin), true)
-	var cr: float = maxf(3.5, 0.65 * _vmin)
-	for ci in range(0, rt.checkpoints.size() - 1):
-		var cs := clampf(float(rt.checkpoints[ci]), 0.0, rt.L - 1.0)
-		var idx := int(round(cs))
-		var cp: Vector2 = d.pt.call(rt.X[idx], rt.Z[idx])
-		draw_circle(cp, cr, Color(1.0, 0.85, 0.25))
-		draw_arc(cp, cr, 0.0, TAU, 12, Color(0.12, 0.09, 0.02), maxf(1.5, 0.22 * _vmin), true)
-	if pts.size() > 0:
-		var sr: float = maxf(5.0, 0.95 * _vmin)
-		draw_circle(pts[0], sr, Color(1, 1, 1))
-		draw_arc(pts[0], sr, 0.0, TAU, 16, Color(0.08, 0.1, 0.14), maxf(2.0, 0.3 * _vmin), true)
-		var fin: Vector2 = pts[pts.size() - 1]
-		draw_circle(fin, sr, Color("ff4a4a"))
-		draw_arc(fin, sr, 0.0, TAU, 16, Color(0.24, 0.05, 0.05), maxf(2.0, 0.3 * _vmin), true)
+## One row of every map, filling `area`. `clickable` is off for guests in a room: the host picks.
+func _draw_map_cards(area: Rect2, clickable: bool) -> void:
+	var n := Route.IDS.size()
+	var gap := 2.4 * _vmin
+	var pill_h := 4.2 * _vmin
+	var w := (area.size.x - gap * float(n - 1)) / float(n)
+	var h := area.size.y - pill_h * 0.5 # the name hangs over the lower edge
+	# ponytail: one row that always fits; make it scroll when there are more than about five maps
+	for i in n:
+		var map_id: String = Route.IDS[i]
+		if not _previews.has(map_id):
+			continue
+		var pv: Dictionary = _previews[map_id]
+		var look: Array = CARD_LOOK.get(map_id, CARD_LOOK["rahbar"])
+		var sel: bool = map_id == main.selected_map
+		var card := Rect2(area.position.x + float(i) * (w + gap), area.position.y, w, h)
+		var hit := Rect2(card.position, Vector2(w, area.size.y))
+		if clickable:
+			_map_rects[map_id] = hit
+		var hot := clickable and hit.has_point(get_local_mouse_position())
+		var dim := 1.0 if sel or clickable else 0.55
+		var bw := maxf(2.0, (0.75 if sel else 0.45) * _vmin)
+		var paper: Color = look[0]
+		_box(Rect2(card.position + Vector2(0.0, 0.9 * _vmin), card.size), Color(0, 0, 0, 0.3), 1.2 * _vmin)
+		_box(card, paper.lightened(0.1) if hot else paper, 1.2 * _vmin)
+		# drawing-paper grid
+		var grid := PackedVector2Array()
+		var cell := 3.2 * _vmin
+		var gx := card.position.x + cell
+		while gx < card.end.x - bw:
+			grid.append(Vector2(gx, card.position.y))
+			grid.append(Vector2(gx, card.end.y))
+			gx += cell
+		var gy := card.position.y + cell
+		while gy < card.end.y - bw:
+			grid.append(Vector2(card.position.x, gy))
+			grid.append(Vector2(card.end.x, gy))
+			gy += cell
+		draw_multiline(grid, Color(1, 1, 1, 0.11), 1.0)
+		# route: coloured edge, cream road, checkpoints, start and finish
+		var space := card.grow_individual(-w * 0.1, -h * 0.14, -w * 0.1, -h * 0.14 - pill_h * 0.4)
+		var size: Vector2 = pv.size
+		var k := minf(space.size.x / maxf(size.x, 1.0), space.size.y / maxf(size.y, 1.0))
+		var xf := Transform2D(0.0, Vector2(k, k), 0.0, space.get_center())
+		var road := clampf(h * 0.04, 2.5, 1.2 * _vmin)
+		var arms: PackedVector2Array = xf * (pv.arms as PackedVector2Array)
+		if not arms.is_empty():
+			draw_multiline(arms, Color(1, 1, 1, 0.28), maxf(1.0, road * 0.3))
+		var pts: PackedVector2Array = xf * (pv.pts as PackedVector2Array)
+		draw_polyline(pts, look[1], road * 1.9, true)
+		draw_polyline(pts, Color("fff3dc"), road, true)
+		for p in xf * (pv.cps as PackedVector2Array):
+			draw_circle(p, road * 0.62, look[1], true, -1.0, true)
+		for e in [[pts[0], GREEN], [pts[pts.size() - 1], Color("e8362e")]]:
+			draw_circle(e[0], road * 1.45, Color.WHITE, true, -1.0, true)
+			draw_circle(e[0], road * 1.0, e[1], true, -1.0, true)
+		if sel: # gold corner with a star
+			var c := minf(7.5 * _vmin, h * 0.4)
+			draw_colored_polygon(PackedVector2Array([card.position + Vector2(0.9 * _vmin, 0.0), card.position + Vector2(c, 0.0), card.position + Vector2(0.0, c), card.position + Vector2(0.0, 0.9 * _vmin)]), Color("f2b61c"))
+			var star := PackedVector2Array()
+			for j in 10:
+				star.append(card.position + Vector2(c, c) * 0.31 + Vector2.UP.rotated(float(j) * PI / 5.0) * c * (0.09 if j % 2 == 1 else 0.2))
+			draw_colored_polygon(star, Color.WHITE)
+		if dim < 1.0:
+			_box(card, Color(NAVY, 1.0 - dim), 1.2 * _vmin)
+		_box(card, Color.TRANSPARENT, 1.2 * _vmin, GOLD if sel else Color.WHITE if hot else Color("8fc3ee"), bw)
+		var fs := _fit_label(pv.name, _fs(2.1), w * 0.9 - 3.0 * _vmin)
+		var pw := _tw(_font_r, JRUtil.glyph(_font_r, pv.name), fs) + 3.6 * _vmin
+		var pill := Rect2(card.get_center().x - pw * 0.5, card.end.y - pill_h * 0.5, pw, pill_h)
+		_box(pill, Color("f2b61c") if sel else Color("3d78b4"), pill_h * 0.5)
+		_label(pill.get_center().x, pill.get_center().y, pv.name, fs, Color.WHITE, 1)
 
 
-# ============================================================ title screen
+# ============================================================ title screen / online form / room
 
 func _draw_title() -> void:
 	var net = main.net
-	var px := 5.0 * _vmin
-	var ptop := 3.4 * _vmin
-	var pbot := 2.8 * _vmin
-	var card_w: float = minf(880.0, 0.92 * _vp.x)
-	var sec_w := card_w - 2.0 * px
-	var kicker_s := int(round(clampf(1.4 * _vmin, 11.0, 16.0)))
-	var h1_s := int(round(clampf(9.5 * _vmin, 48.0, 112.0)))
-	var tag_s := int(round(clampf(1.8 * _vmin, 13.0, 21.0)))
-	var tip_s := int(round(clampf(1.4 * _vmin, 11.0, 16.0)))
-	var start_s := int(round(clampf(2.4 * _vmin, 16.0, 30.0)))
-	var best_s := int(round(clampf(1.35 * _vmin, 11.0, 15.0)))
-	var tag_text := "Rush-hour street race through Lahore after dark. 8 drivers, 8 checkpoints, one winner."
-	var tip_text := "Slip past rickshaws and jingle trucks for close-call combos, jump clean over cars — and mind the jaywalkers."
-	var tag_lines := _wrap(_font, tag_text, tag_s, minf(sec_w, 42.0 * tag_s))
-	var tip_lines := _wrap(_font, tip_text, tip_s, minf(sec_w, 70.0 * tip_s))
-	var tag_h := float(tag_lines.size()) * float(tag_s) * 1.25
-	var tip_h := float(tip_lines.size()) * float(tip_s) * 1.35
-	var canvas_px: float = clampf(6.8 * _vmin, 44.0, 76.0)
-	var map_pad_v := 0.8 * _vmin
-	var map_item_h := canvas_px + 2.0 * map_pad_v
-	var start_h := float(start_s) * 1.35
-	var best_h: float = (float(best_s) * 1.25) if main.best_time > 0.0 else 0.0
 	var panel_open: bool = net != null and net.ui_open and not net.racing
-	var bar := _online_bar_metrics()
-	var panel_w: float = minf(640.0, sec_w)
-	var panel_h: float = (_online_panel_height(net, panel_w) + 2.0) if panel_open else 0.0
-	# fixed stack height without the enlarged map panel (the map takes whatever the window can spare);
-	# while the online panel is open the tips + enlarged map are hidden so everything fits 720p (web CSS)
-	var fixed: float = ptop + float(kicker_s) * 1.2 + 0.9 * _vmin + float(h1_s) * 0.86 * 2.0 \
-		+ 1.1 * _vmin + tag_h + 1.3 * _vmin
-	if not panel_open:
-		fixed += tip_h + 1.4 * _vmin
-	fixed += map_item_h + 1.2 * _vmin
-	if not panel_open:
-		fixed += 1.4 * _vmin
-	fixed += start_h + (1.1 * _vmin + best_h if best_h > 0.0 else 0.0)
-	fixed += 1.5 * _vmin + float(bar["h"])
+	var y := _draw_menu_page("CHOOSE MAP", false) + 3.0 * _vmin
+	var m := 5.0 * _vmin
+	var content_w := minf(_vp.x - 2.0 * m, 190.0 * _vmin)
+	var x := (_vp.x - content_w) * 0.5
+	var lobby: bool = panel_open and net.in_lobby
+	var picks: bool = not lobby or net.you == net.host
+	var panel_w := minf(640.0, content_w)
+	var btn_h := 8.0 * _vmin
+	var below := 0.0 # what stands under the cards
 	if panel_open:
-		fixed += 1.5 * _vmin + panel_h
-	fixed += pbot
-	var preview_h: float = 0.0 if panel_open else clampf(_vp.y * 0.94 - fixed, 110.0, 430.0)
-	var card_h: float = fixed + preview_h
-	var x0 := (_vp.x - card_w) * 0.5
-	var y0 := maxf(0.0, (_vp.y - card_h) * 0.5)
-	_card(Rect2(x0, y0, card_w, card_h), 1.6 * _vmin)
-	var cx := _vp.x * 0.5
-	var y := y0 + ptop
-	# kicker
-	_spaced(_font, cx, y + float(kicker_s) * 0.9, "LAHORE RUSH  ·  NIGHT RUN PROTOTYPE", kicker_s, GOLD, 0.42, 1)
-	y += float(kicker_s) * 1.2 + 0.9 * _vmin
-	# h1
-	var h1_line := float(h1_s) * 0.86
-	var base1 := y + float(h1_s) * 0.76
-	_italic(cx, base1, "ONE NIGHT IN", h1_s, Color(1, 1, 1), 1)
-	_italic_glow(cx, base1 + h1_line, "LAHORE", h1_s, GOLD, 1)
-	y += h1_line * 2.0 + 1.1 * _vmin
-	y += _wrap_center(_font, cx, y, tag_text, tag_s, Color("d6dbe3"), minf(sec_w, 42.0 * tag_s)) + 0.25 * float(tag_s)
-	y += 1.3 * _vmin - 0.25 * float(tag_s)
-	if not panel_open:
-		y += _wrap_center(_font, cx, y, tip_text, tip_s, GRAY, minf(sec_w, 70.0 * tip_s)) + 0.15 * float(tip_s)
-		y += 1.4 * _vmin - 0.15 * float(tip_s)
-	# map picker buttons (selection only; nothing loads until the race starts)
-	var grid_w: float = minf(760.0, sec_w)
-	var gx := cx - grid_w * 0.5
-	var mb_gap := 1.2 * _vmin
-	var item_w := (grid_w - mb_gap * float(Route.IDS.size() - 1)) / float(Route.IDS.size())
-	_map_rects.clear()
-	for i in Route.IDS.size():
-		var map_id: String = Route.IDS[i]
-		var rt := _route_for(map_id)
-		if rt == null:
-			continue
-		var rx := gx + float(i) * (item_w + mb_gap)
-		var rect := Rect2(rx, y, item_w, map_item_h)
-		_map_rects[map_id] = rect
-		var sel: bool = map_id == main.selected_map
-		var sb := StyleBoxFlat.new()
-		sb.bg_color = Color(1.0, 0.847, 0.227, 0.13) if sel else Color(1, 1, 1, 0.05)
-		sb.border_color = GOLD if sel else Color(1, 1, 1, 0.2)
-		sb.set_border_width_all(1)
-		sb.set_corner_radius_all(int(round(0.6 * _vmin)))
-		draw_style_box(sb, rect)
-		var cpad := 1.1 * _vmin
-		var cbox := Rect2(rx + cpad, y + (map_item_h - canvas_px) * 0.5, canvas_px, canvas_px)
-		_draw_route_preview(rt, cbox, sel)
-		var tx := rx + cpad + canvas_px + 1.1 * _vmin
-		var text_w := rx + item_w - cpad - tx
-		var name_s := _fit_size(_font, rt.name, int(round(clampf(1.75 * _vmin, 12.0, 20.0))), text_w, 0.08)
-		var info_s := _fit_size(_font, rt.info, int(round(clampf(1.26 * _vmin, 9.0, 14.0))), text_w, 0.06)
-		var block_h := float(name_s) * 1.1 + float(info_s) * 1.25 + 0.25 * _vmin
-		var by := y + (map_item_h - block_h) * 0.5 + float(name_s) * 0.92
-		_spaced(_font, tx, by, rt.name, name_s, LIGHT, 0.08, 0)
-		_spaced(_font, tx, by + float(info_s) * 1.25 + 0.25 * _vmin, rt.info, info_s, GRAY, 0.06, 0)
-	y += map_item_h + 1.2 * _vmin
-	if not panel_open:
-		# enlarged map panel (the map takes whatever the window can spare, updated instantly with the picker)
-		var sel_rt := _route_for(main.selected_map)
-		var pv := Rect2(gx, y, grid_w, preview_h)
-		var sbp := StyleBoxFlat.new()
-		sbp.bg_color = Color(1, 1, 1, 0.035)
-		sbp.border_color = Color(1, 1, 1, 0.12)
-		sbp.set_border_width_all(1)
-		sbp.set_corner_radius_all(int(round(0.6 * _vmin)))
-		draw_style_box(sbp, pv)
-		if sel_rt != null:
-			var cap_s := int(round(clampf(1.3 * _vmin, 10.0, 15.0)))
-			var cap_base := pv.position.y + 0.9 * _vmin + float(cap_s) * 0.9
-			_spaced(_font, pv.position.x + 1.4 * _vmin, cap_base, sel_rt.name, cap_s, GOLD, 0.18, 0)
-			_spaced(_font, pv.position.x + pv.size.x - 1.4 * _vmin, cap_base, sel_rt.info, cap_s, GRAY, 0.12, 2)
-			var top_pad := 0.9 * _vmin + float(cap_s) + 0.8 * _vmin
-			_draw_route_big(sel_rt, Rect2(pv.position.x + 2.2 * _vmin, pv.position.y + top_pad, pv.size.x - 4.4 * _vmin, pv.size.y - top_pad - 1.0 * _vmin))
-		y += preview_h + 1.4 * _vmin
-	# start prompt: PRESS [ENTER] TO START (blinking)
-	var kbd_s := int(round(clampf(1.45 * _vmin, 11.0, 17.0)))
-	_start_rect = _draw_prompt(cx, y, start_h, "ENTER", "TO START", start_s, kbd_s, _blink())
-	y += start_h
-	if main.best_time > 0.0:
-		y += 1.1 * _vmin
-		_spaced(_font, cx, y + float(best_s) * 0.85, "BEST TIME  " + main.fmt_time(main.best_time), best_s, DIM, 0.22, 1)
-	# online bar: ◉ ONLINE RACE WITH FRIENDS [O]
-	y += 1.5 * _vmin
-	_draw_online_bar(cx, y, bar)
-	y += float(bar["h"])
+		below = _online_panel_height(net, panel_w) + 2.0 + 4.5 * _vmin
+	else:
+		below = 6.0 * _vmin + btn_h + 6.0 * _vmin
+	var head := 5.4 * _vmin
+	var card_h := clampf(_vp.y - y - head - below, 12.0 * _vmin, content_w / float(Route.IDS.size()) * 0.72)
+	y += maxf(0.0, (_vp.y - y - head - card_h - below) * 0.4) # tall windows: keep it together
+	_draw_section(x, y + 1.9 * _vmin, "All maps" if picks else "The host picks the map", str(Route.IDS.size()))
+	y += head
+	_draw_map_cards(Rect2(x, y, content_w, card_h), picks)
+	y += card_h
 	if panel_open:
-		y += 1.5 * _vmin
-		_draw_online_panel(cx - panel_w * 0.5, y, panel_w)
+		_draw_online_panel((_vp.x - panel_w) * 0.5, y + 2.2 * _vmin, panel_w)
+		return
+	var line: String = _previews[main.selected_map].info
+	var best: float = main.bests.get(main.selected_map, 0.0)
+	if best > 0.0:
+		line += " | BEST " + main.fmt_time(best)
+	_label(_vp.x * 0.5, y + 3.0 * _vmin, line, _fit_label(line, _fs(2.1), content_w), Color("cfe3f7"), 1, false)
+	var rects := _draw_big_buttons(y + 6.0 * _vmin, btn_h, [["START RACE", "ENTER", GREEN], ["RACE WITH FRIENDS", "O", BLUE]])
+	_start_rect = rects[0]
+	_online_btn_rect = rects[1]
 
 
-# ============================================================ online bar / panel / lobby (web #btn-online, #online-panel)
+# ============================================================ online panel / lobby (web #online-panel)
 
-func _online_bar_metrics() -> Dictionary:
-	var fs := int(round(clampf(1.65 * _vmin, 12.0, 18.0)))
-	var kbd_s := int(round(float(fs) * 0.82))
-	var label := "ONLINE RACE WITH FRIENDS"
-	var tw := _spaced_w(_font, label, fs, 0.12)
-	var icon_w := float(fs) * 1.05
-	var kbd_w := _tw(_font_kbd, "O", kbd_s) * 1.04 + float(kbd_s)
-	var pad_x := 1.8 * _vmin
-	var pad_y := 0.6 * _vmin
-	var gap := 0.5 * float(kbd_s)
-	var w := pad_x * 2.0 + icon_w + tw + 0.5 * float(fs) + gap + kbd_w
-	var h := float(fs) * 1.2 + pad_y * 2.0 + 2.0
-	return {"w": w, "h": h, "fs": fs, "kbd": kbd_s, "label": label, "kbd_w": kbd_w, "pad_x": pad_x, "icon_w": icon_w, "gap": gap}
-
-
-func _draw_online_bar(cx: float, y: float, bar: Dictionary) -> void:
-	var w: float = bar["w"]
-	var h: float = bar["h"]
-	var fs: int = bar["fs"]
-	var rect := Rect2(cx - w * 0.5, y, w, h)
-	_online_btn_rect = rect
-	var hover: bool = rect.has_point(get_local_mouse_position())
-	_online_button(rect, false, hover, 0.07)
-	var cy := y + h * 0.5
-	var x := rect.position.x + float(bar["pad_x"])
-	# ◉ icon
-	var r := float(fs) * 0.40
-	draw_arc(Vector2(x + r, cy), r, 0.0, TAU, 20, Color(1, 1, 1), maxf(1.3, float(fs) * 0.12), true)
-	draw_circle(Vector2(x + r, cy), r * 0.42, Color(1, 1, 1))
-	x += float(bar["icon_w"])
-	var base := cy + (_font_i.get_ascent(fs) - _font_i.get_descent(fs)) * 0.5
-	_spaced(_font, x, base, String(bar["label"]), fs, Color(1, 1, 1), 0.12, 0)
-	x += _spaced_w(_font, String(bar["label"]), fs, 0.12) + 0.5 * float(fs) + float(bar["gap"])
-	_kbd(x, cy, "O", int(bar["kbd"]), true)
-
-
-func _online_button(rect: Rect2, focused: bool, hovered: bool, bg_alpha := 0.07) -> void:
+func _online_button(rect: Rect2, focused: bool, hovered: bool) -> void:
 	var sb := StyleBoxFlat.new()
 	var hot := focused or hovered
-	sb.bg_color = Color(1.0, 0.847, 0.227, 0.20) if hot else Color(1, 1, 1, bg_alpha)
-	sb.border_color = GOLD if hot else Color(1, 1, 1, 0.25)
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(int(round(0.5 * _vmin)))
+	sb.bg_color = BLUE if hot else Color("2c5f97")
+	sb.border_color = GOLD if focused else Color(1, 1, 1, 0.25)
+	sb.set_border_width_all(2 if focused else 1)
+	sb.set_corner_radius_all(int(round(0.9 * _vmin)))
 	draw_style_box(sb, rect)
 
 
@@ -986,12 +959,11 @@ func _draw_online_panel(x: float, y: float, panel_w: float) -> void:
 	_online_rects.clear()
 	var lay := _online_layout(net, panel_w)
 	var total_h := _online_panel_height(net, panel_w) + 2.0
-	# #online-panel: rgba(6,8,18,.6), 1px rgba(255,255,255,.14), radius 1vmin
 	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(6.0 / 255.0, 8.0 / 255.0, 18.0 / 255.0, 0.60)
+	sb.bg_color = Color(NAVY, 0.85)
 	sb.border_color = Color(1, 1, 1, 0.14)
 	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(int(round(1.0 * _vmin)))
+	sb.set_corner_radius_all(int(round(1.6 * _vmin)))
 	draw_style_box(sb, Rect2(x, y, panel_w, total_h))
 	var ox := x + 1.8 * _vmin
 	var oy := y + 1.5 * _vmin
@@ -1086,22 +1058,6 @@ func _draw_online_panel(x: float, y: float, panel_w: float) -> void:
 		_draw_rich_center(cx, oy + float(lay["status_y"]), lay["status_lines"], _font, st_s, GRAY, GOLD, st_lh)
 
 
-## "PRESS [KEY] REST" line with kbd chip; returns the clickable rect
-func _draw_prompt(cx: float, y: float, h: float, key: String, rest: String, start_s: int, kbd_s: int, alpha: float) -> Rect2:
-	var gap := 0.4 * _vmin
-	var press_w := _tw(_font_i, "PRESS", start_s) * 1.1
-	var rest_w := _tw(_font_i, rest, start_s) * 1.1
-	var kbd_w := _tw(_font_kbd, key, kbd_s) * 1.04 + float(kbd_s)
-	var total := press_w + gap + kbd_w + gap + rest_w
-	var sx := cx - total * 0.5
-	var scy := y + h * 0.5
-	var base := scy + (_font_i.get_ascent(start_s) - _font_i.get_descent(start_s)) * 0.5
-	_italic(sx, base, "PRESS", start_s, Color(1, 1, 1, alpha))
-	var kw := _kbd(sx + press_w + gap, scy, key, kbd_s, true)
-	_italic(sx + press_w + gap + kw + gap, base, rest, start_s, Color(1, 1, 1, alpha))
-	return Rect2(sx - 1.0 * _vmin, y, total + 2.0 * _vmin, h)
-
-
 # ============================================================ pause menu (Esc / P)
 
 func _draw_pause() -> void:
@@ -1171,41 +1127,77 @@ func _fmt_int(n: int) -> String:
 func _draw_result() -> void:
 	var net = main.net
 	var online: bool = net != null and net.racing
-	var n_total: int = main.total_racers()
-	var vmin := _vmin
-	var px := 4.2 * vmin
-	var ptop := 3.6 * vmin
-	var pbot := 3.2 * vmin
-	var card_w: float = minf(760.0, 0.92 * _vp.x)
-	var inner_w := card_w - 2.0 * px
-	var kicker_s := int(round(clampf(1.5 * vmin, 11.0, 17.0)))
-	var small_s := int(round(clampf(1.35 * vmin, 10.0, 15.0)))
-	var big_s := int(round(clampf(10.0 * vmin, 56.0, 124.0)))
-	var val_s := int(round(clampf(3.3 * vmin, 20.0, 40.0)))
-	var stat_s := int(round(clampf(1.5 * vmin, 11.0, 17.0)))
-	var row_s := int(round(clampf(1.7 * vmin, 12.0, 19.0)))
-	var start_s := int(round(clampf(2.6 * vmin, 16.0, 32.0)))
-	var kbd_s := int(round(clampf(1.45 * vmin, 11.0, 17.0)))
+	var m := 5.0 * _vmin
+	var content_w := minf(_vp.x - 2.0 * m, 190.0 * _vmin)
+	var x := (_vp.x - content_w) * 0.5
+	var y := _draw_menu_page("RACE COMPLETE", true) + 2.6 * _vmin
+	var btn_h := 7.4 * _vmin
+	var btn_y := _vp.y - btn_h - 3.0 * _vmin
+	var gap := 2.4 * _vmin
+	# online the next map is picked in the room, so the table gets the height instead
+	var cards_h := 0.0 if online else clampf(_vp.y * 0.27, 18.0 * _vmin, content_w / float(Route.IDS.size()) * 0.72)
+	var top_h := minf(btn_y - y - gap - (0.0 if online else cards_h + 5.4 * _vmin + gap), 62.0 * _vmin)
+	var left_w := (content_w - gap) * 0.5
+	_draw_result_summary(Rect2(x, y, left_w, top_h), online)
+	_draw_result_table(Rect2(x + left_w + gap, y, left_w, top_h), online)
+	y += top_h + gap
+	if online:
+		_start_rect = _draw_big_buttons(btn_y, btn_h, [["BACK TO ROOM", "ENTER", GREEN]])[0]
+		return
+	_draw_section(x, y + 1.9 * _vmin, "Next race", str(Route.IDS.size()))
+	_draw_map_cards(Rect2(x, y + 5.0 * _vmin, content_w, cards_h), true)
+	var again: bool = main.selected_map == main.route.id
+	_start_rect = _draw_big_buttons(btn_y, btn_h, [["RACE AGAIN" if again else "RACE THIS MAP", "ENTER", GREEN]])[0]
+
+
+## Left half: finish position, times and what happened on the way.
+func _draw_result_summary(box: Rect2, online: bool) -> void:
+	_box(box, Color(NAVY, 0.8), 1.6 * _vmin, Color(1, 1, 1, 0.14), 1.0)
+	var pad := 2.2 * _vmin
+	var x := box.position.x + pad
+	var w := box.size.x - 2.0 * pad
+	var place: int = main.finish_rank
+	var num := str(place)
+	var head_h := box.size.y * 0.42
+	var cy := box.position.y + head_h * 0.54
+	var size := int(minf(head_h * 0.72, 17.0 * _vmin))
+	var col := GOLD if place == 1 else Color("dfe7f0") if place == 2 else Color("f0a060") if place == 3 else Color.WHITE
+	var nw := _label(x, cy, num, size, col)
+	_label(x + nw + 0.6 * _vmin, cy - float(size) * 0.2, _ordinal(place).substr(num.length()), int(size * 0.4), col)
+	_label(x + nw + 0.6 * _vmin, cy + float(size) * 0.24, "of %d" % main.total_racers(), int(size * 0.24), Color("a9c4e2"), 0, false)
+	var times: Array = [["TIME", main.fmt_time(main.finish_time)]]
+	if not online:
+		times.append(["NEW BEST" if main.new_best else "BEST", main.fmt_time(main.best_time)])
+	times.append(["SCORE", _fmt_int(main.score)])
+	var tx := x + maxf(w * 0.42, nw + float(size) * 1.1)
+	var th := head_h * 0.8 / float(times.size())
+	for i in times.size():
+		var ty := box.position.y + head_h * 0.14 + (float(i) + 0.5) * th
+		var gold: bool = times[i][0] == "NEW BEST"
+		_label(tx, ty, times[i][0], _fs(1.7), GOLD if gold else Color("a9c4e2"), 0, false)
+		_label(x + w, ty, times[i][1], int(minf(th * 0.62, 3.2 * _vmin)), GOLD if gold else Color.WHITE, 2)
 	var stats: Array = [
-		["CLOSE CALLS", str(main.near_misses)], ["HOPS", str(main.hops)], ["PEDESTRIANS", str(main.peds_count)],
-		["OVERTAKES", str(main.overtakes)], ["DRIFTS", str(main.drifts_banked)],
-		["TOP SPEED", "%d KM/H" % int(round(main.top_speed))], ["CRASHES", str(main.crashes)],
+		["CLOSE CALLS", str(main.near_misses)], ["OVERTAKES", str(main.overtakes)],
+		["HOPS", str(main.hops)], ["DRIFTS", str(main.drifts_banked)],
+		["PEDESTRIANS", str(main.peds_count)], ["CRASHES", str(main.crashes)],
+		["TOP SPEED", "%d KM/H" % int(round(main.top_speed))],
 	]
-	var stat_row_h := float(stat_s) * 1.45
-	var stat_lines: Array = []
-	var cur: Array = []
-	var cur_w := 0.0
-	for st in stats:
-		var iw := _spaced_w(_font, "◆", stat_s, 0.1) + 0.45 * vmin + _spaced_w(_font, st[0], stat_s, 0.1) + 0.5 * vmin + _spaced_w(_font, st[1], stat_s, 0.1)
-		if not cur.is_empty() and cur_w + 2.0 * vmin + iw > inner_w:
-			stat_lines.append(cur)
-			cur = []
-			cur_w = 0.0
-		cur_w += (2.0 * vmin if not cur.is_empty() else 0.0) + iw
-		cur.append(st)
-	if not cur.is_empty():
-		stat_lines.append(cur)
-	var stats_h := float(stat_lines.size()) * stat_row_h
+	var g := 0.9 * _vmin
+	var sy := box.position.y + head_h + 0.6 * _vmin
+	var sh := (box.end.y - pad - sy - 3.0 * g) / 4.0
+	for i in stats.size():
+		var wide := i == stats.size() - 1
+		var r := Rect2(x + float(i % 2) * (w + g) * 0.5, sy + floorf(i / 2.0) * (sh + g), w if wide else (w - g) * 0.5, sh)
+		_box(r, Color(1, 1, 1, 0.08), 0.9 * _vmin)
+		var fs := int(minf(sh * 0.5, 2.0 * _vmin))
+		_label(r.position.x + 1.3 * _vmin, r.get_center().y, stats[i][0], fs, Color("a9c4e2"), 0, false)
+		_label(r.end.x - 1.3 * _vmin, r.get_center().y, stats[i][1], int(fs * 1.15), Color.WHITE, 2, false)
+
+
+## Right half: the standings; whoever is still driving comes last.
+func _draw_result_table(box: Rect2, online: bool) -> void:
+	_box(box, Color(NAVY, 0.8), 1.6 * _vmin, Color(1, 1, 1, 0.14), 1.0)
+	var net = main.net
 	var rows: Array = []
 	if online:
 		# live standings: other humans may still be finishing (web renderOnlineResultTable)
@@ -1215,98 +1207,20 @@ func _draw_result() -> void:
 		for a in main.rivals.rivals:
 			rows.append({"name": a.name, "color": a.color, "time": a.finish, "me": false})
 		rows.append({"name": "YOU", "color": Color("8e1420"), "time": main.finish_time, "me": true})
-		rows.sort_custom(func(a, b): return float(a.time) < float(b.time))
-	var table_w: float = minf(560.0, inner_w)
-	var trow_h := float(row_s) * 2.05
-	var table_h := trow_h * float(rows.size())
-	var top_h := maxf(float(big_s) * 0.95, float(val_s) + float(small_s) * 1.5) + float(small_s) * 1.3
-	var start_h := float(start_s) * 1.35
-	var card_h: float = ptop + float(kicker_s) * 1.2 + 1.4 * vmin + top_h + 2.0 * vmin + stats_h + 1.8 * vmin + table_h + 2.4 * vmin + start_h + pbot
-	var x0 := (_vp.x - card_w) * 0.5
-	var y0 := maxf(0.0, (_vp.y - card_h) * 0.5)
-	_card(Rect2(x0, y0, card_w, card_h), 1.6 * vmin, Color(14.0 / 255.0, 16.0 / 255.0, 22.0 / 255.0, 0.90))
-	var cx := _vp.x * 0.5
-	var y := y0 + ptop
-	_spaced(_font, cx, y + float(kicker_s) * 0.9, "RACE COMPLETE", kicker_s, GOLD, 0.42, 1)
-	y += float(kicker_s) * 1.2 + 1.4 * vmin
-	var rank_n: int = main.finish_rank
-	var ord := _ordinal(rank_n)
-	var num_txt := str(rank_n)
-	var suf_txt := ord.substr(str(rank_n).length())
-	var total_txt := "/%d" % n_total
-	var times: Array = [["TIME", main.fmt_time(main.finish_time)], ["SCORE", _fmt_int(main.score)]]
-	if not online:
-		times.insert(1, ["BEST", main.fmt_time(main.best_time) + (" ★" if main.new_best else "")])
-	# position and times side by side, centred, and smaller when they would not fit the card
-	var fit := 1.0
-	var widths := []
-	var nsize := big_s
-	var group_w := 0.0
-	var total_w := 0.0
-	for attempt in 2:
-		nsize = int(float(big_s) * fit)
-		val_s = int(float(val_s) * fit)
-		group_w = maxf((_tw(_font_i, num_txt, nsize) + _tw(_font_i, suf_txt, int(float(nsize) * 0.46))) * 1.1 + 0.04 * float(nsize) + _tw(_font, total_txt, int(float(nsize) * 0.42)),
-			_spaced_w(_font, "FINISH POSITION", small_s, 0.24))
-		total_w = group_w
-		widths = times.map(func(tt): return maxf(_spaced_w(_font, tt[0], small_s, 0.24), _tw(_font, tt[1], val_s) * 1.04))
-		for w in widths:
-			total_w += 2.8 * vmin + w
-		if total_w <= inner_w:
-			break
-		fit = inner_w / total_w * 0.97
-	var gx := cx - total_w * 0.5
-	var nw := _tw(_font_i, num_txt, nsize) * 1.1
-	var sw := _tw(_font_i, suf_txt, int(float(nsize) * 0.46)) * 1.1
-	var base_b := y + float(small_s) * 1.3 + float(nsize) * 0.76
-	_spaced(_font, gx, y + float(small_s) * 0.9, "FINISH POSITION", small_s, GRAY, 0.24, 0)
-	_italic(gx, base_b, num_txt, nsize, GOLD)
-	_italic(gx + nw + 0.02 * float(nsize), base_b - float(nsize) * 0.30, suf_txt, int(float(nsize) * 0.46), GOLD)
-	draw_string(_font, Vector2(gx + nw + sw + 0.04 * float(nsize), base_b), total_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, int(float(nsize) * 0.42), GRAY)
-	var tx := gx + group_w
-	for i in times.size():
-		tx += 2.8 * vmin
-		var base_s := base_b - float(val_s) - 0.35 * vmin
-		_spaced(_font, tx, base_s, times[i][0], small_s, GRAY, 0.24, 0)
-		draw_string(_font, Vector2(tx, base_s + 0.4 * vmin + float(val_s) * 0.95), JRUtil.glyph(_font, times[i][1]), HORIZONTAL_ALIGNMENT_LEFT, -1, val_s, Color(1, 1, 1))
-		tx += widths[i]
-	y += top_h + 2.0 * vmin
-	for line in stat_lines:
-		var total := 0.0
-		for st in line:
-			total += _spaced_w(_font, "◆", stat_s, 0.1) + 0.45 * vmin + _spaced_w(_font, st[0], stat_s, 0.1) + 0.5 * vmin + _spaced_w(_font, st[1], stat_s, 0.1)
-		total += 2.0 * vmin * float(line.size() - 1)
-		var sx := cx - total * 0.5
-		var by := y + float(stat_s) * 0.9
-		for st in line:
-			sx += _spaced(_font, sx, by, "◆", stat_s, GOLD, 0.1, 0) + 0.45 * vmin
-			sx += _spaced(_font, sx, by, st[0], stat_s, Color("cfd6de"), 0.1, 0) + 0.5 * vmin
-			sx += _spaced(_font, sx, by, st[1], stat_s, Color(1, 1, 1), 0.1, 0) + 2.0 * vmin
-		y += stat_row_h
-	y += 1.8 * vmin - (stat_row_h - float(stat_s) * 1.1)
-	var t_x0 := cx - table_w * 0.5
-	var dot_r := 0.45 * float(row_s)
+		var key := func(r): return float(r.time) if float(r.time) >= 0.0 else INF
+		rows.sort_custom(func(a, b): return key.call(a) < key.call(b))
+	var pad := 1.2 * _vmin
+	var rh := (box.size.y - 2.0 * pad) / 8.0
+	var fs := int(minf(rh * 0.52, 2.5 * _vmin))
 	for i in rows.size():
 		var r: Dictionary = rows[i]
-		var ry := y + float(i) * trow_h
-		if r.me:
-			var sb := StyleBoxFlat.new()
-			sb.bg_color = Color(1.0, 0.847, 0.227, 0.12)
-			sb.set_corner_radius_all(int(round(0.4 * vmin)))
-			draw_style_box(sb, Rect2(t_x0, ry + 0.1 * vmin, table_w, trow_h - 0.2 * vmin))
-		var rcy := ry + trow_h * 0.5
-		var base := rcy + (_font.get_ascent(row_s) - _font.get_descent(row_s)) * 0.5
-		draw_string(_font, Vector2(t_x0 + 0.9 * vmin, base), str(i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, row_s, GOLD)
-		var dot_x := t_x0 + 0.9 * vmin + float(row_s) * 1.9
-		draw_circle(Vector2(dot_x, rcy), dot_r, r.color)
-		var nm_x := dot_x + dot_r + 1.0 * vmin
-		_spaced(_font, nm_x, base, r.name, row_s, Color(1, 1, 1), 0.06, 0)
-		var tm_txt: String = main.fmt_time(float(r.time)) if float(r.time) >= 0.0 else "ON TRACK…"
-		var tm_w := _tw(_font, tm_txt, row_s)
-		draw_string(_font, Vector2(t_x0 + table_w - 0.9 * vmin - tm_w, base), JRUtil.glyph(_font, tm_txt), HORIZONTAL_ALIGNMENT_LEFT, -1, row_s, Color("cfd6de"))
-		draw_line(Vector2(t_x0 + 0.9 * vmin, ry + trow_h), Vector2(t_x0 + table_w - 0.9 * vmin, ry + trow_h), Color(1, 1, 1, 0.07), 1.0)
-	y += table_h + 2.4 * vmin
-	if online:
-		_res_start_rect = _draw_prompt(cx, y, start_h, "ENTER", "BACK TO ROOM", start_s, kbd_s, _blink())
-	else:
-		_res_start_rect = _draw_prompt(cx, y, start_h, "ENTER", "TO RACE AGAIN", start_s, kbd_s, _blink())
+		var row := Rect2(box.position.x + pad, box.position.y + pad + float(i) * rh, box.size.x - 2.0 * pad, rh).grow_individual(0.0, -0.2 * _vmin, 0.0, -0.2 * _vmin)
+		_box(row, BLUE if r.me else Color(1, 1, 1, 0.08 if i % 2 == 0 else 0.03), 0.9 * _vmin)
+		var cy := row.get_center().y
+		_label(row.position.x + 2.4 * _vmin, cy, str(i + 1), fs, GOLD, 1, r.me)
+		var dot := Vector2(row.position.x + 6.0 * _vmin, cy)
+		draw_circle(dot, minf(rh * 0.27, 1.5 * _vmin), Color.WHITE, true, -1.0, true)
+		draw_circle(dot, minf(rh * 0.21, 1.2 * _vmin), r.color, true, -1.0, true)
+		_label(row.position.x + 8.6 * _vmin, cy, r.name, fs, Color.WHITE, 0, r.me)
+		var done: bool = float(r.time) >= 0.0
+		_label(row.end.x - 1.4 * _vmin, cy, main.fmt_time(float(r.time)) if done else "ON TRACK", fs, Color.WHITE if done else Color("a9c4e2"), 2, r.me)

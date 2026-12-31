@@ -107,6 +107,14 @@ func _run() -> void:
 	await _frames(200) # pass 1.9 s -> RESULT card
 	_check(main.race_state == "result", "result card state after the finish pause (state=%s)" % main.race_state)
 
+	# the map cards on the result screen pick the next race without touching the loaded map
+	_check(not main.hud.visible, "HUD hidden behind the result screen")
+	var loaded: String = main.route.id
+	await _key(KEY_RIGHT)
+	_check(main.selected_map != loaded and main.route.id == loaded and main.race_state == "result", "Right on the result screen only selects another map")
+	await _key(KEY_LEFT)
+	_check(main.selected_map == loaded, "Left selects the raced map again")
+
 	# Enter on the result card restarts to the countdown at the start line
 	await _key(KEY_ENTER)
 	await _frames(2)

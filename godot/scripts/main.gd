@@ -84,6 +84,7 @@ var drift_time := 0.0
 var hit_cool := 0.0
 var hit_pow := 0.0
 var best_time := 0.0
+var bests := {} # map id -> best time, for the map picker
 var new_best := false
 
 # overlay message (web #overlay-msg / showMsg)
@@ -647,14 +648,20 @@ func _begin_countdown() -> void:
 func start_race() -> void:
 	if race_state != "title":
 		return
-	if selected_map != route.id:
-		# the title picker only highlights/previews maps; the chosen one is loaded now, on start
-		start_pending = true
-		if get_tree().current_scene == self:
-			get_tree().reload_current_scene()
+	if _load_picked_map():
 		return
 	reset_world(START_S)
 	_begin_countdown()
+
+
+## The map cards only select; a map that is not the loaded one is loaded now, and its race starts.
+func _load_picked_map() -> bool:
+	if selected_map == route.id:
+		return false
+	start_pending = true
+	if get_tree().current_scene == self:
+		get_tree().reload_current_scene()
+	return true
 
 
 ## The room races on a map we do not have loaded: reload the scene with it, keeping the connection.
@@ -677,12 +684,13 @@ func restart_to_countdown() -> void:
 	_begin_countdown()
 
 
-## Enter / click on the result card: solo restarts at once, online it is back to the room.
+## Enter / click on the result screen: solo races the picked map at once, online it is back to the room.
 func result_primary_action() -> void:
 	if online_active():
 		net.back_to_room()
 		return
-	restart_to_countdown()
+	if not _load_picked_map():
+		restart_to_countdown()
 
 
 func can_pause() -> bool:
@@ -923,13 +931,16 @@ func ordinal(n: int) -> String:
 
 func _load_best() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load("user://best.cfg") == OK:
-		best_time = float(cfg.get_value("best", route.id, 0.0))
-	else:
-		best_time = 0.0
+	cfg.load("user://best.cfg")
+	for map_id in Route.IDS:
+		bests[map_id] = float(cfg.get_value("best", map_id, 0.0))
+	best_time = bests[route.id]
 
 
 func _save_best(v: float) -> void:
+	bests[route.id] = v
+	if get_tree().get_script() != null:
+		return # run by a test or a capture tool (--script): not a time the player drove
 	var cfg := ConfigFile.new()
 	cfg.load("user://best.cfg")
 	cfg.set_value("best", route.id, v)
@@ -1317,8 +1328,8 @@ func _process(delta: float) -> void:
 	_watch_gpu(delta)
 	_update_sky(delta)
 	_now += delta
-	# HUD hidden on the title screen (web #hud.hidden)
-	var show_hud: bool = race_state != "title"
+	# HUD hidden on the full-screen menus
+	var show_hud: bool = race_state != "title" and race_state != "result"
 	if hud != null and hud.visible != show_hud:
 		hud.visible = show_hud
 		minimap.visible = show_hud
