@@ -12,7 +12,7 @@ const NET_COLORS := [
 const MAX_PLAYERS := 8
 ## Players only share a room when this matches (server.js checks). Raise it with every change to the
 ## messages, the maps or the handling, so a tab left open on the old build cannot join the new one.
-const PROTO := 4
+const PROTO := 5
 const SEND_EVERY := 1.0 / 30.0
 const MAX_RETRIES := 3
 const RETRY_DELAY := 0.35
@@ -40,7 +40,7 @@ var _start_msg := {} # a start that came before our map was ready
 var lag := 0.0
 var pings: Array = []
 var ping_t := 0.0
-var ping_at := 0.0
+var _clock: Array = [] # [round trip, server's clock minus ours], latest few
 var _hidden_cb # kept, or the browser callback is freed
 var rtc = load("res://scripts/rtc.gd").new()
 var _last_at := {} # sender id + message type -> send time of the newest one used
@@ -330,6 +330,11 @@ func tick(dt: float) -> void:
 		_map_wait -= dt
 		if _map_wait <= 0.0:
 			_send_map()
+	if connected:
+		ping_t -= dt
+		if ping_t <= 0.0:
+			ping_t = 2.0
+			send({"t": "ping", "a": _now()})
 	if not racing:
 		return
 	send_t -= dt
@@ -337,11 +342,6 @@ func tick(dt: float) -> void:
 		send_t = SEND_EVERY
 		if main != null and main.race_state != "title":
 			send_state()
-	ping_t -= dt
-	if ping_t <= 0.0:
-		ping_t = 2.0
-		ping_at = _now()
-		send({"t": "ping"})
 	traffic_t -= dt
 	if traffic_t <= 0.0 and you == host:
 		traffic_t = 0.1
@@ -454,6 +454,8 @@ func was_open_reset() -> void:
 	_map_wait = -1.0
 	_start_msg = {}
 	_last_at.clear()
+	_clock.clear()
+	ping_t = 0.0
 	ws = null
 	connected = false
 	_was_open = false
@@ -578,9 +580,21 @@ func _on_msg(m: Dictionary, now := _now()) -> void:
 			return
 		_start_msg = {}
 		var seed_val := int(m.get("seed", 786)) & 0x7fffffff
-		start_online(players, seed_val)
+		# how long ago the server started the race, by its own clock: one start for everyone, however late this came
+		var ago := 0.0
+		if m.has("at") and not _clock.is_empty():
+			var c: Array = _clock[0]
+			for x in _clock:
+				if x[0] < c[0]:
+					c = x
+			ago = maxf(0.0, now + float(c[1]) - float(m["at"]))
+		start_online(players, seed_val, ago)
 	elif t == "pong":
-		pings.append((now - ping_at) / 2.0)
+		var trip := maxf(0.0, now - float(m.get("a", now)))
+		_clock.append([trip, float(m.get("at", 0.0)) + trip * 0.5 - now])
+		if _clock.size() > 8:
+			_clock.pop_front()
+		pings.append(trip / 2.0)
 		while pings.size() > 5:
 			pings.pop_front()
 		var mn: float = pings[0]
@@ -612,7 +626,7 @@ func _on_msg(m: Dictionary, now := _now()) -> void:
 
 # ============================================================ outgoing protocol
 
-func start_online(list: Array, seed_val: int) -> void:
+func start_online(list: Array, seed_val: int, ago := 0.0) -> void:
 	racing = true
 	send_here()
 	in_lobby = false
@@ -623,7 +637,7 @@ func start_online(list: Array, seed_val: int) -> void:
 	_best_off.clear()
 	_seen_hits.clear()
 	if main != null:
-		main.start_online_race(list.duplicate(true), seed_val)
+		main.start_online_race(list.duplicate(true), seed_val, ago)
 
 
 func send_state(standing := false) -> void:
@@ -714,10 +728,11 @@ func send_traffic() -> void:
 
 # ============================================================ standings (web sortedStandings / finishRank)
 
+## The player's colour and number, given by the server and theirs until they leave the room.
 func racer_slot(id: String) -> int:
 	for i in players.size():
 		if String(players[i].get("id", "")) == id:
-			return i
+			return int(players[i].get("slot", i))
 	return 0
 
 
@@ -734,7 +749,7 @@ func sorted_standings() -> Array:
 	list.append({"id": you, "name": "YOU", "me": true, "fin": me_fin, "s": main.car.road_s if main != null and main.car != null else 0.0, "slot": my_slot})
 	if main != null and main.rivals != null:
 		for r in main.rivals.net_racers:
-			list.append({"id": r.net_id, "name": r.name, "me": false, "fin": r.finish, "s": r.d_s, "slot": r.slot})
+			list.append({"id": r.net_id, "name": r.name, "me": false, "fin": r.finish, "s": r.d_s, "slot": r.paint})
 	list.sort_custom(func(a, b):
 		var af: float = float(a.fin)
 		var bf: float = float(b.fin)

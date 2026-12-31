@@ -165,8 +165,8 @@ class StubMain extends Node:
 	func map_display_name(id: String) -> String:
 		return "OLD CITY" if id == "city" else "GULBERG → DHA RAHBAR"
 
-	func start_online_race(players: Array, seed_val: int) -> void:
-		starts.append({"players": players, "seed": seed_val})
+	func start_online_race(players: Array, seed_val: int, ago := 0.0) -> void:
+		starts.append({"players": players, "seed": seed_val, "go": Time.get_ticks_usec() / 1.0e6 - ago})
 		race_state = "countdown"
 
 	func net_apply_bump(id: String, x: float, z: float) -> void:
@@ -255,6 +255,7 @@ func _test_game_online() -> void:
 	net.host = "p1"
 	net.players = players.duplicate(true)
 	main.start_online_race(players.duplicate(true), 4242)
+	_check(car._paint_mats[0].get_shader_parameter("base_color") == net.NET_COLORS[1] and car._paint_mats[0].get_shader_parameter("number") == 22, "our own car wears the colour and number the others see")
 	_check(_traffic_sig(main.traffic) == sig1, "same room seed gives the same traffic fleet on every client")
 	alice = rivals.net_racers[0]
 	chen = rivals.net_racers[1]
@@ -294,7 +295,7 @@ func _test_game_online() -> void:
 	# ghosts: state packets + rank / callouts
 	rivals.apply_net_state("p1", car.road_s + 20.0, 2.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0)
 	rivals.apply_net_state("p3", car.road_s - 10.0, 6.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0)
-	main.race_time = 5.0
+	main.go_at -= 5.0 # the race clock is real time online
 	await _frames(4)
 	_check(main.rank == 2 and main.ahead != null and main.ahead.name == "ALICE" and main.behind != null and main.behind.name == "CHEN", "online ranking: ALICE ahead, CHEN behind -> P2 (rank=%d)" % main.rank)
 	_check(main.ahead.fin == false and main.behind.fin == false, "drivers still racing are not marked FIN")
@@ -363,6 +364,15 @@ func _test_game_online() -> void:
 	_check(main.race_state == "finished" and main.finish_rank == 2 and main.rank == 2, "finish rank counts finished ghosts faster than us (P2: ALICE 41.0, us 42.0)")
 	_check(not main.new_best and main.best_time == best_before, "online finish does not save a best time")
 	var st: Array = net.sorted_standings()
+	chen.finish = 41.5 # was faster, but the news came after we finished
+	await _frames(3)
+	_check(main.finish_rank == 3 and net.sorted_standings()[2].me, "a late report of a faster finish corrects our position")
+	net.players = [players[0], players[1]]
+	rivals.drop_missing_net(net.players)
+	_check(rivals.net_racers.size() == 2 and main.total_racers() == 3, "someone who finished and left stays in the results")
+	net.players = players.duplicate(true)
+	chen.finish = -1.0
+	await _frames(3)
 	_check(st.size() == 3 and st[0].name == "ALICE" and st[0].me == false and st[1].me == true and st[2].name == "CHEN", "standings order: ALICE (41.0), YOU (42.0), CHEN (on track)")
 	_check(st[1].fin >= 42.0 and st[2].fin < 0.0, "standings carry finish times (YOU 42.0, CHEN on track)")
 	await _frames(240)
@@ -611,6 +621,8 @@ func _test_relay() -> void:
 		var s1: Dictionary = st1.starts[0]
 		var s2: Dictionary = st2.starts[0]
 		_check(s1.seed == s2.seed and s1.players.size() == 3 and s2.players.size() == 3, "both clients get the same seed (%s) and 3 players" % str(s1.seed))
+		_check(absf(s1.go - s2.go) < 0.03, "and the same starting moment (%.0f ms apart)" % (absf(s1.go - s2.go) * 1000.0))
+		_check(s1.players.map(func(p): return int(p.slot)) == [0, 1, 2], "each player has a colour of their own")
 		_check(String(s1.players[0].name) == "ALICE", "start player list is host-first (ALICE first)")
 		_check(n1.racing and n2.racing and not n1.guest() and n2.guest(), "both are racing; host vs guest roles set")
 	# duplicate start ignored mid-race

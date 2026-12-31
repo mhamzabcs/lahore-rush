@@ -82,7 +82,7 @@ try {
   const t0 = Date.now(), links = await b.js('__s.pcs.length');
   await a.key('ArrowRight', 39);
   await a.until("__s.map !== 'rahbar'"); await a.key('Enter', 13); // at once: the start waits for whoever is still loading
-  check(await b.until('__s.start', 25000) && await a.js('__s.start'), `host changes the map, both load it, race starts (${Date.now() - t0} ms)`);
+  check(await b.until('__s.start', 25000) && await a.until('__s.start'), `host changes the map, both load it, race starts (${Date.now() - t0} ms)`);
   check(await b.js('__s.pcs.length') === links && await b.js('__s.map') === 'city', 'same room, same links');
   await wait(5000);
   if (process.env.SHOTS) await a.shot(process.env.SHOTS + '/race.png');

@@ -227,12 +227,41 @@ func _draw_position() -> void:
 		n_b = behind.name
 	_gap_row(gap_x, y1, gap_size, true, g_a, n_a)
 	_gap_row(gap_x, y2, gap_size, false, g_b, n_b)
-	if main.online_active() and main.net.rtc.enabled:
-		var links: PackedStringArray = []
-		for p in main.net.players:
-			if String(p.get("id", "")) != main.net.you:
-				links.append(main.net.link_text(String(p.get("id", ""))))
-		_text(_font, left, rank_y + 1.1 * label_size + 0.6 * _vmin, "  ".join(links), int(label_size), GRAY, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
+	if main.online_active():
+		_draw_ranking(left, rank_y + 2.2 * _vmin)
+
+
+## Everyone in the race in order, with the distance to the leader and how we reach them.
+func _draw_ranking(x: float, y: float) -> void:
+	var list: Array = main.net.sorted_standings()
+	var fs := _px(11.0, 1.5, 18.0)
+	var row := 1.75 * float(fs)
+	var name_w := 0.0
+	for r in list:
+		name_w = maxf(name_w, _tw(_font, r.name, fs))
+	var x_gap := x + 3.0 * float(fs) + name_w + float(fs)
+	var x_link := x_gap + _tw(_font, "0000 m left", fs) + 0.8 * float(fs)
+	var w := x_link - x + (_tw(_font, "0000 ms", fs) if main.net.rtc.enabled else 0.0)
+	draw_rect(Rect2(x - 0.6 * float(fs), y, w + 0.6 * float(fs), row * float(list.size()) + 0.5 * float(fs)), Color(0.02, 0.025, 0.035, 0.5))
+	for i in list.size():
+		var r: Dictionary = list[i]
+		var cy := y + 0.25 * float(fs) + row * (float(i) + 0.5)
+		var base := _baseline_center(cy, fs)
+		if r.me:
+			draw_rect(Rect2(x - 0.6 * float(fs), cy - row * 0.5, w + 0.6 * float(fs), row), Color(1.0, 0.847, 0.227, 0.16))
+		_text(_font, x, base, str(i + 1), fs, GOLD, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
+		draw_circle(Vector2(x + 1.9 * float(fs), cy), 0.38 * float(fs), main.net.net_color(int(r.slot)))
+		_text(_font, x + 3.0 * float(fs), base, r.name, fs, WHITE, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
+		var gap := "LEADER"
+		if float(r.fin) >= 0.0:
+			gap = main.fmt_time(float(r.fin))
+		elif float(list[0].fin) >= 0.0:
+			gap = "%d m left" % maxi(0, roundi(main.route.finish_s - float(r.s)))
+		elif i > 0:
+			gap = "+%d m" % maxi(0, roundi(float(list[0].s) - float(r.s)))
+		_text(_font, x_gap, base, gap, fs, GRAY, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
+		if not r.me and main.net.rtc.enabled:
+			_text(_font, x_link, base, main.net.link_text(r.id).trim_prefix("LIVE LINK ").trim_prefix("VIA "), fs, DIM, HORIZONTAL_ALIGNMENT_LEFT, -1.0, false)
 
 
 func _gap_row(x: float, y: float, size: int, up: bool, gap_txt: String, name: String) -> void:

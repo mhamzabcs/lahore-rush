@@ -772,6 +772,15 @@ func _build_shell() -> Node3D:
 	return holder
 
 
+## Online everyone sees this car in its room colour, its driver too. No arguments: back to red 27.
+func set_livery(color := CAR_COLOR_PAINT, number := 27) -> void:
+	var paint: ShaderMaterial = _paint_mats[0]
+	paint.set_shader_parameter("base_color", color)
+	paint.set_shader_parameter("livery_color", Color(0.05, 0.05, 0.06) if color.get_luminance() > 0.45 else null) # as in RaceCar.body_mats
+	for m in _paint_mats:
+		m.set_shader_parameter("number", number)
+
+
 func _std_mat(albedo: Color, metallic: float, roughness: float) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = albedo

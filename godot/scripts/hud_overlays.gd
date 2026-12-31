@@ -1034,7 +1034,7 @@ func _draw_online_panel(x: float, y: float, panel_w: float) -> void:
 				draw_style_box(psb, pr)
 				var dot: float = it["dot"]
 				var rcy := py + pill_h * 0.5
-				draw_circle(Vector2(px + 1.1 * _vmin + dot * 0.5, rcy), dot * 0.5, net.net_color(i))
+				draw_circle(Vector2(px + 1.1 * _vmin + dot * 0.5, rcy), dot * 0.5, net.net_color(int(p.get("slot", i))))
 				var tbase := rcy + (_font.get_ascent(fs_p) - _font.get_descent(fs_p)) * 0.5
 				draw_string(_font, Vector2(px + 1.1 * _vmin + dot + 0.5 * _vmin, tbase), JRUtil.glyph(_font, String(it["label"])), HORIZONTAL_ALIGNMENT_LEFT, -1, fs_p, Color(1, 1, 1))
 				px += pw + gap_p
@@ -1229,37 +1229,47 @@ func _draw_result() -> void:
 	var y := y0 + ptop
 	_spaced(_font, cx, y + float(kicker_s) * 0.9, "RACE COMPLETE", kicker_s, GOLD, 0.42, 1)
 	y += float(kicker_s) * 1.2 + 1.4 * vmin
-	var pos_x := cx - 1.1 * vmin
 	var rank_n: int = main.finish_rank
 	var ord := _ordinal(rank_n)
-	_spaced(_font, pos_x, y + float(small_s) * 0.9, "FINISH POSITION", small_s, GRAY, 0.24, 1)
 	var num_txt := str(rank_n)
 	var suf_txt := ord.substr(str(rank_n).length())
-	var nsize := big_s
-	var nw := _tw(_font_i, num_txt, nsize) * 1.1
-	var sw := _tw(_font_i, suf_txt, int(round(float(nsize) * 0.46))) * 1.1
 	var total_txt := "/%d" % n_total
-	var div_w := _tw(_font, total_txt, int(round(float(nsize) * 0.42)))
-	var group_w := nw + sw + 0.02 * float(nsize) + div_w
-	var gx := pos_x - group_w * 0.5
+	var times: Array = [["TIME", main.fmt_time(main.finish_time)], ["SCORE", _fmt_int(main.score)]]
+	if not online:
+		times.insert(1, ["BEST", main.fmt_time(main.best_time) + (" ★" if main.new_best else "")])
+	# position and times side by side, centred, and smaller when they would not fit the card
+	var fit := 1.0
+	var widths := []
+	var nsize := big_s
+	var group_w := 0.0
+	var total_w := 0.0
+	for attempt in 2:
+		nsize = int(float(big_s) * fit)
+		val_s = int(float(val_s) * fit)
+		group_w = maxf((_tw(_font_i, num_txt, nsize) + _tw(_font_i, suf_txt, int(float(nsize) * 0.46))) * 1.1 + 0.04 * float(nsize) + _tw(_font, total_txt, int(float(nsize) * 0.42)),
+			_spaced_w(_font, "FINISH POSITION", small_s, 0.24))
+		total_w = group_w
+		widths = times.map(func(tt): return maxf(_spaced_w(_font, tt[0], small_s, 0.24), _tw(_font, tt[1], val_s) * 1.04))
+		for w in widths:
+			total_w += 2.8 * vmin + w
+		if total_w <= inner_w:
+			break
+		fit = inner_w / total_w * 0.97
+	var gx := cx - total_w * 0.5
+	var nw := _tw(_font_i, num_txt, nsize) * 1.1
+	var sw := _tw(_font_i, suf_txt, int(float(nsize) * 0.46)) * 1.1
 	var base_b := y + float(small_s) * 1.3 + float(nsize) * 0.76
+	_spaced(_font, gx, y + float(small_s) * 0.9, "FINISH POSITION", small_s, GRAY, 0.24, 0)
 	_italic(gx, base_b, num_txt, nsize, GOLD)
-	_italic(gx + nw + 0.02 * float(nsize), base_b - float(nsize) * 0.30, suf_txt, int(round(float(nsize) * 0.46)), GOLD)
-	draw_string(_font, Vector2(gx + nw + sw + 0.04 * float(nsize), base_b), total_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, int(round(float(nsize) * 0.42)), GRAY)
-	var times: Array = [
-		["TIME", main.fmt_time(main.finish_time)],
-		["BEST", "—" if online else (main.fmt_time(main.best_time) + (" ★" if main.new_best else ""))],
-		["SCORE", _fmt_int(main.score)],
-	]
-	var tx := pos_x + group_w * 0.5 + 4.5 * vmin
-	var col_gap := 2.8 * vmin
-	for tt in times:
-		var lw := _spaced_w(_font, tt[0], small_s, 0.24)
-		var vw := _tw(_font, tt[1], val_s) * 1.04
+	_italic(gx + nw + 0.02 * float(nsize), base_b - float(nsize) * 0.30, suf_txt, int(float(nsize) * 0.46), GOLD)
+	draw_string(_font, Vector2(gx + nw + sw + 0.04 * float(nsize), base_b), total_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, int(float(nsize) * 0.42), GRAY)
+	var tx := gx + group_w
+	for i in times.size():
+		tx += 2.8 * vmin
 		var base_s := base_b - float(val_s) - 0.35 * vmin
-		_spaced(_font, tx, base_s, tt[0], small_s, GRAY, 0.24, 0)
-		draw_string(_font, Vector2(tx, base_s + 0.4 * vmin + float(val_s) * 0.95), JRUtil.glyph(_font, tt[1]), HORIZONTAL_ALIGNMENT_LEFT, -1, val_s, Color(1, 1, 1))
-		tx += maxf(lw, vw) + col_gap
+		_spaced(_font, tx, base_s, times[i][0], small_s, GRAY, 0.24, 0)
+		draw_string(_font, Vector2(tx, base_s + 0.4 * vmin + float(val_s) * 0.95), JRUtil.glyph(_font, times[i][1]), HORIZONTAL_ALIGNMENT_LEFT, -1, val_s, Color(1, 1, 1))
+		tx += widths[i]
 	y += top_h + 2.0 * vmin
 	for line in stat_lines:
 		var total := 0.0

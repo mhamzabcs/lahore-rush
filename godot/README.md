@@ -120,8 +120,10 @@ A new map needs an entry in the exporter and its id in `Route.IDS`.
   (`BEST —`, `ENTER BACK TO ROOM`); P/R/pause disabled online, Esc mid-race leaves the room.
   The room stays: after a race everyone goes back to its lobby, where the host can pick another map
   (Left/Right or a click) and start again. The connection is kept while the scene reloads with the new
-  map (`main.load_room_map`), the start waits up to 10 s for whoever is still loading, and an empty room
-  keeps its code for 10 minutes. Relay URL defaults to
+  map (`main.load_room_map`), the start waits up to 20 s for whoever is still loading, and an empty room
+  keeps its code for 10 minutes. Each player has a colour and number (`slot`, from the server) that all screens
+  show, their own included. The race clock is the server's: everyone starts at the same moment and times
+  compare, also on a computer that stutters. Relay URL defaults to
   `ws://localhost:8080` (`LR_SERVER` env overrides). `tests/net_test.gd` covers the game-level
   online race plus a real relay integration (spawns `node server.js`, two clients, typing/join via
   the title UI).

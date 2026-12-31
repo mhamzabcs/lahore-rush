@@ -50,6 +50,7 @@ var race_state := "title" # title | countdown | race | finished | result
 var paused := false
 var count_t := 0.0
 var race_time := 0.0
+var go_at := -1.0 # online: when the race began or begins (seconds, Time.get_ticks), the same moment for everyone
 var finish_time := 0.0
 var finish_t := 0.0
 var cp := 0
@@ -432,7 +433,7 @@ static func grid_slot(i: int) -> Dictionary:
 
 func total_racers() -> int:
 	if online_active() and net.players.size() > 0:
-		return maxi(2, net.players.size())
+		return maxi(2, rivals.net_racers.size() + 1)
 	return 8
 
 
@@ -625,6 +626,7 @@ func _build_gantry_labels() -> void:
 # ============================================================ flow (title / countdown / race / result / pause)
 
 func _begin_countdown() -> void:
+	go_at = -1.0
 	race_state = "countdown"
 	count_t = COUNTDOWN_TIME
 	_last_count = -1
@@ -801,9 +803,10 @@ func reset_world(s: float, start_d: float = START_D, online_seed: int = -1, onli
 
 ## The relay said the room started (web startOnlineRace): humans are the grid, AI rivals parked,
 ## shared traffic seed so every client gets the same fleet.
-func start_online_race(players: Array, seed_val: int) -> void:
+func start_online_race(players: Array, seed_val: int, ago := 0.0) -> void:
 	if net == null:
 		return
+	var go := Time.get_ticks_usec() / 1.0e6 + COUNTDOWN_TIME - ago
 	net.racing = true
 	net.in_lobby = false
 	net.ui_open = false
@@ -823,11 +826,15 @@ func start_online_race(players: Array, seed_val: int) -> void:
 	last_rank = my_slot + 1
 	ahead = null
 	behind = null
+	var paint: int = net.racer_slot(net.you)
+	car.set_livery(net.net_color(paint), 11 * (paint + 1))
 	_begin_countdown()
+	go_at = go
 
 
 ## Left the room / relay closed: back to the title diorama with the AI grid restored.
 func on_net_leave(had_disconnect: bool) -> void:
+	car.set_livery()
 	traffic.follow_host = false
 	reset_world(START_S)
 	race_state = "title"
@@ -885,6 +892,8 @@ func skip_countdown() -> void:
 	if race_state == "countdown":
 		race_state = "race"
 		count_t = 0.0
+		if go_at >= 0.0:
+			go_at = Time.get_ticks_usec() / 1.0e6
 		_clear_msg()
 
 
@@ -1189,7 +1198,7 @@ func finish_race() -> void:
 func _physics_process(delta: float) -> void:
 	var live := race_state == "race"
 	if race_state == "countdown":
-		count_t -= delta
+		count_t = go_at - Time.get_ticks_usec() / 1.0e6 if go_at >= 0.0 else count_t - delta
 		var num := ceili(count_t)
 		if num != _last_count and num >= 1 and num <= 3:
 			_last_count = num
@@ -1205,7 +1214,8 @@ func _physics_process(delta: float) -> void:
 				audio.go()
 			live = true
 	elif race_state == "race":
-		race_time += delta
+		# online by the clock: adding up steps falls behind on a computer that stutters
+		race_time = Time.get_ticks_usec() / 1.0e6 - go_at if go_at >= 0.0 else race_time + delta
 		if hint_t > 0.0:
 			hint_t -= delta
 		_update_race_logic(delta)
@@ -1213,6 +1223,9 @@ func _physics_process(delta: float) -> void:
 			live = false
 	elif race_state == "finished" or race_state == "result":
 		finish_t += delta
+		if online_active(): # someone who beat us may only be reported now
+			finish_rank = net.finish_rank(finish_time)
+			rank = finish_rank
 		if race_state == "finished" and finish_t > 1.9:
 			race_state = "result"
 

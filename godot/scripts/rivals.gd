@@ -113,6 +113,7 @@ class Racer:
 	# online ghost fields (web net.racers: carried on at the last velocity between packets)
 	var net_id := ""
 	var slot := 0
+	var paint := 0 # online: colour and number, the same on every screen
 	var is_net := false
 	var t_s := 0.0
 	var t_d := 0.0
@@ -233,6 +234,22 @@ func _build_racers() -> void:
 		ai_racers.append(r)
 
 
+## The driver's name over an online car, the same size on screen at any distance.
+func _add_name_tag(r: Racer) -> void:
+	var tag := Label3D.new()
+	tag.text = r.name
+	tag.font_size = 48
+	tag.outline_size = 14
+	tag.pixel_size = 0.0005
+	tag.fixed_size = true
+	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	tag.modulate = r.color.lerp(Color.WHITE, 0.35)
+	tag.outline_modulate = Color(0.02, 0.025, 0.035, 0.85)
+	tag.position.y = 1.65
+	tag.visibility_range_end = 220.0
+	r.node.add_child(tag)
+
+
 func _make_racer_visual(r: Racer) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Rival_" + r.name
@@ -250,7 +267,7 @@ func _make_racer_visual(r: Racer) -> Node3D:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	# racing number: first two digits of the plate, or the grid slot for an online racer
 	var digits := r.plate.get_slice(" ", 1)
-	var number := int(digits.left(2)) if digits.length() >= 2 else 11 * (r.idx + 1)
+	var number := int(digits.left(2)) if digits.length() >= 2 else 11 * (r.paint + 1)
 	RaceCar.dress(mi, RaceCar.body_mats(r.color, clampi(number, 10, 99), 0.10 + 0.04 * float(r.idx % 4)))
 	holder.add_child(mi)
 	r.flames = RaceCar.add_flames(body)
@@ -384,7 +401,8 @@ func start_online(players: Array, you_id: String) -> void:
 		r.slot = pi
 		r.idx = idx
 		r.name = String(p.get("name", "RIVAL"))
-		r.color = NET_COLORS[posmod(pi, NET_COLORS.size())]
+		r.paint = int(p.get("slot", pi))
+		r.color = NET_COLORS[posmod(r.paint, NET_COLORS.size())]
 		r.plate = ""
 		r.vmax = _ai_vmax
 		r.home = 2.0
@@ -392,6 +410,7 @@ func start_online(players: Array, you_id: String) -> void:
 		r.path.resize(PLAN_N + 1)
 		r.node = _make_racer_visual(r)
 		r.node.name = "Net_" + r.name
+		_add_name_tag(r)
 		add_child(r.node)
 		net_racers.append(r)
 		var g := _grid_slot(mini(pi, 7))
@@ -472,7 +491,7 @@ func drop_missing_net(players_now: Array) -> void:
 			if String(p.get("id", "")) == r.net_id:
 				found = true
 				break
-		if not found:
+		if not found and r.finish < 0.0: # whoever finished keeps their place in the results
 			if r.node != null and is_instance_valid(r.node):
 				r.node.queue_free()
 			net_racers.remove_at(i)
