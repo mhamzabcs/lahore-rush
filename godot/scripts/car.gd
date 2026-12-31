@@ -42,7 +42,7 @@ const HB_BRAKE := 4.0
 const REVERSE_ACC := 11.0
 const REVERSE_VMAX := 8.5
 # 6-speed gearbox
-const GEAR_TOPS := [30.0, 56.0, 85.0, 117.0, 153.0, 240.0]
+const GEAR_TOPS := [30.0, 56.0, 85.0, 117.0, 153.0, 280.0]
 const GEAR_PULL := [1.30, 1.24, 1.18, 1.13, 1.08, 1.0]
 const GEAR_DOWN := 0.82
 const SHIFT_UP_T := 0.20
@@ -674,7 +674,7 @@ func _substep(dt: float) -> void:
 	var lin := linear_velocity
 	var sp := Vector2(lin.x, lin.z).length()
 	if sp > 0.01:
-		var kd := (0.018 + 0.0011 * sp) if grounded_now else (0.004 + 0.00025 * sp)
+		var kd := (0.018 + 0.0008 * sp) if grounded_now else (0.004 + 0.00025 * sp)
 		if grounded_now and route != null and route.verge > 0.0 and absf(road_d) > route.road_half + 0.4:
 			kd += GRASS_DRAG
 		var dv := minf(sp, kd * sp * dt)

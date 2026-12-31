@@ -184,7 +184,7 @@ func setup(p_route: Route, p_traffic, p_player: RigidBody3D) -> void:
 func _motor(v: float, boost: bool, g: int) -> float:
 	var vmax := 57.0 if boost else 46.5
 	var pull: float = [1.30, 1.24, 1.18, 1.13, 1.08, 1.0][clampi(g, 1, 6) - 1]
-	return (23.0 if boost else 14.5) * (1.0 - 0.72 * minf(1.0, v / vmax)) * pull - (0.018 + 0.0011 * v) * v
+	return (23.0 if boost else 14.5) * (1.0 - 0.72 * minf(1.0, v / vmax)) * pull - (0.018 + 0.0008 * v) * v
 
 
 func _top_speed(boost: bool) -> float:
@@ -865,7 +865,7 @@ func _update_racer(a: Racer, dt: float, finish_s: float) -> void:
 		tow = _scan_tow(a, dt)
 	a.draft = JRUtil.damp(a.draft, tow, 1.6 if tow > 0.0 else 2.5, dt)
 	if a.speed < v_target:
-		var acc: float = (-1.2 - (0.018 + 0.0011 * a.speed) * a.speed if a.shift_t > 0.0 else _motor(a.speed, boosting, a.gear)) - 17.0 * route.grade_at(a.s) * 2.4 + a.draft * 3.2
+		var acc: float = (-1.2 - (0.018 + 0.0008 * a.speed) * a.speed if a.shift_t > 0.0 else _motor(a.speed, boosting, a.gear)) - 17.0 * route.grade_at(a.s) * 2.4 + a.draft * 3.2
 		a.speed = clampf(a.speed + acc * dt, 0.0, v_target)
 	else:
 		a.speed = maxf(v_target, a.speed - AI_BRAKE * dt)
