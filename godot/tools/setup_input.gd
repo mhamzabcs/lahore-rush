@@ -11,6 +11,7 @@ const ACTIONS := {
 	"jump": [KEY_SPACE],
 	"handbrake": [KEY_C],
 	"nitro": [KEY_SHIFT],
+	"look_back": [KEY_B],
 	"start": [KEY_ENTER],
 	"pause": [KEY_P],
 	"restart": [KEY_R],

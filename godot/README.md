@@ -28,6 +28,7 @@ godot --headless --path godot --script res://tests/route_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/bounds_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/plains_test.gd   # Open Plains: lanes, grass, fence, rails
 godot --headless --path godot --fixed-fps 120 --script res://tests/race_test.gd
+godot --headless --path godot --fixed-fps 120 --script res://tests/look_back_test.gd   # hold B: view of the nose and the road behind, and back
 godot --headless --path godot --fixed-fps 120 --script res://tests/traffic_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/ai_test.gd
 godot --headless --path godot --fixed-fps 120 --script res://tests/peds_test.gd
@@ -418,6 +419,7 @@ godot/
 | `jump` | Space | same |
 | `handbrake` | C | same |
 | `nitro` | Shift | same |
+| `look_back` | B (hold) | none, Godot only |
 | `start` | Enter | same |
 | `pause` | P | same |
 | `restart` | R | same |

@@ -3,9 +3,14 @@ extends Camera3D
 ## damped yaw, speed-dependent distance / FOV, shift kick, landing shake, slide roll, and road
 ## height / slope following for the curved route (underpass, flyover ramps).
 
+const BACK_DIST := 6.8 # look-back camera: metres in front of the car centre
+const BACK_MIN := 2.6 # just clear of the nose (2.14)
+
 var target: RigidBody3D # car (reads state fields from scripts/car.gd)
 var title_mode := false # title screen: slow orbit around the parked car (web updateCamera TITLE branch)
 var _cam_yaw := 0.0
+var _pos := Vector3.ZERO # damped chase position; kept apart from global_position for the look-back view
+var _back_dist := BACK_DIST
 var _inited := false
 var _title_t := 0.0
 
@@ -32,6 +37,7 @@ func snap() -> void:
 	var gy := _ground_y()
 	var pos := Vector3(target.global_position.x, gy, target.global_position.z)
 	global_position = pos - fwd * 7.0 + Vector3(0.0, 2.4, 0.0)
+	_pos = global_position
 	var look := pos + _dir(target.heading) * 6.2
 	look.y = gy - tan(target.road_slope) * 6.2 * 0.7 + 1.95
 	look_at(look, Vector3.UP)
@@ -42,6 +48,21 @@ func snap() -> void:
 static func _dir(h: float) -> Vector3:
 	# heading 0 = facing -Z; positive yaw turns left (Godot +Y rotation)
 	return Vector3(-sin(h), 0.0, -cos(h))
+
+
+## How far in front of the car the look-back camera can sit before it is inside the vehicle ahead.
+func _free_ahead(from: Vector3, fwd: Vector3) -> float:
+	var free := BACK_DIST
+	var main := get_parent()
+	for list: Array in [main.traffic.vehicles, main.rivals.rivals]:
+		for e in list:
+			if not e.node.visible:
+				continue
+			var to: Vector3 = e.node.global_position - from
+			var along := to.dot(fwd)
+			if along > 0.0 and absf(to.cross(fwd).y) < e.half_wid + 0.4:
+				free = minf(free, along - e.half_len - 0.4)
+	return maxf(free, BACK_MIN)
 
 
 func _process(delta: float) -> void:
@@ -88,7 +109,7 @@ func _process(delta: float) -> void:
 	var dist := 7.0 - v_f * 0.055 + shift_kick * 0.32
 	var height := gy + 2.4 + jump_h * 0.8
 	var target_xz := car_ground - cfwd * dist
-	var pos := global_position
+	var pos := _pos
 	pos.x = JRUtil.damp(pos.x, target_xz.x, 14.0, delta)
 	pos.z = JRUtil.damp(pos.z, target_xz.z, 14.0, delta)
 	pos.y = JRUtil.damp(pos.y, height, 8.0, delta)
@@ -104,6 +125,7 @@ func _process(delta: float) -> void:
 		target.cam_shake = JRUtil.damp(shake, 0.0, 5.0, delta)
 	pos.x += sx * 0.3
 	pos.y += sy * 0.3
+	_pos = pos
 	global_position = pos
 
 	# look ahead of the car (uses heading, not the damped chase yaw, like the web camera)
@@ -112,9 +134,21 @@ func _process(delta: float) -> void:
 	var look_target := car_ground + hfwd * look_a
 	look_target.x += sx * 2.2
 	look_target.y = gy - tan(slope) * look_a * 0.7 + 1.95 + sy * 1.5 + jump_h * 0.8
+	# held: straight cut to a view of the car's nose with the road behind it. The chase view keeps
+	# running underneath for the cut back.
+	var back := Input.is_action_pressed("look_back")
+	if back:
+		var free := _free_ahead(car_ground, cfwd)
+		# in at once so it never enters a vehicle, out again gently
+		_back_dist = minf(free, JRUtil.damp(_back_dist, free, 4.0, delta))
+		var rise := -tan(slope) # road height per metre ahead
+		global_position = car_ground + cfwd * _back_dist + Vector3(sx * 0.3, rise * _back_dist + 2.2 + sy * 0.3, 0.0)
+		look_target = car_ground - cfwd * 4.0 + Vector3(sx, 0.9 - rise * 4.0 + sy, 0.0)
+	else:
+		_back_dist = BACK_DIST
 	look_at(look_target, Vector3.UP)
 	# slight roll into a slide
-	rotate_object_local(Vector3(0.0, 0.0, 1.0), clampf(v_lat_left * 0.0045, -0.05, 0.05))
+	rotate_object_local(Vector3(0.0, 0.0, 1.0), clampf(v_lat_left * 0.0045, -0.05, 0.05) * (-1.0 if back else 1.0))
 
 	var fov_t := 60.0 + clampf(speed * 3.6, 0.0, 210.0) * 0.055 + (5.0 if boosting else 0.0) + shift_kick * 0.55
 	fov = JRUtil.damp(fov, fov_t, 3.5, delta)
