@@ -387,6 +387,7 @@ func go() -> void:
 
 func jump() -> void:
 	_play_stream(_sfx["jump"], -8.0, randf_range(0.95, 1.05))
+	_play_stream(_sfx["nitro_burst"], -7.0, randf_range(1.35, 1.45)) # thrusters: the nitro burst, lighter
 
 
 func land(impact: float) -> void:

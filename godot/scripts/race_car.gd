@@ -7,6 +7,7 @@ const WHEEL := "res://assets/models/race_wheel.glb"
 const TEX := "res://assets/textures/car/"
 const DARK := Color(0.072, 0.072, 0.080)
 
+const JET_POOL := Color(0.16, 0.34, 0.62) # blue light on the road under the jump thrusters
 const FLAME_POOL := Color(0.26, 0.04, 0.14) # pink light on the road under the nitro flames
 
 static var clean := false # daylight maps: flat, glossy paint, marked only by crashes. Set by main before any car is built
@@ -194,3 +195,36 @@ static func update_flames(root: Node3D, glow: float, t: float) -> void:
 	for i in range(1, root.get_child_count()):
 		var flick := 0.86 + 0.14 * sin(t * 47.0 + float(i) * 2.1) * sin(t * 23.0 + 0.7)
 		(root.get_child(i) as Node3D).scale.z = (0.35 + 0.75 * glow) * flick
+
+
+## Jump thrusters: a blue-white jet pointing down at each corner plus light on the road.
+## `parent` has its origin at road level.
+static func add_jets(parent: Node3D) -> Node3D:
+	var root := add_flames(parent)
+	root.name = "Jets"
+	var pool := root.get_child(0) as MeshInstance3D
+	pool.position = Vector3(0.0, 0.055, 0.0)
+	(pool.mesh as PlaneMesh).size = Vector2(5.0, 7.0)
+	var mat := (root.get_child(1) as MeshInstance3D).mesh.surface_get_material(0) as ShaderMaterial
+	mat.set_shader_parameter("radius", 0.10)
+	mat.set_shader_parameter("core_color", Vector3(2.0, 2.5, 3.0))
+	mat.set_shader_parameter("edge_color", Vector3(0.15, 0.6, 1.7))
+	for i in 4:
+		var jet := root.get_child(i + 1) as MeshInstance3D
+		var side := -1.0 if i % 2 == 0 else 1.0
+		jet.position = Vector3(side * 0.86, 0.26, 1.85 if i < 2 else -1.75)
+		jet.rotation = Vector3(PI * 0.5, 0.0, side * 0.22) # flames run along +Z: turn them down, a little outwards
+		jet.custom_aabb = AABB(Vector3(-0.5, -0.5, -0.5), Vector3(1.0, 1.0, 2.0))
+	return root
+
+
+## `h` is the car's height above the road: the light stays down there and fades as the car climbs.
+static func update_jets(root: Node3D, glow: float, t: float, h: float) -> void:
+	update_flames(root, glow, t)
+	if not root.visible:
+		return
+	var pool := root.get_child(0) as MeshInstance3D
+	pool.position.y = 0.055 - h
+	(pool.mesh.surface_get_material(0) as StandardMaterial3D).albedo_color = JET_POOL * glow / (1.0 + h * 0.6)
+	for i in range(1, root.get_child_count()):
+		(root.get_child(i) as Node3D).scale.z *= 1.25

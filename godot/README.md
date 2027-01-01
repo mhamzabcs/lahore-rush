@@ -243,6 +243,11 @@ at speed keeps some tyre grip in reserve:
 | Handbrake turn @ 100 km/h: avg yaw / max slip / speed @ 1.26 s | −1.81 rad/s / 23° / 22 km/h | −1.68 rad/s / 22° / 19 km/h |
 | Jump (8.2 m/s impulse): apex / air time | 1.94 m / 0.92 s | 2.01 m / 0.94 s |
 
+Jump thrusters (Godot only): a tap is the jump above; holding Space burns on from `LIFT_FROM` to `LIFT_TO` at
+`LIFT_ACC` (`car.gd`) for a 2.8 m apex, over a rickshaw but under a truck. Blue jets (`RaceCar.add_jets`) fire on
+take-off and again just above the road; the second burst is only for show. Hopping a vehicle pays turbo, 1.5×
+for oncoming and more for each further one in the same jump. Checked by `tests/jump_test.gd`.
+
 Turn-in (key press → 63 % of the full turn rate) takes 0.17 / 0.19 / 0.23 s at 60 / 100 / 160 km/h. Tune it with
 `STEER_IN_SLOW` and `STEER_IN_FAST` in `car.gd`: lower is more gradual, higher is sharper.
 
@@ -420,7 +425,7 @@ godot/
 | `accelerate` | W / ↑ | same |
 | `brake` | S / ↓ | same |
 | `steer_left` / `steer_right` | A / ← , D / → | same |
-| `jump` | Space | same |
+| `jump` | Space (tap: 2.0 m hop, hold: 2.8 m) | tap only |
 | `handbrake` | C | same |
 | `nitro` | Shift | same |
 | `look_back` | B (hold) | none, Godot only |

@@ -158,5 +158,5 @@ func _process(delta: float) -> void:
 	# slight roll into a slide
 	rotate_object_local(Vector3(0.0, 0.0, 1.0), clampf(v_lat_left * 0.0045, -0.05, 0.05) * (-1.0 if back else 1.0))
 
-	var fov_t := 60.0 + clampf(speed * 3.6, 0.0, 300.0) * 0.055 + 5.0 * smoothstep(42.0, 83.0, speed) + (7.0 if boosting else 0.0) + shift_kick * 0.55
+	var fov_t := 60.0 + clampf(speed * 3.6, 0.0, 300.0) * 0.055 + 5.0 * smoothstep(42.0, 83.0, speed) + (7.0 if boosting else 0.0) + shift_kick * 0.55 + 6.0 * smoothstep(0.3, 2.0, jump_h)
 	fov = JRUtil.damp(fov, fov_t, 3.5, delta)

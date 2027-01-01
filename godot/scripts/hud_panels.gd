@@ -279,7 +279,7 @@ func _draw_message() -> void:
 func _draw_hint() -> void:
 	if main.hint_t <= 0.0:
 		return
-	var parts := [["W A S D", "drive"], ["SPACE", "jump"], ["C", "handbrake"], ["SHIFT", "turbo"], ["B", "look back"], ["ESC", "pause"], ["R", "restart"], ["M", "mute"]]
+	var parts := [["W A S D", "drive"], ["SPACE", "jump (hold: higher)"], ["C", "handbrake"], ["SHIFT", "turbo"], ["B", "look back"], ["ESC", "pause"], ["R", "restart"], ["M", "mute"]]
 	var w := 0.0
 	for p in parts:
 		w += tw(p[0], 16) + tw(p[1], 16) + 30.0 * u

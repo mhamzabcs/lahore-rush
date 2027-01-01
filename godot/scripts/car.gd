@@ -78,6 +78,13 @@ const BRAKE_N_PER_UNIT := 122.0
 
 const REST_SUSP := REST_H + CONN_Y - WHEEL_R
 const WHEEL_COUNT := 4
+# jump thrusters: the kick is the same for a tap; holding the key burns on for more height
+const LIFT_ACC := 10.0
+const LIFT_FROM := 0.10 # s after the kick, so a tap stays a small hop
+const LIFT_TO := 0.35
+const BODY_Y := 0.42 # body pivot above the road
+const DIP_MAX := 0.12 # the bumper is 0.2 above the road
+const JET_KICK_T := 0.24 # jets show at least this long
 # road-edge clamp inset (web: halfWid 1.04 + 0.05); the boundaries come from Route
 const ROAD_INSET := 1.09
 const ROUTE_END := 3.0 # metres kept clear at each end of the route
@@ -106,6 +113,7 @@ var in_throttle := 0.0
 var in_brake := 0.0
 var in_steer := 0.0 # +1 right, -1 left (set through smooth_steer)
 var in_handbrake := false
+var in_lift := false # jump key held
 var in_boost := false # only true while nitro is actually firing
 var cond_factor := 1.0
 var push := 0.0
@@ -159,6 +167,13 @@ var _has_stepped := false
 var _wheel_susp: Array[float] = [REST_SUSP, REST_SUSP, REST_SUSP, REST_SUSP]
 var _prev_susp: Array[float] = [REST_SUSP, REST_SUSP, REST_SUSP, REST_SUSP]
 var _was_grounded := true
+var jet_glow := 0.0 # 0..1, eased thruster flames
+var _jumped := false # in the air because of a jump
+var _jump_t := 0.0 # s since the kick
+var _lift_on := false # key not let go since the kick
+var _jets: Node3D
+var _air_pitch := 0.0
+var _dip := 0.0 # how far the body is shown below its resting height, m
 var _prev_vy_before_step := 0.0
 
 # visuals
@@ -227,6 +242,11 @@ func reset_at(ground_pos: Vector3, yaw: float) -> void:
 	_has_stepped = false
 	_gear_reset()
 	_was_grounded = true
+	_jumped = false
+	_lift_on = false
+	in_lift = false
+	jet_glow = 0.0
+	_air_pitch = 0.0
 	_prev_vy_before_step = 0.0
 	_brake_glow = 0.5
 	_lean_roll = 0.0
@@ -293,6 +313,13 @@ func smooth_steer(cmd: float, delta: float) -> void:
 
 func jump(vy: float) -> void:
 	apply_central_impulse(Vector3.UP * MASS * vy)
+	_jumped = true
+	_lift_on = true
+	_jump_t = 0.0
+
+
+func height() -> float:
+	return maxf(0.0, global_position.y - REST_H - road_y)
 
 
 ## Shift the car sideways or back without losing speed. The node is one physics step behind the body, so
@@ -446,6 +473,7 @@ func _read_state(delta: float) -> void:
 
 	grounded = contacts > 0
 	if grounded and not _was_grounded:
+		_jumped = false
 		var impact := -_prev_vy_before_step
 		if impact > 3.5:
 			cam_shake = maxf(cam_shake, clampf(0.08 + impact * 0.014, 0.0, 0.3))
@@ -523,6 +551,12 @@ func _substep(dt: float) -> void:
 	var avF := absf(vF)
 	var grounded_now := contacts > 0
 	var hb := in_handbrake
+
+	if _jumped:
+		_jump_t += dt
+		_lift_on = _lift_on and in_lift and _jump_t < LIFT_TO
+		if _lift_on and _jump_t > LIFT_FROM:
+			apply_central_impulse(Vector3.UP * MASS * LIFT_ACC * dt)
 
 	if _disturb_t > 0.0:
 		_disturb_t -= dt
@@ -748,7 +782,7 @@ func _build_visuals() -> void:
 
 	_body_pivot = Node3D.new()
 	_body_pivot.name = "BodyPivot"
-	_body_pivot.position = Vector3(0.0, 0.42, 0.0)
+	_body_pivot.position = Vector3(0.0, BODY_Y, 0.0)
 	_visual.add_child(_body_pivot)
 
 	var shell := _build_shell()
@@ -756,6 +790,8 @@ func _build_visuals() -> void:
 	_build_wheels()
 	_build_lights()
 	_flames = RaceCar.add_flames(_visual)
+	_jets = RaceCar.add_jets(_body_pivot)
+	_jets.position.y = -_body_pivot.position.y
 
 
 func _build_shell() -> Node3D:
@@ -1016,12 +1052,19 @@ func _sync_visual_pose(delta: float) -> void:
 	_shift_pitch = JRUtil.damp(_shift_pitch, shift_jerk * 0.03, 16.0, delta)
 	# Godot axes: +X right, -Z forward. Turning left (yaw>0) leans body to the right (outside).
 	_body_pivot.rotation.z = -_lean_roll
-	_body_pivot.rotation.x = _lean_pitch + _shift_pitch
+	# jump: nose up on the way up, down on the way down, level again at the road
+	var air_t := clampf(linear_velocity.y * 0.018, -0.10, 0.13) * smoothstep(0.0, 1.0, height()) if _jumped else 0.0
+	_air_pitch = JRUtil.damp(_air_pitch, air_t, 25.0 if grounded else 11.0, delta)
+	_body_pivot.rotation.x = _lean_pitch + _shift_pitch + _air_pitch
+	# a landing drives the chassis up to 0.4 m down, through the road: show at most DIP_MAX of it
+	var sink := maxf(0.0, road_y + REST_H - get_global_transform_interpolated().origin.y) if route != null else 0.0
+	_dip = DIP_MAX * (1.0 - exp(-sink / DIP_MAX))
+	_visual.position.y = -REST_H + sink - _dip
 
 	for i in WHEEL_COUNT:
 		wheel_rot[i] += v_f / WHEEL_R * delta
 		var pivot := _wheel_pivots[i]
-		pivot.position.y = REST_H + CONN_Y - (REST_SUSP + (susp[i] - REST_SUSP) * 0.65)
+		pivot.position.y = maxf(REST_H + CONN_Y - (REST_SUSP + (susp[i] - REST_SUSP) * 0.65), WHEEL_R + _dip if sink > 0.0 else 0.0) - pivot.position.z * sin(_air_pitch) * smoothstep(0.0, 0.3, height())
 		if WHEELS[i].front:
 			pivot.rotation.y = steer[i]
 		_wheel_spins[i].rotation.x = -wheel_rot[i]
@@ -1038,3 +1081,12 @@ func _sync_visual_pose(delta: float) -> void:
 	# afterburner flames
 	_boost_glow = JRUtil.damp(_boost_glow, 1.0 if in_boost else 0.0, 18.0 if in_boost else 10.0, delta)
 	RaceCar.update_flames(_flames, _boost_glow, _t)
+
+	# jump thrusters: the kick, the hold, and a short burst to catch the car above the road
+	var h := height()
+	var catching := linear_velocity.y < -3.0 and h < 1.3
+	var jets_on := _jumped and (_jump_t < JET_KICK_T or _lift_on or catching)
+	jet_glow = JRUtil.damp(jet_glow, 1.0 if jets_on else 0.0, 30.0 if jets_on else 12.0, delta)
+	RaceCar.update_jets(_jets, jet_glow, _t, h)
+	# the light lies flat on the road whatever the body does
+	(_jets.get_child(0) as Node3D).global_transform = _visual.global_transform.translated_local(Vector3(0.0, 0.055 - h + _dip, 0.0))

@@ -106,6 +106,7 @@ var _render_step := 0 if _web else 2 # step 2 holds 60 fps full screen on an M1 
 var _gpu_ms := 0.0
 var _gpu_wait := 4.0 # let shaders and buffers settle before judging
 var _jump_cool := 0.0
+var _air_hops := 0 # vehicles cleared in this jump
 var _was_boosting := false
 var _last_count := -1
 # slipstream / speed FX state (web P.draft / slipBurst / lineBurst / rush)
@@ -996,10 +997,14 @@ func _check_near_miss(ent, es: float, ed: float, edir: int, ehalf_wid: float, ec
 			ent.nm_cool = race_time
 			combo = mini(20, combo + 1)
 			comboT = 6.0
-			var pts := 150 + 25 * (combo - 1)
+			_air_hops += 1
+			# riskier than a close call, so it pays more turbo; oncoming and several in one jump pay more still
+			var mul: float = _air_hops * (1.5 if edir < 0 else 1.0)
+			var pts := roundi((150 + 25 * (combo - 1)) * mul)
+			fuel = minf(100.0, fuel + 4.0 * mul * _long)
 			score += pts
 			hops += 1
-			add_callout("HOP", "+%d" % pts, "tag")
+			add_callout("HOP" if _air_hops == 1 else "HOP x%d" % _air_hops, "+%d" % pts, "tag")
 			car.cam_shake = maxf(car.cam_shake, 0.06)
 		elif gap > -0.05 and gap < 1.15:
 			ent.nm_cool = race_time
@@ -1256,6 +1261,9 @@ func _physics_process(delta: float) -> void:
 	if live and Input.is_action_just_pressed("jump") and car.grounded and _jump_cool <= 0.0:
 		car.jump(JUMP_V)
 		_jump_cool = JUMP_COOL
+		_air_hops = 0
+		if effects != null:
+			effects.smoke_puff(Vector3(car.global_position.x, car.road_y + 0.2, car.global_position.z), 20)
 		if audio != null:
 			audio.jump()
 	if boosting and not _was_boosting:
@@ -1313,6 +1321,7 @@ func _physics_process(delta: float) -> void:
 	car.smooth_steer(steer_in, delta)
 	car.in_handbrake = hb
 	car.in_boost = boosting
+	car.in_lift = live and Input.is_action_pressed("jump")
 
 
 # ============================================================ per-frame (render rate): sim ticks + audio + HUD refs

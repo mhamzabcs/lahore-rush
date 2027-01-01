@@ -90,6 +90,9 @@ class Racer:
 	var boost_cool := 0.0
 	var boost_glow := 0.0 # eased boost for the flames
 	var flames: Node3D
+	var jets: Node3D # online players only
+	var jet_t := 0.0
+	var jet_glow := 0.0
 	var vs := 0.0
 	var vd := 0.0
 	var yaw_off := 0.0
@@ -472,6 +475,8 @@ func apply_net_state(id: String, s: float, d: float, y: float, yaw: float, vs: f
 		r.t_yaw = yaw + r.yaw_v_net * carry
 		r.v_s = maxf(minf(vs, 0.0), vs + r.acc * carry)
 		r.v_d = vd
+		if y > r.net_y + 0.02:
+			r.jet_t = 0.12 # climbing: thrusters on
 		r.net_y = y
 		r.boost_t = 1.0 if nitro else 0.0 # drives the flames only
 		r.net_age = 0.0
@@ -946,6 +951,12 @@ func _update_visuals(dt: float, car: RigidBody3D) -> void:
 		var boosting := a.boost_t > 0.0
 		a.boost_glow = JRUtil.damp(a.boost_glow, 1.0 if boosting else 0.0, 18.0 if boosting else 10.0, dt)
 		RaceCar.update_flames(a.flames, a.boost_glow, _t + float(a.idx))
+		if a.is_net:
+			if a.jets == null:
+				a.jets = RaceCar.add_jets(a.node)
+			a.jet_t = maxf(0.0, a.jet_t - dt)
+			a.jet_glow = JRUtil.damp(a.jet_glow, 1.0 if a.jet_t > 0.0 else 0.0, 30.0 if a.jet_t > 0.0 else 12.0, dt)
+			RaceCar.update_jets(a.jets, a.jet_glow, _t, a.net_y)
 		for w in a.wheels:
 			var sp: Node3D = w.spin
 			sp.rotation.x -= a.speed / WHEEL_R * dt
