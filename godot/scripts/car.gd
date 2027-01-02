@@ -851,7 +851,7 @@ func _build_wheels() -> void:
 		cal_mesh.material = caliper_mat
 		var cal := MeshInstance3D.new()
 		cal.mesh = cal_mesh
-		cal.position = Vector3(side * 0.018, 0.08, 0.095)
+		cal.position = Vector3(-side * (RaceCar.WHEEL_INSET + 0.012), 0.08, 0.095)
 		cal.rotation.x = -0.75
 		pivot.add_child(cal)
 
@@ -862,19 +862,19 @@ func _build_lights() -> void:
 
 	# headlight halos at the nose fenders: fixed quads facing forward, so they read from the front
 	# (oncoming/rivals) and are back-face culled from the chase camera like the web build's halos
-	for sx in [] if RaceCar.clean else [-0.72, 0.72]: # by day the lamps themselves are enough
+	for sx in [] if RaceCar.clean else [-0.66, 0.66]: # by day the lamps themselves are enough
 		var halo_mat := StandardMaterial3D.new()
 		halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		halo_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		halo_mat.albedo_texture = glow_tex
-		halo_mat.albedo_color = Color(1.8, 2.15, 2.7)
+		halo_mat.albedo_color = Color(0.42, 0.50, 0.62) # soft: the LEDs in the lamp stay visible
 		var qm := QuadMesh.new()
-		qm.size = Vector2(0.62, 0.5)
+		qm.size = Vector2(0.60, 0.36)
 		qm.material = halo_mat
 		var halo := MeshInstance3D.new()
 		halo.mesh = qm
-		halo.position = Vector3(sx, 0.40, -2.16)
+		halo.position = Vector3(sx, 0.47, -2.06)
 		halo.rotation.y = PI # QuadMesh faces +Z; flip to face forward (-Z)
 		_visual.add_child(halo)
 

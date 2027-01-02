@@ -262,7 +262,7 @@ void fragment() {
 	float upward = smoothstep(0.55, 0.86, n_obj.y);
 	float bead_vis = upward * cam_fade * b_aa;
 	float bead_amt = present * smoothstep(1.0, 0.72, br2) * bead_vis;
-	rough = mix(rough, rough * 0.65, bead_amt * 0.60);
+	rough = mix(rough, rough * 0.65, bead_amt * 0.60 * step(0.001, bead_strength)); // none on a dry day
 
 	// ---- fine metal flake, only close up and only while pixels can resolve it
 	vec2 fx = p.zy * flake_scale;

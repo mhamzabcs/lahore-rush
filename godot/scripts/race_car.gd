@@ -6,6 +6,7 @@ const BODY := "res://assets/models/race_car.glb"
 const WHEEL := "res://assets/models/race_wheel.glb"
 const TEX := "res://assets/textures/car/"
 const WIDE_REAR := 1.25 # rear tyres against the front ones
+const WHEEL_INSET := 0.072 # wheels are drawn this far inside their physics position, flush with the body
 const DARK := Color(0.072, 0.072, 0.080)
 
 const JET_POOL := Color(0.16, 0.34, 0.62) # blue light on the road under the jump thrusters
@@ -15,6 +16,9 @@ static var clean := false # daylight maps: flat, glossy paint, marked only by cr
 static var _meshes := {}
 static var _wheel_mats := {}
 static var _glass: StandardMaterial3D
+static var _fog: StandardMaterial3D
+static var _cover: StandardMaterial3D
+static var _leather: StandardMaterial3D
 static var _glow: ArrayMesh
 
 
@@ -82,7 +86,7 @@ static func paint(base: Color, metal: float, rough: float, coat: float, coat_rou
 ## Body materials by surface name. "dark" and "chrome" run the paint shader too, so the rear panel
 ## carries the racing number and shows wear.
 static func body_mats(color: Color, number: int, damage: float) -> Dictionary:
-	var dark := paint(DARK, 0.0, 0.62, 0.25, 0.28, number, false, damage)
+	var dark := paint(DARK, 0.0, 0.70, 0.0, 0.5, number, false, damage)
 	dark.set_shader_parameter("flake_strength", 0.0)
 	dark.set_shader_parameter("livery_color", Color(1.0, 0.97, 0.88)) # digits on the plate
 	dark.set_shader_parameter("clean_scratch", 0.32)
@@ -93,8 +97,12 @@ static func body_mats(color: Color, number: int, damage: float) -> Dictionary:
 	chrome.set_shader_parameter("clean_scratch", 0.25)
 	chrome.set_shader_parameter("neon_rim_gain", 0.0)
 	if _glass == null:
-		_glass = std(Color(0.010, 0.013, 0.018), 0.55, 0.04)
-		_glass.metallic_specular = 0.9
+		_glass = std(Color(0.020, 0.030, 0.036, 0.50), 0.0, 0.05) # tinted, the seats show through
+		_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_leather = std(Color(0.62, 0.30, 0.13), 0.0, 0.7)
+		_fog = emit(Color(0.86, 0.90, 0.92), 0.75)
+		_cover = std(Color(0.55, 0.58, 0.64, 0.22), 0.0, 0.06) # clear lamp covers
+		_cover.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	var body := paint(color, 0.0, 0.62, 0.0, 0.5, number, false, damage) # matte, one colour; the number is on the plate
 	body.set_shader_parameter("flake_strength", 0.0)
 	body.set_shader_parameter("rear_number_on", 0.0)
@@ -108,6 +116,7 @@ static func body_mats(color: Color, number: int, damage: float) -> Dictionary:
 		"ledF": emit(Color(0.76, 0.9, 1.0), 4.6),
 		"ledR": lamp(Color(1.0, 0.07, 0.035), 2.4),
 		"amber": lamp(Color(1.0, 0.5, 0.06), 1.9),
+		"fog": _fog, "cover": _cover, "leather": _leather,
 	}
 
 
@@ -117,17 +126,17 @@ static func add_headlight_glow(parent: Node3D) -> void:
 		return
 	if _glow == null:
 		var q := QuadMesh.new()
-		q.size = Vector2(0.60, 0.40)
+		q.size = Vector2(0.60, 0.36)
 		var st := SurfaceTool.new()
-		for sx in [-0.72, 0.72]:
-			st.append_from(q, 0, Transform3D(Basis(Vector3.UP, PI), Vector3(sx, 0.40, -2.16)))
+		for sx in [-0.66, 0.66]:
+			st.append_from(q, 0, Transform3D(Basis(Vector3.UP, PI), Vector3(sx, 0.47, -2.06)))
 		_glow = st.commit()
 		var m := StandardMaterial3D.new()
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		m.albedo_texture = JRUtil.make_radial_tex(64, 2.2)
-		m.albedo_color = Color(1.5, 1.8, 2.2)
+		m.albedo_color = Color(0.42, 0.50, 0.62)
 		_glow.surface_set_material(0, m)
 	var mi := MeshInstance3D.new()
 	mi.mesh = _glow
@@ -138,7 +147,7 @@ static func add_headlight_glow(parent: Node3D) -> void:
 ## One wheel for a pivot at the axle; side +1 right, -1 left; `wide` grows it inwards. Returns the node to spin about X.
 static func add_wheel(pivot: Node3D, side: float, wide := 1.0) -> Node3D:
 	if _wheel_mats.is_empty():
-		var rim := std(Color(0.84, 0.60, 0.25), 0.35, 0.42) # satin gold
+		var rim := std(Color(0.58, 0.58, 0.58), 0.25, 0.42) # satin silver
 		rim.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_wheel_mats = {
 			"tyre": std(Color(0.030, 0.031, 0.034), 0.0, 0.78), "rim": rim,
@@ -152,7 +161,7 @@ static func add_wheel(pivot: Node3D, side: float, wide := 1.0) -> Node3D:
 	dress(mi, _wheel_mats)
 	mi.rotation.y = 0.0 if side > 0.0 else PI
 	mi.scale.x = wide
-	mi.position.x = -side * 0.115 * (wide - 1.0) # half the width of the tyre
+	mi.position.x = -side * (WHEEL_INSET + 0.115 * (wide - 1.0)) # 0.115: half the width of the tyre
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	spin.add_child(mi)
 	return spin
@@ -186,7 +195,7 @@ static func add_flames(parent: Node3D) -> Node3D:
 		mi.mesh = quad
 		mi.custom_aabb = AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 1.4)) # the shader places the quad
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.position = Vector3(sx, 0.272, 2.185)
+		mi.position = Vector3(sx, 0.272, 2.159)
 		root.add_child(mi)
 	return root
 
