@@ -75,6 +75,8 @@ Captures go to `godot/captures/` (git-ignored).
   signs; everywhere else the grass stays open. A golden meadow
   (`shaders/plains_grass.gdshader`) fills the verge; it takes its root colour from the ground shader and
   moves with the bushes and trees in one shared wind (`shaders/plains.gdshaderinc`).
+  The golden-hour sky, its clouds and the mountains are all drawn by `shaders/day_sky.gdshader`. A farm
+  stands behind the fence every 600 m or so (`_build_farms`), with a gap in the trees in front of it.
 
 A new map needs an entry in the exporter and its id in `Route.IDS`.
 

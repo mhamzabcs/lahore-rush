@@ -8,10 +8,10 @@ const CELL := 20.0
 const TILE := 16 # cells per side of one terrain mesh
 const REACH := 620.0 # terrain ends here, inside the haze
 const HILL_FROM := 55.0 # flat this far from the road, so nothing rises inside the fence
-const HAZE := Color(0.95, 0.87, 0.70)
+const HAZE := Color(0.96, 0.85, 0.64)
 const SHADE := Color(0.70, 0.62, 0.92) # light in the shadows: lavender against the warm sun
 const SUN_ANGLES := Vector3(-38.0, 112.0, 0.0) # light from the left, a little behind: cars ahead show lit paint
-const DISC_ANGLES := Vector3(-17.0, 34.0, 0.0) # the disc is drawn further round, where the driver sees it
+const DISC_ANGLES := Vector3(-13.0, 34.0, 0.0) # the disc is drawn further round, where the driver sees it
 # grass patch levels: blades, curved blades, shown up to this far (m, from the middle of an 18 m piece:
 # plains_grass.gdshader has thinned the blades out 14 m before that)
 const GRASS_LODS := [[420, true, 48.0], [110, false, 125.0], [34, false, 260.0]]
@@ -20,12 +20,13 @@ var _noise_tex: ImageTexture
 var _grass_mat: ShaderMaterial
 var _trail: Array[Vector4] = []
 var _hills := FastNoiseLite.new()
+var _farms: Array[Vector3] = [] # x, z and radius to keep clear of trees
 
 
 static func make_sun() -> DirectionalLight3D:
 	var sun := DirectionalLight3D.new()
 	sun.name = "Sun"
-	sun.light_color = Color(1.0, 0.92, 0.76)
+	sun.light_color = Color(1.0, 0.90, 0.71)
 	sun.light_energy = 1.3
 	sun.rotation_degrees = SUN_ANGLES
 	# the browser renderer draws a shadowed light in a second pass that burns out the colours; vehicles
@@ -36,10 +37,16 @@ static func make_sun() -> DirectionalLight3D:
 	return sun
 
 
-static func make_environment(cloud_tex: Texture2D) -> WorldEnvironment:
+static func make_environment() -> WorldEnvironment:
+	var puff := FastNoiseLite.new() # round bumps for the edges of the clouds
+	puff.seed = 9
+	puff.noise_type = FastNoiseLite.TYPE_CELLULAR
+	puff.cellular_return_type = FastNoiseLite.RETURN_DISTANCE
+	puff.frequency = 0.014
+	puff.fractal_octaves = 3
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://shaders/day_sky.gdshader")
-	mat.set_shader_parameter("cloud_tex", cloud_tex)
+	mat.set_shader_parameter("puff_tex", ImageTexture.create_from_image(puff.get_seamless_image(512, 512, true)))
 	mat.set_shader_parameter("horizon_color", HAZE)
 	mat.set_shader_parameter("sun_dir", Basis.from_euler(DISC_ANGLES * (PI / 180.0)).z)
 	var sky := Sky.new()
@@ -86,6 +93,7 @@ func _ready() -> void:
 	_build_ground()
 	_build_roadside()
 	_build_furniture()
+	_build_farms()
 	_build_scatter()
 	print("plains built: %s  L=%.0f m" % [route.name, route.L])
 
@@ -368,6 +376,164 @@ func _build_furniture() -> void:
 	_chunked_multimesh(_kit_commit(wire, _dark_metal), wires, "Wires", false, 160.0, false)
 
 
+## A farm every 600 m or so, well behind the fence: barn and silo, with a windmill or a water tower in turn.
+## Everything reaches 2 m into the ground, which slopes out there.
+func _build_farms() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 91
+	var fence_d: float = route.road_half + route.verge
+	var barns := []
+	var silos := []
+	var mills := []
+	var wheels := []
+	var towers := []
+	var side := 1.0
+	var s := 330.0
+	while s < route.L - 200.0:
+		# the flattest of a few spots that no other part of the road comes near
+		var best := Vector2.ZERO
+		var best_slope := 1e9
+		for i in 16:
+			var at := Vector2(s + rng.randf_range(-90.0, 90.0), side * rng.randf_range(fence_d + 36.0, fence_d + 90.0))
+			var ys := [[0.0, 0.0], [14.0, 0.0], [-22.0, 0.0], [0.0, 10.0], [0.0, -10.0]].map(func(o): return _on_hill(at.x + o[0], at.y + o[1], 0.0, Vector3.ONE).origin.y)
+			var slope: float = ys.max() - ys.min()
+			if slope < best_slope and _road_distance(route.point_at(at.x, at.y)) > fence_d + 30.0:
+				best_slope = slope
+				best = at
+		if best_slope < 3.5:
+			var yaw := route.road_angle(best.x)
+			barns.append([best.x, _on_hill(best.x, best.y, yaw + rng.randf_range(-0.3, 0.3), Vector3.ONE)])
+			silos.append([best.x, _on_hill(best.x + 14.0, best.y + side * 2.0, yaw, Vector3.ONE)])
+			var extra := _on_hill(best.x - 22.0, best.y - side * 5.0, yaw, Vector3.ONE)
+			if mills.size() <= towers.size():
+				mills.append([best.x, extra])
+				wheels.append([best.x, extra * Transform3D(Basis.IDENTITY, Vector3(0.0, 13.0, -1.0))])
+			else:
+				towers.append([best.x, extra])
+			for back in [20.0, 50.0]: # and a gap in the trees by the fence, to see it from the road
+				var gap := route.point_at(best.x - back, side * (fence_d + 12.0))
+				_farms.append(Vector3(gap.x, gap.z, 19.0))
+			for e in [[barns[-1][1], 11.0, 10.0], [silos[-1][1], 2.6, 13.0], [extra, 2.6, 16.0]]:
+				var o: Vector3 = e[0].origin
+				_farms.append(Vector3(o.x, o.z, e[1] + 4.5))
+				_record_prop("farm", "s%.0f" % best.x, o.x, o.z, Vector2.RIGHT, Vector2.DOWN, e[1], e[1], o.y, o.y + e[2])
+		side = -side
+		s += 600.0
+
+	var paint := _flat(Color.WHITE)
+	paint.vertex_color_use_as_albedo = true
+	paint.vertex_color_is_srgb = true
+	var red := Color(0.66, 0.25, 0.19)
+	var cream := Color(0.95, 0.89, 0.77)
+	var slate := Color(0.37, 0.31, 0.37)
+	var steel := Color(0.76, 0.74, 0.76)
+	var wood := Color(0.45, 0.33, 0.27)
+
+	var barn := _kit_begin() # ridge along z, doors in both ends
+	barn.set_color(Color(0.55, 0.50, 0.48))
+	_st_box(barn, Vector3(0.0, -0.8, 0.0), Vector3(12.3, 2.6, 18.3))
+	barn.set_color(red)
+	_st_box(barn, Vector3(0.0, 2.6, 0.0), Vector3(12.0, 5.2, 18.0))
+	var gable := [Vector2(-6.0, 5.2), Vector2(-4.3, 8.2), Vector2(0.0, 10.0), Vector2(4.3, 8.2), Vector2(6.0, 5.2)]
+	for z in [-9.0, 9.0]:
+		for i in range(1, 4):
+			_st_face(barn, [gable[0], gable[i], gable[i + 1]].map(func(p): return Vector3(p.x, p.y, z)), Vector3(0.0, 0.0, z))
+	for z in [-9.05, 9.05]:
+		barn.set_color(cream)
+		_st_box(barn, Vector3(0.0, 2.1, z), Vector3(5.0, 4.2, 0.1))
+		_st_box(barn, Vector3(0.0, 7.0, z), Vector3(1.9, 1.9, 0.1))
+		for x in [-5.85, 5.85]:
+			_st_box(barn, Vector3(x, 2.6, z), Vector3(0.35, 5.2, 0.15))
+		barn.set_color(slate)
+		_st_box(barn, Vector3(0.0, 7.0, z), Vector3(1.3, 1.3, 0.16))
+		barn.set_color(red.darkened(0.2))
+		_st_box(barn, Vector3(0.0, 2.0, z), Vector3(4.4, 3.8, 0.16))
+		barn.set_color(cream)
+		for way in [1.0, -1.0]:
+			_st_box(barn, Vector3(0.0, 2.0, z), Vector3(5.6, 0.28, 0.22), Basis(Vector3.BACK, way * atan2(3.8, 4.4)))
+	for x in [-6.05, 6.05]: # windows along the sides
+		for z in [-5.5, 0.0, 5.5]:
+			barn.set_color(cream)
+			_st_box(barn, Vector3(x, 3.0, z), Vector3(0.1, 1.7, 1.7))
+			barn.set_color(slate)
+			_st_box(barn, Vector3(x, 3.0, z), Vector3(0.16, 1.2, 1.2))
+	for i in 4: # roof slabs, over the edge on all sides
+		var a: Vector2 = gable[i] + Vector2(0.0, 0.1)
+		var b: Vector2 = gable[i + 1] + Vector2(0.0, 0.1)
+		if i == 0:
+			a -= (b - a) * 0.18
+		if i == 3:
+			b += (b - a) * 0.18
+		var mid := (a + b) * 0.5
+		barn.set_color(slate if i == 0 or i == 3 else slate.lightened(0.1))
+		_st_box(barn, Vector3(mid.x, mid.y, 0.0), Vector3(a.distance_to(b) + 0.1, 0.25, 19.4), Basis(Vector3.BACK, (b - a).angle()))
+
+	var silo := _kit_begin()
+	silo.set_color(Color(0.86, 0.80, 0.74))
+	_st_cylinder_y(silo, Vector3(0.0, -2.0, 0.0), 2.4, 2.4, 12.5, 12)
+	silo.set_color(Color(0.66, 0.60, 0.60))
+	for y in [2.0, 5.0, 8.0]:
+		_st_cylinder_y(silo, Vector3(0.0, y, 0.0), 2.47, 2.47, 0.22, 12)
+	silo.set_color(slate.lightened(0.15))
+	_st_cylinder_y(silo, Vector3(0.0, 10.5, 0.0), 2.55, 1.7, 1.3, 12)
+	_st_cylinder_y(silo, Vector3(0.0, 11.8, 0.0), 1.7, 0.02, 0.9, 12)
+
+	var mill := _kit_begin()
+	mill.set_color(wood)
+	_st_legs(mill, 2.0, 0.35, 12.9, [2.0, 5.5, 9.0], 0.2)
+	mill.set_color(steel)
+	_st_box(mill, Vector3(0.0, 13.0, 0.0), Vector3(0.5, 0.5, 1.9))
+	_st_box(mill, Vector3(0.0, 13.0, 2.0), Vector3(0.1, 0.12, 2.6))
+	mill.set_color(red)
+	_st_box(mill, Vector3(0.0, 13.0, 3.6), Vector3(0.1, 1.5, 1.5))
+
+	var wheel := _kit_begin()
+	for i in 12:
+		var turn := Basis(Vector3.BACK, TAU * i / 12.0)
+		_st_box(wheel, turn * Vector3(0.0, 1.9, 0.0), Vector3(0.62, 1.9, 0.05), turn * Basis(Vector3.UP, 0.45))
+		_st_box(wheel, turn * Vector3(0.0, 0.5, 0.0), Vector3(0.1, 1.0, 0.06), turn)
+	var wheel_mat := ShaderMaterial.new()
+	wheel_mat.shader = load("res://shaders/windmill.gdshader")
+	wheel_mat.set_shader_parameter("color", cream)
+
+	var tower := _kit_begin()
+	tower.set_color(wood)
+	_st_legs(tower, 2.5, 1.7, 9.6, [3.0, 6.5], 0.3)
+	tower.set_color(wood.lightened(0.1))
+	_st_cylinder_y(tower, Vector3(0.0, 9.5, 0.0), 2.9, 2.9, 0.3, 12)
+	tower.set_color(Color(0.45, 0.60, 0.62))
+	_st_cylinder_y(tower, Vector3(0.0, 9.8, 0.0), 2.5, 2.5, 3.8, 12)
+	tower.set_color(cream)
+	_st_cylinder_y(tower, Vector3(0.0, 11.3, 0.0), 2.56, 2.56, 0.7, 12)
+	tower.set_color(red)
+	_st_cylinder_y(tower, Vector3(0.0, 13.6, 0.0), 2.8, 0.02, 1.7, 12)
+
+	_chunked_multimesh(_kit_commit(barn, paint), barns, "Barns")
+	_chunked_multimesh(_kit_commit(silo, paint), silos, "Silos")
+	_chunked_multimesh(_kit_commit(mill, paint), mills, "Windmills")
+	_chunked_multimesh(_kit_commit(wheel, wheel_mat), wheels, "WindmillWheels")
+	_chunked_multimesh(_kit_commit(tower, paint), towers, "WaterTowers")
+
+
+## Four legs from 2 m below the ground, `wide` apart at ground level (half width), narrowing to `top` at
+## `height`, with a cross bar on every side at the given heights.
+func _st_legs(st: SurfaceTool, wide: float, top: float, height: float, bars: Array, thick: float) -> void:
+	var beam := func(a: Vector3, b: Vector3) -> void:
+		_st_box(st, (a + b) * 0.5, Vector3(thick, thick, a.distance_to(b)), Basis.looking_at(b - a, Vector3(0.3, 0.1, 1.0)))
+	var corner := func(i: int, y: float) -> Vector3:
+		return Vector3([1.0, 1.0, -1.0, -1.0][i % 4], 0.0, [1.0, -1.0, -1.0, 1.0][i % 4]) * lerpf(wide, top, y / height) + Vector3.UP * y
+	for i in 4:
+		beam.call(corner.call(i, -2.0), corner.call(i, height))
+		for y: float in bars:
+			beam.call(corner.call(i, y), corner.call(i + 1, y))
+
+
+## Triangle whose front is on the side of `normal`.
+func _st_face(st: SurfaceTool, p: Array, normal: Vector3) -> void:
+	var flip: bool = (p[1] - p[0]).cross(p[2] - p[0]).dot(normal) > 0.0
+	_st_tri(st, p[0], p[2] if flip else p[1], p[1] if flip else p[2], normal.normalized())
+
+
 ## Trees, rocks and grass. Items: [route s, transform, tint].
 func _build_scatter() -> void:
 	var rng := RandomNumberGenerator.new()
@@ -438,6 +604,12 @@ func _build_scatter() -> void:
 		_blob(bush, b[0], b[1])
 	var rock := _kit_begin()
 	_blob(rock, Vector3(0, 0.25, 0), 0.8)
+	var off_farms := func(it: Array) -> bool:
+		var o: Vector3 = (it[1] as Transform3D).origin
+		return not _farms.any(func(f): return Vector2(o.x - f.x, o.z - f.y).length() < f.z)
+	trees = trees.map(func(list): return list.filter(off_farms))
+	rocks = rocks.filter(off_farms)
+	bushes = bushes.filter(off_farms)
 	for it in trees[0] + trees[1] + rocks + bushes: # footprints for tests/plains_test.gd
 		var o: Vector3 = (it[1] as Transform3D).origin
 		_record_prop("scatter", "s%.0f" % it[0], o.x, o.z, Vector2.RIGHT, Vector2.DOWN, 0.5, 0.5, o.y, o.y + 2.0)
@@ -539,13 +711,17 @@ func _on_hill(s: float, d: float, yaw: float, scale_v: Vector3) -> Transform3D:
 	if absf(d) < HILL_FROM: # flat there
 		p.y = GROUND_Y - 0.03
 		return Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(scale_v), p)
+	p.y = _hill(p.x, p.z, _road_distance(p)) - 0.03
+	return Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(scale_v), p)
+
+
+func _road_distance(p: Vector3) -> float:
 	var best := 1e18
 	for i in range(0, route.N, 20):
 		var dx := p.x - route.X[i]
 		var dz := p.z - route.Z[i]
 		best = minf(best, dx * dx + dz * dz)
-	p.y = _hill(p.x, p.z, sqrt(best)) - 0.03
-	return Transform3D(Basis(Vector3.UP, yaw) * Basis.from_scale(scale_v), p)
+	return sqrt(best)
 
 
 ## Faceted ball: every triangle keeps its own flat normal.

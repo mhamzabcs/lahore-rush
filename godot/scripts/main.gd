@@ -281,7 +281,7 @@ func _watch_gpu(delta: float) -> void:
 
 func _build_environment() -> void:
 	if route.plains:
-		add_child(load("res://scripts/plains_world.gd").make_environment(_make_cloud_tex()))
+		add_child(load("res://scripts/plains_world.gd").make_environment())
 		return
 	var env := Environment.new()
 	var forward_plus := RenderingServer.get_current_rendering_method() == "forward_plus"
