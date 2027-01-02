@@ -3,11 +3,11 @@
 Assets are reused from the web build in `../../assets/`, copied here as Godot imports them from the project folder:
 
 - `models/` — `car.glb` (hero roadster), `hatch.glb`, `rickshaw.glb`, `truck.glb`, `bus.glb`, `street.glb`, `cart.glb`
-- `audio/` — `engine/*.mp3` (V8 loops), `voice/*.mp3` (3-2-1-GO), `sfx/` (hit screams and crash/scrape recordings)
+- `audio/` — `engine/*.mp3`, `engine/idle.wav` (V8 loops; idle has its hiss filtered out above ~400 Hz and a clean loop point), `engine/growl_*.wav` (nitro engine at that rpm: the V8 loops mixed with themselves an octave down), `voice/*.mp3` (3-2-1-GO), `sfx/` (hit screams and crash/scrape recordings)
   - Crash / scrape SFX recordings — all CC0 from freesound.org, cut/faded/mastered with ffmpeg (48 kHz mono WAV, peaks -1.5 dBFS, RMS matched about -15 dBFS; scrape loop seam-crossfaded):
     - `sfx/crash_light_1.wav`, `sfx/crash_light_2.wav` — source: sound 321482 "Metal Hit 2" by dslrguide, CC0, https://freesound.org/people/dslrguide/sounds/321482/
     - `sfx/gear_clunk.wav` — a short, low-passed piece of the same recording (gear change)
-    - `sfx/nitro_burst.wav`, `sfx/nitro_loop.wav`, `sfx/nitro_end.wav` — source: sound 404333 "Nitro Activation" by strexet, CC0, https://freesound.org/people/strexet/sounds/404333/
+    - `sfx/nitro_burst.wav`, `sfx/nitro_gas.wav`, `sfx/nitro_loop.wav`, `sfx/nitro_end.wav` — source: sound 404333 "Nitro Activation" by strexet, CC0, https://freesound.org/people/strexet/sounds/404333/ (4–7 kHz whistle filtered out; loop rebuilt to 4 s from shuffled pieces and high-passed to a hiss; gas is the burst without its lows)
     - `sfx/splash_1..3.wav` — source: sound 381698 "Car driving through burst water main on Wilton Way" by bengomori, CC0, https://freesound.org/people/bengomori/sounds/381698/
     - `sfx/wet_road_loop.wav` — source: sound 462862 "Passing Car (Wet road)" by Breviceps, CC0, https://freesound.org/people/Breviceps/sounds/462862/
     - `sfx/crash_medium_1.wav`, `sfx/crash_medium_2.wav` — source: sound 592388 "Car Crash with Glass" by magnuswaker, CC0, https://freesound.org/people/magnuswaker/sounds/592388/

@@ -3,14 +3,17 @@ extends Node
 ##   Master (compressor) <- Engine (5 recorded V8 loops cross-faded by revs/load, plus a rival bank)
 ##                       <- SFX (reverb: countdown voice 3-2-1-GO, recorded pedestrian scream,
 ##                               synthesised crash / scrape / jump / land / gear-shift / nitro / chime)
-##                       <- Ambience (synthesised wind, road rumble, tyre squeal, nitro jet loops)
+##                       <- Ambience (synthesised road rumble, tyre squeal, nitro jet loops)
 ## Loops/SFX are generated into AudioStreamWAV at startup — no extra asset files needed.
 
-const ENGINE_LOOPS := [["idle", 715.0], ["low", 1546.0], ["mid", 2735.0], ["high", 5355.0], ["top", 6475.0]]
+const ENGINE_LOOPS := [["idle.wav", 715.0], ["low.mp3", 1546.0], ["mid.mp3", 2735.0], ["high.mp3", 5355.0], ["top.mp3", 6475.0]]
 const V8_IDLE := 740.0
 const V8_REDLINE := 6400.0
 const V8_GAIN := 0.46
 const V8_RIVAL_GAIN := 1.1
+const GROWL_RPMS := [1500, 2500, 3700, 5000, 6500] # nitro engine: the V8 + itself an octave down
+const GROWL_GAIN := 0.8
+const NITRO_LIFT_DB := 3.0 # the master compressor flattens GROWL_GAIN, so nitro loudness is set here, after it
 const GEAR_TOPS := [30.0, 56.0, 85.0, 117.0, 153.0, 310.0]
 const SR := 22050
 const CRASH_DIR := "res://assets/audio/sfx/"
@@ -42,6 +45,8 @@ var _scrape_stream: AudioStream
 var _load_cur := 0.25
 var _rev_cur := 0.0
 var _boost_cur := 0.0
+var _growl_loops: Array = [] # [{stream, rpm, player}]
+var _surge := 0.0 # 1 when nitro kicks in, gone in about a second
 var _boosting := false
 var dry := false # dry road: no wet-tyre hiss (set by main)
 var wet_now := 0.0 # 0..1, how much water the tyres are throwing right now (set by main)
@@ -56,6 +61,7 @@ var _ped_stream: AudioStream
 var _ped_last_t := -9.0
 var _t := 0.0
 var _master_idx := 0
+var _comp: AudioEffectCompressor
 var _engine_idx := 0
 var _sfx_idx := 0
 var _amb_idx := 0
@@ -98,6 +104,7 @@ func _setup_buses() -> void:
 	comp.attack_us = 5000.0
 	comp.release_ms = 220.0
 	AudioServer.add_bus_effect(_master_idx, comp)
+	_comp = comp
 	var names := ["Engine", "SFX", "Ambience"]
 	for nm in names:
 		var idx := AudioServer.get_bus_index(nm)
@@ -135,12 +142,18 @@ func _load_music(path: String, loop: bool) -> AudioStream:
 			(st as AudioStreamMP3).loop = true
 		elif st is AudioStreamOggVorbis:
 			(st as AudioStreamOggVorbis).loop = true
+		elif st is AudioStreamWAV:
+			var w := st as AudioStreamWAV
+			w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+			# these files repeat their first 8 samples at the end: the mixer reads past loop_end, and
+			# would find silence there (a tick on every loop)
+			w.loop_end = int(round(w.get_length() * float(w.mix_rate))) - 8
 	return st
 
 
 func _load_recordings() -> void:
 	for pair in ENGINE_LOOPS:
-		var st := _load_music("res://assets/audio/engine/%s.mp3" % pair[0], true)
+		var st := _load_music("res://assets/audio/engine/%s" % pair[0], true)
 		_v8_loops.append({"stream": st, "rpm": pair[1]})
 	for clip in ["three", "two", "one", "go"]:
 		var st := _load_music("res://assets/audio/voice/%s.mp3" % clip, false)
@@ -199,6 +212,15 @@ func _build_v8_banks() -> void:
 				_v8_loops[i]["player"] = p
 			else:
 				_rival_loops.append({"player": p, "rpm": lp.rpm})
+	for rpm in GROWL_RPMS:
+		var st := _load_music("res://assets/audio/engine/growl_%d.wav" % rpm, true)
+		var gp := AudioStreamPlayer.new()
+		gp.bus = "Engine"
+		gp.stream = st
+		gp.volume_db = -80.0
+		add_child(gp)
+		gp.play()
+		_growl_loops.append({"stream": st, "rpm": float(rpm), "player": gp})
 	# start all loops (silent) so crossfades only touch volume/pitch
 	for lp in _v8_loops:
 		if lp.player.stream != null:
@@ -209,7 +231,6 @@ func _build_v8_banks() -> void:
 
 
 func _build_layers() -> void:
-	_layers["wind"] = _make_layer(_gen_noise_loop(1.4, "bandpass", 420.0, 1400.0, 0.7))
 	_layers["road"] = _make_layer(_gen_noise_loop(1.2, "lowpass", 150.0, 0.0, 0.9))
 	_layers["skid"] = _make_layer(_gen_noise_loop(1.0, "bandpass", 850.0, 1500.0, 0.6))
 	var rush := load(CRASH_DIR + "nitro_loop.wav") as AudioStreamWAV
@@ -220,7 +241,6 @@ func _build_layers() -> void:
 	wet.loop_mode = AudioStreamWAV.LOOP_FORWARD
 	wet.loop_end = int(round(wet.get_length() * float(wet.mix_rate)))
 	_layers["wet"] = _make_layer(wet)
-	_layers["amb"] = _make_layer(_gen_noise_loop(1.6, "lowpass", 260.0, 0.0, 0.8))
 
 
 func _make_layer(stream: AudioStream) -> Dictionary:
@@ -281,7 +301,9 @@ func _gen_noise_loop(seconds: float, mode: String, f1: float, f2: float, smooth:
 	for i in fade:
 		var w := float(i) / float(fade)
 		out[i] = out[i] * w + out[n - fade + i] * (1.0 - w)
-	return _to_wav(out, true)
+	var wav := _to_wav(out, true)
+	wav.loop_end = n - fade # the tail is already blended into the start; playing it again made a tick
+	return wav
 
 
 func _gen_sfx(seconds: float, kind: String) -> AudioStreamWAV:
@@ -331,6 +353,7 @@ func _build_sfx() -> void:
 	_sfx["land"] = _gen_sfx(0.24, "land")
 	_sfx["jump"] = _gen_sfx(0.26, "jump")
 	_sfx["nitro_burst"] = load(CRASH_DIR + "nitro_burst.wav")
+	_sfx["nitro_gas"] = load(CRASH_DIR + "nitro_gas.wav")
 	_sfx["nitro_end"] = load(CRASH_DIR + "nitro_end.wav")
 	for i in 3:
 		_sfx["splash_%d" % i] = load(CRASH_DIR + "splash_%d.wav" % (i + 1))
@@ -551,14 +574,21 @@ func update(dt: float, car: RigidBody3D, throttle: float, boosting: bool, rivals
 	var rev: float = 0.95 * kmh / GEAR_TOPS[clampi(gear, 1, 6) - 1] + (0.12 if (kmh < 8.0 and load >= 0.99) else 0.0)
 	rev = clampf(rev, 0.0, 1.05)
 	_rev_cur = lerpf(_rev_cur, rev, 1.0 - exp(-13.0 * dt))
-	# nitro: burst of gas, a rush that lasts as long as the boost, a short tail on release; the engine
-	# strains a little higher and louder underneath
+	# nitro: the engine itself pulls harder. The normal V8 fades into a deeper growl, which revs
+	# higher and surges as it kicks in, with a quiet hiss of gas on top
 	if boosting != _boosting:
 		_boosting = boosting
-		_play_stream(_sfx["nitro_burst" if boosting else "nitro_end"], -3.0 if boosting else -9.0, randf_range(0.97, 1.03))
-	_set_layer("nitro", 0.55 if boosting else 0.0, 1.0)
+		_play_stream(_sfx["nitro_gas" if boosting else "nitro_end"], -9.0 if boosting else -12.0, randf_range(0.97, 1.03))
+		if boosting:
+			_surge = 1.0
+	_surge *= exp(-dt / 0.5)
+	_set_layer("nitro", 0.35 if boosting else 0.0, 1.0)
 	_boost_cur = lerpf(_boost_cur, 1.0 if boosting else 0.0, 1.0 - exp(-(9.0 if boosting else 4.0) * dt))
-	_drive_bank(_v8_loops, _rev_cur + 0.10 * _boost_cur, load, V8_GAIN * (1.0 + 0.2 * _boost_cur), true)
+	_comp.gain = NITRO_LIFT_DB * _boost_cur
+	var kick := _surge * _boost_cur
+	var boost_rev := _rev_cur + 0.13 * _boost_cur + 0.07 * kick
+	_drive_bank(_v8_loops, boost_rev, load, V8_GAIN * (1.0 - _boost_cur), true)
+	_drive_bank(_growl_loops, boost_rev, load, GROWL_GAIN * _boost_cur * (1.0 + 0.35 * kick), true)
 	# rival bank: nearest rival within ~38 m
 	var rival_rev := 0.0
 	var rival_load := 0.25
@@ -581,7 +611,6 @@ func update(dt: float, car: RigidBody3D, throttle: float, boosting: bool, rivals
 				(lp.player as AudioStreamPlayer).volume_db = -80.0
 	# continuous layers
 	var sp := clampf(kmh / 190.0, 0.0, 1.2)
-	_set_layer("wind", 0.16 * pow(sp, 2.1), 1.0 + 0.6 * sp)
 	# tyres on wet asphalt, louder in standing water
 	_set_layer("wet", (0.30 * pow(clampf(kmh / 150.0, 0.0, 1.1), 1.4) + 0.22 * wet_now) if car.grounded and not dry else 0.0, 0.88 + 0.22 * sp)
 	_set_layer("road", 0.1 * minf(1.0, sp * 2.0), 1.0 + 0.3 * sp)
@@ -592,7 +621,6 @@ func update(dt: float, car: RigidBody3D, throttle: float, boosting: bool, rivals
 		if car.in_handbrake and kmh > 10.0 and slip <= 3.0:
 			skid = 0.35
 	_set_layer("skid", skid * 0.5, 0.9 + 0.25 * clampf(slip / 8.0, 0.0, 1.0))
-	_set_layer("amb", 0.22 if race_state != "countdown" else 0.12, 1.0)
 
 
 func _drive_bank(loops: Array, rev: float, load: float, gain: float, _is_player: bool) -> void:
