@@ -72,7 +72,9 @@ Captures go to `godot/captures/` (git-ignored).
 - `plains`: Open Plains, a daylight highway with three lanes each way, no divider, and drivable grass
   up to a fence. Godot only: its route is in `tools/export_map.mjs` and its look in `plains_world.gd`.
   Solid guardrails (`Route.rails`) follow the outside of its bends and guard the posts of the overhead
-  signs; everywhere else the grass stays open.
+  signs; everywhere else the grass stays open. A golden meadow
+  (`shaders/plains_grass.gdshader`) fills the verge; it takes its root colour from the ground shader and
+  moves with the bushes and trees in one shared wind (`shaders/plains.gdshaderinc`).
 
 A new map needs an entry in the exporter and its id in `Route.IDS`.
 

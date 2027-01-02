@@ -37,7 +37,7 @@ const SKY_GLOW_HEIGHT := 0.30
 const MOON_ANGLES := Vector3(-46.0, 35.0, 0.0)
 var _sky_time := 0.0
 var _flash_at := 20.0
-var _reduce_motion := DisplayServer.accessibility_should_reduce_animation()
+var _reduce_motion := false # set in _ready
 var screen_fx: ColorRect # vignette + film grain, drawn below every HUD layer
 var fuel := 100.0
 var start_s_override := -1.0 # capture/debug: spawn further down the route (underpass 1063, flyover 5460)
@@ -120,6 +120,11 @@ var rush := 0.0
 
 
 func _ready() -> void:
+	# Godot answers -1 (unknown) in browsers, so ask the browser. Not in the variable's initializer: with
+	# the JavaScript call there, web exports skipped the title screen and started racing
+	_reduce_motion = DisplayServer.accessibility_should_reduce_animation() == 1
+	if _web:
+		_reduce_motion = bool(JavaScriptBridge.eval("matchMedia('(prefers-reduced-motion: reduce)').matches", true))
 	var root_vp := get_tree().root
 	if not root_vp.size_changed.is_connected(_on_viewport_size_changed):
 		root_vp.size_changed.connect(_on_viewport_size_changed)

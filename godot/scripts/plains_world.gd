@@ -12,8 +12,13 @@ const HAZE := Color(0.95, 0.87, 0.70)
 const SHADE := Color(0.70, 0.62, 0.92) # light in the shadows: lavender against the warm sun
 const SUN_ANGLES := Vector3(-38.0, 112.0, 0.0) # light from the left, a little behind: cars ahead show lit paint
 const DISC_ANGLES := Vector3(-17.0, 34.0, 0.0) # the disc is drawn further round, where the driver sees it
+# grass patch levels: blades, curved blades, shown up to this far (m, from the middle of an 18 m piece:
+# plains_grass.gdshader has thinned the blades out 14 m before that)
+const GRASS_LODS := [[420, true, 48.0], [110, false, 125.0], [34, false, 260.0]]
 
 var _noise_tex: ImageTexture
+var _grass_mat: ShaderMaterial
+var _trail: Array[Vector4] = []
 var _hills := FastNoiseLite.new()
 
 
@@ -85,8 +90,46 @@ func _ready() -> void:
 	print("plains built: %s  L=%.0f m" % [route.name, route.L])
 
 
-func _process(_delta: float) -> void:
-	pass # no lamps, rain or wet-road mirror to follow the car
+## No lamps, rain or wet-road mirror to follow the car here, only the grass.
+func _process(delta: float) -> void:
+	if target != null and _grass_mat != null:
+		_update_trail(delta)
+
+
+## The grass lies down under the car, stays down behind it for a while and is blown aside by its draught.
+## The shader gets nose, tail and the last places the tail has been: x, z, pressed, draught.
+func _update_trail(delta: float) -> void:
+	const PAST := 6
+	const RISE_TIME := 3.0
+	const CALM_TIME := 0.9
+	var xf := target.get_global_transform_interpolated()
+	var at := Vector2(xf.origin.x, xf.origin.z)
+	var ahead := Vector2(-xf.basis.z.x, -xf.basis.z.z).normalized() * 1.9
+	var tail := at - ahead
+	var speed: float = absf(target.v_f)
+	var press := 1.0 if target.grounded else 0.0
+	var wash := clampf(speed / 45.0, 0.0, 1.0)
+	var gap := maxf(1.6, speed * 0.13)
+	for i in _trail.size():
+		_trail[i].z = maxf(0.0, _trail[i].z - delta / RISE_TIME)
+		_trail[i].w = maxf(0.0, _trail[i].w - delta / CALM_TIME)
+	if _trail.is_empty() or tail.distance_to(Vector2(_trail[0].x, _trail[0].y)) > gap * 4.0: # start, restart
+		_trail.clear()
+		for i in PAST:
+			_trail.append(Vector4(tail.x, tail.y, 0.0, 0.0))
+	elif tail.distance_to(Vector2(_trail[0].x, _trail[0].y)) > gap:
+		_trail.push_front(Vector4(tail.x, tail.y, press, wash))
+		_trail.resize(PAST)
+	var out: Array[Vector4] = [Vector4(at.x + ahead.x, at.y + ahead.y, press, wash), Vector4(tail.x, tail.y, press, wash)]
+	for p in _trail: # fades out with distance too, so nothing jumps up when the oldest place is dropped
+		var k := 1.0 - clampf(tail.distance_to(Vector2(p.x, p.y)) / (gap * (PAST - 1)), 0.0, 1.0)
+		out.append(Vector4(p.x, p.y, p.z * k, p.w * k))
+	_grass_mat.set_shader_parameter("trail", out)
+	var mid := (Vector2(out[0].x, out[0].y) + Vector2(out[-1].x, out[-1].y)) * 0.5
+	var reach := 0.0
+	for p in out:
+		reach = maxf(reach, mid.distance_to(Vector2(p.x, p.y)))
+	_grass_mat.set_shader_parameter("trail_area", Vector3(mid.x, mid.y, reach + 5.5)) # 5.5: how far the draught reaches
 
 
 func _flat(col: Color) -> StandardMaterial3D:
@@ -375,15 +418,12 @@ func _build_scatter() -> void:
 			var k := rng.randf_range(0.9, 1.5)
 			tufts.append([s, _on_hill(s, side * (route.road_half + rng.randf_range(2.6, 5.5)), rng.randf() * TAU, Vector3(k * 0.8, k, k * 0.8)), _tint(rng)])
 			s += rng.randf_range(1.5, 5.0)
-	var leaf := _flat(Color(0.33, 0.44, 0.20))
-	leaf.vertex_color_use_as_albedo = true
-	var pine := _flat(Color(0.20, 0.34, 0.24))
-	pine.vertex_color_use_as_albedo = true
-	var trunk := _flat(Color(0.34, 0.24, 0.20))
+	var leaf := _sway(Color(0.33, 0.44, 0.20), 6.0, 0.8)
+	var pine := _sway(Color(0.20, 0.34, 0.24), 6.0, 0.8)
+	var trunk := _sway(Color(0.34, 0.24, 0.20), 6.0, 0.8)
+	var bush_leaf := _sway(Color(0.33, 0.44, 0.20), 1.3, 0.22)
 	var stone := _flat(Color(0.52, 0.48, 0.44))
 	stone.vertex_color_use_as_albedo = true
-	var straw := _flat(Color(0.74, 0.66, 0.26))
-	straw.vertex_color_use_as_albedo = true
 
 	var crown := _kit_begin()
 	for b in [[Vector3(0, 5.0, 0), 2.6], [Vector3(1.7, 4.0, 0.5), 1.8], [Vector3(-1.4, 4.2, -0.9), 1.9]]:
@@ -398,21 +438,93 @@ func _build_scatter() -> void:
 		_blob(bush, b[0], b[1])
 	var rock := _kit_begin()
 	_blob(rock, Vector3(0, 0.25, 0), 0.8)
-	var tuft := _kit_begin()
-	for i in 5:
-		var a := TAU * i / 5.0
-		var out := Vector3(cos(a), 0, sin(a))
-		var across := Vector3(-out.z, 0, out.x) * 0.07
-		_st_tri(tuft, out * 0.08 - across, out * 0.08 + across, out * 0.32 + Vector3(0, 0.55, 0), Vector3.UP)
 	for it in trees[0] + trees[1] + rocks + bushes: # footprints for tests/plains_test.gd
 		var o: Vector3 = (it[1] as Transform3D).origin
 		_record_prop("scatter", "s%.0f" % it[0], o.x, o.z, Vector2.RIGHT, Vector2.DOWN, 0.5, 0.5, o.y, o.y + 2.0)
 	_chunked_multimesh(_kit_commit(crown, leaf), trees[0], "TreeCrowns", true)
 	_chunked_multimesh(_kit_commit(cones, pine), trees[1], "Pines", true)
-	_chunked_multimesh(_kit_commit(bole, trunk), trees[0] + trees[1], "Trunks")
-	_chunked_multimesh(_kit_commit(bush, leaf), bushes, "Bushes", true, 350.0)
+	_chunked_multimesh(_kit_commit(bole, trunk), trees[0] + trees[1], "Trunks", true) # tinted too: the shader reads the instance colour
+	_chunked_multimesh(_kit_commit(bush, bush_leaf), bushes, "Bushes", true, 350.0)
 	_chunked_multimesh(_kit_commit(rock, stone), rocks, "Rocks", true, 400.0)
-	_chunked_multimesh(_kit_commit(tuft, straw), tufts, "Tufts", true, 220.0, false)
+	_build_meadow(tufts)
+
+
+## Grass from the shoulder to the field behind the fence: round patches of thin blades, low by the road.
+## The field is cut into 18 m pieces that exist once per level of GRASS_LODS, so only the grass near the car
+## has all its blades. `tufts` are loose, slightly taller bunches.
+func _build_meadow(tufts: Array) -> void:
+	const PATCH := 1.7 # radius
+	const SPACING := 2.2
+	const STRETCH := 8 # rows of patches along one piece
+	const LANES := 8 # and across it; two pieces reach 12 m past the fence
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 77
+	var mat := ShaderMaterial.new()
+	_grass_mat = mat
+	mat.shader = load("res://shaders/plains_grass.gdshader")
+	mat.set_shader_parameter("noise_tex", _noise_tex)
+	mat.set_shader_parameter("keep", Vector2(GRASS_LODS[1][0], GRASS_LODS[2][0]) / GRASS_LODS[0][0])
+	var meshes := []
+	for lod in GRASS_LODS:
+		meshes.append(_grass_mesh(lod[0], GRASS_LODS[0][0], PATCH, 0.62, lod[1], mat))
+	var rows := int((route.L - 6.0) / SPACING)
+	for first in range(0, rows, STRETCH):
+		for band: float in [1.0, -1.0, 2.0, -2.0]: # sign: side of the road, 2 = the outer half
+			var side := signf(band)
+			var near := PATCH + 0.7 + (absf(band) - 1.0) * LANES * SPACING
+			var c := route.point_at(3.0 + (first + STRETCH * 0.5) * SPACING, side * (route.road_half + near + LANES * SPACING * 0.5), GROUND_Y)
+			var buf := PackedFloat32Array()
+			for row in range(first, mini(first + STRETCH, rows)):
+				var fr := route.frame_at(3.0 + row * SPACING, 0.0)
+				for lane in LANES:
+					var at: float = near + lane * SPACING + rng.randf_range(0.0, 0.7)
+					var out: float = side * (route.road_half + at)
+					var tall := lerpf(0.6, 1.0, smoothstep(2.0, 9.0, at)) * rng.randf_range(0.9, 1.1)
+					var yaw := rng.randf() * TAU
+					# one MultiMesh transform: three rows of basis and origin
+					buf.append_array([cos(yaw), 0.0, sin(yaw), fr.x + fr.nx * out - c.x,
+						0.0, tall, 0.0, 0.0,
+						-sin(yaw), 0.0, cos(yaw), fr.z + fr.nz * out - c.z])
+			var from := 0.0
+			for i in GRASS_LODS.size():
+				var mmi := _multimesh(meshes[i], buf.size() / 12)
+				mmi.name = "Meadow_%d_%d_%d" % [first, int(band), i]
+				mmi.multimesh.buffer = buf
+				mmi.position = c
+				mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				mmi.visibility_range_begin = from
+				mmi.visibility_range_end = GRASS_LODS[i][2]
+				from = GRASS_LODS[i][2]
+	_chunked_multimesh(_grass_mesh(30, 420, 0.3, 0.6, false, mat), tufts, "Tufts", false, 320.0, false)
+
+
+## The first `blades` of a patch of `of` upright blades, see plains_grass.gdshader for the UVs.
+func _grass_mesh(blades: int, of: int, radius: float, height: float, curved: bool, mat: Material) -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5 # every level starts with the same blades
+	var st := _kit_begin()
+	for i in blades:
+		var root := Vector2.from_angle(rng.randf() * TAU) * radius * sqrt(rng.randf())
+		var h := height * rng.randf_range(0.6, 1.0)
+		var tris := [1.0, -1.0, 0.0] # side * (1 - t) of every corner
+		if curved:
+			tris = [1.0, -1.0, 0.5, -1.0, -0.5, 0.5, 0.5, -0.5, 0.0]
+		for u: float in tris:
+			st.set_normal(Vector3.UP)
+			st.set_uv(root)
+			st.set_uv2(Vector2(u, float(i) / of))
+			st.add_vertex(Vector3(root.x, h * (1.0 - absf(u)), root.y))
+	return _kit_commit(st, mat)
+
+
+## Material for a plant that moves in the wind, see wind_sway.gdshader.
+func _sway(col: Color, bend_height: float, bend: float) -> ShaderMaterial:
+	var m := ShaderMaterial.new()
+	m.shader = load("res://shaders/wind_sway.gdshader")
+	m.set_shader_parameter("color", col)
+	m.set_shader_parameter("bend_height", bend_height)
+	m.set_shader_parameter("bend", bend)
+	return m
 
 
 func _tint(rng: RandomNumberGenerator) -> Color:
