@@ -2,7 +2,7 @@ extends Node3D
 ## AI rivals — road-coordinate racers ported from src/30_game.js (AI_DEFS, aiPlan/aiThink/AI_V/
 ## aiClearSpeed/updateAI): 7 rivals in the same roadster with the player's motor, 6-speed gearbox,
 ## nitro, slipstream and momentum/knock dynamics. The player starts P1 on the grid; rivals fill the
-## 7 slots behind (gridSlot(7 - i)). Rivals render with car.glb in their own livery + simple wheels.
+## 7 slots behind (gridSlot(7 - i)). Rivals render with the player's race car in their own colour.
 
 signal player_hit(world_pos: Vector3, power: float, dir: Vector3)
 signal net_bump(racer, dvx: float, dvz: float) # player hit an online ghost: tell its owner
@@ -262,7 +262,7 @@ func _make_racer_visual(r: Racer) -> Node3D:
 	r.body = body
 	var holder := Node3D.new()
 	holder.position = Vector3(0.0, -0.42, 0.0)
-	holder.rotation.y = PI * 0.5 # car.glb +X forward -> Godot -Z forward
+	holder.rotation.y = PI * 0.5 # model: +X forward -> Godot -Z forward
 	body.add_child(holder)
 	var mi := MeshInstance3D.new()
 	mi.mesh = RaceCar.mesh(RaceCar.BODY)
@@ -282,7 +282,7 @@ func _make_racer_visual(r: Racer) -> Node3D:
 		# visual root sits at road level; wheel pivots are children of root
 		pivot.position = Vector3(side * TRACK, WHEEL_R, -FRONT_Z if front else -REAR_Z)
 		root.add_child(pivot)
-		r.wheels.append({"pivot": pivot, "spin": RaceCar.add_wheel(pivot, side), "front": front})
+		r.wheels.append({"pivot": pivot, "spin": RaceCar.add_wheel(pivot, side, 1.0 if front else RaceCar.WIDE_REAR), "front": front})
 	RaceCar.add_headlight_glow(root)
 	# contact shadow on the road
 	var sh := MeshInstance3D.new()

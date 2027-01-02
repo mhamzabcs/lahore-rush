@@ -318,7 +318,7 @@ godot/
 ├── shaders/             facade / sign / glow_quad / wet_asphalt (road mirror shader; lamp shafts shader inline in city_world)
 ├── assets/
 │   ├── data/maps.json   exported from ../src/05_maps.js by tools/export_map.mjs (+ checkpoints, finishS, L, N)
-│   ├── models/          car.glb + traffic hatch/rickshaw/truck/bus.glb (copied from ../assets)
+│   ├── models/          race car and wheel, trees, people, traffic (see assets/README.md)
 │   └── audio/           engine/*.mp3 (V8 loops), voice/*.mp3 (3-2-1-GO), sfx/infantry_dying.mp3 (scream)
 ├── tests/
 │   ├── smoke_test.gd    input map, main scene boots, 120 Hz, route + traffic + 8 gantries + landmarks/furniture/wet rig
@@ -388,7 +388,7 @@ godot/
   every hit/scrape, debris chunks above ~4.5 power, smoke puffs on hard landings/big hits, plus a
   continuous rear-tyre drift smoke emitter. Collisions and hard kerb scrapes crumple the player's
   car shell: vertices within 0.62 m of the impact point are pushed inward (up to 0.13 m) on the
-  player's own duplicated `car.glb` mesh; `reset_on_route` restores the clean shell.
+  player's own duplicated `race_car.glb` mesh; `reset_on_route` restores the clean shell.
 - **Audio** (`audio.gd`): buses `Master` (compressor threshold −14 dB, ratio 4.5) ← `Engine`,
   `SFX` (light reverb), `Ambience`. The 5 recorded V8 loops (idle/low/mid/high/top at 715–6475 rpm)
   cross-fade by `log(rpm/neighbour)` weights exactly like the web `updateV8`; a second silent bank
@@ -422,7 +422,7 @@ godot/
 - **Reuse from the web build**: GLB models, MP3 clips, map data, tuning numbers (`CFG` in
   `../src/27_rapier_car.js`, `AI_DEFS`, `GRADE_PRESETS`). Don't port rendering/audio/DOM code.
 - Frame: local **-Z = forward**, +Y up, +X right; car origin = centre of mass, `REST_H` above road.
-  Model (`car.glb`) is +X forward, so the shell rotates `PI/2` about Y.
+  Model (`race_car.glb`) is +X forward, so the shell rotates `PI/2` about Y.
 
 ## Controls (input actions)
 

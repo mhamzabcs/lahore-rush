@@ -129,10 +129,10 @@ The player's car is a real Rapier rigid body; traffic, AI rivals and pedestrians
 - **Surround voices**: the 4 nearest traffic/AI vehicles are mixed live (your V8 for rivals, on their own revs and throttle, two-stroke putter for rickshaws, diesel growl for cars/trucks/buses) with distance falloff and stereo panning; distant two-tone truck horns colour the night air.
 - **SFX (layered, not blips)**: stereo noise whooshes for hopping over a vehicle (panned to its side; the close-call whoosh and checkpoint chime are commented out), multi-layer crashes (sub thump + falling-noise crunch + metallic clang partials + glass debris), thud/noise landings, gear-shift clutch tick + drivetrain thunk/clack/surge, whoosh-note overtakes, a synth-brass chord swell with arpeggio + bell for the finish, and the recorded female voice for the 3-2-1 countdown and GO!.
 
-## Roadster hero model (v3, `tools/build_car.py` + `src/25_roadster.js`)
+## Roadster hero model (`assets/car.glb` + `src/25_roadster.js`)
 
 - Low-poly wedge supercar modelled in Blender by a script: raked screen, framed windows, engine louvres, bonnet vents, side intakes, shut lines, wing, diffuser and cut wheel arches. The shell is lofted smoothly between hand-placed stations with rounded edges, plus arch lips, lamp clusters, hollow exhausts, grille and shut lines. About 5,500 triangles, 82 KB, one mesh with six materials (`paint`, `glass`, `dark`, `chrome`, `ledF`, `ledR`); the game swaps in its own materials, so every racer shares the geometry in its own colour.
-- To change the shape, edit `tools/build_car.py`, then run `/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup -P tools/build_car.py` and `node build.mjs`. Add `-- some_folder` to the Blender command for preview renders. The script stops if the shell outgrows the collision box or paint covers a wheel arch. Blender is only needed for this, not to play or build.
+- `assets/car.glb` is finished and has no script in the tree any more. It was made by `tools/build_countach.py -- --game`, which is in git: `git show f3be1d6:tools/build_countach.py`. The Godot version has its own car, `tools/build_race_car.py`.
 - Wheels are built in code because they spin and steer: tyres 0.62 m in diameter and 0.20 m wide, 5-spoke rims with brake discs.
 - PBR `MeshStandardMaterial` paint / glass / rims with the night-street environment map (paint carries the procedural wear + scratch shader above); **HDR LED light bars** that bloom, headlight throw on the road, nose halos, red tail wash and twin exhaust afterburner jets (`G.plume` / `G.plumeCore`, `setFlames`: blue-white core + cyan plume on the player, warm amber on rivals, with nozzle glow and cyan/amber road spill), plus the slipstream wind ribbons (`makeSlipstreamFx`). No underglow pads — the body is lit by self-lit materials, the night-sky env map and neon fill lights.
 - **Visible wheel rotation**: tyres carry a canvas tread texture (40 raised lugs + grooves), sidewall lettering blocks and an amber marker ring; rims are 5-spoke with a brake disc and a fixed amber brake caliper on the steering pivot, so spinning wheels read clearly even at night. Front wheels steer; spokes, tyres and discs spin with speed.
@@ -194,7 +194,7 @@ jakarta-rush/  (repo folder name kept)
 ├── assets/voice/*.mp3  ← excited female race-start voice (three/two/one/go), inlined as VOICE_MP3
 ├── tools/build_engine.py ← cuts assets/engine out of the CC0 recordings
 ├── tools/build_voice.py  ← renders + slices assets/voice with Chatterbox TTS / edge-tts + ffmpeg
-├── tools/build_car.py  ← Blender script that generates assets/car.glb
+├── tools/build_race_car.py ← Blender script that generates the Godot version's race car and wheel
 ├── tools/build_cart.py ← Blender script that generates assets/cart.glb
 ├── tools/build_traffic.py ← Blender script that generates the four traffic models
 ├── tools/build_street.py ← Blender script that generates assets/street.glb

@@ -5,6 +5,7 @@ extends RefCounted
 const BODY := "res://assets/models/race_car.glb"
 const WHEEL := "res://assets/models/race_wheel.glb"
 const TEX := "res://assets/textures/car/"
+const WIDE_REAR := 1.25 # rear tyres against the front ones
 const DARK := Color(0.072, 0.072, 0.080)
 
 const JET_POOL := Color(0.16, 0.34, 0.62) # blue light on the road under the jump thrusters
@@ -83,6 +84,7 @@ static func paint(base: Color, metal: float, rough: float, coat: float, coat_rou
 static func body_mats(color: Color, number: int, damage: float) -> Dictionary:
 	var dark := paint(DARK, 0.0, 0.62, 0.25, 0.28, number, false, damage)
 	dark.set_shader_parameter("flake_strength", 0.0)
+	dark.set_shader_parameter("livery_color", Color(1.0, 0.97, 0.88)) # digits on the plate
 	dark.set_shader_parameter("clean_scratch", 0.32)
 	dark.set_shader_parameter("bead_strength", 0.30)
 	dark.set_shader_parameter("neon_rim_gain", 0.0)
@@ -93,11 +95,11 @@ static func body_mats(color: Color, number: int, damage: float) -> Dictionary:
 	if _glass == null:
 		_glass = std(Color(0.010, 0.013, 0.018), 0.55, 0.04)
 		_glass.metallic_specular = 0.9
-	var body := paint(color, 0.42, 0.30, 1.0, 0.08, number, true, damage)
-	if color.get_luminance() > 0.45: # white stripe and number would vanish on light paint
-		body.set_shader_parameter("livery_color", Color(0.05, 0.05, 0.06))
+	var body := paint(color, 0.0, 0.62, 0.0, 0.5, number, false, damage) # matte, one colour; the number is on the plate
+	body.set_shader_parameter("flake_strength", 0.0)
+	body.set_shader_parameter("rear_number_on", 0.0)
+	body.set_shader_parameter("gain", 1.0 if clean else 0.6)
 	if clean:
-		body.set_shader_parameter("metallic", 0.0)
 		for m: ShaderMaterial in [body, dark, chrome]:
 			for k in ["clean_scratch", "scratch_normal_strength", "grime_strength", "bead_strength", "flake_strength"]:
 				m.set_shader_parameter(k, 0.0)
@@ -111,12 +113,14 @@ static func body_mats(color: Color, number: int, damage: float) -> Dictionary:
 
 ## Headlight glow of a rival: two forward-facing quads in one mesh, one draw.
 static func add_headlight_glow(parent: Node3D) -> void:
+	if clean: # by day the lamps themselves are enough
+		return
 	if _glow == null:
 		var q := QuadMesh.new()
-		q.size = Vector2(0.60, 0.46)
+		q.size = Vector2(0.60, 0.40)
 		var st := SurfaceTool.new()
 		for sx in [-0.72, 0.72]:
-			st.append_from(q, 0, Transform3D(Basis(Vector3.UP, PI), Vector3(sx, 0.63, -1.98)))
+			st.append_from(q, 0, Transform3D(Basis(Vector3.UP, PI), Vector3(sx, 0.40, -2.16)))
 		_glow = st.commit()
 		var m := StandardMaterial3D.new()
 		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -131,10 +135,10 @@ static func add_headlight_glow(parent: Node3D) -> void:
 	parent.add_child(mi)
 
 
-## One wheel for a pivot at the axle; side +1 right, -1 left. Returns the node to spin about X.
-static func add_wheel(pivot: Node3D, side: float) -> Node3D:
+## One wheel for a pivot at the axle; side +1 right, -1 left; `wide` grows it inwards. Returns the node to spin about X.
+static func add_wheel(pivot: Node3D, side: float, wide := 1.0) -> Node3D:
 	if _wheel_mats.is_empty():
-		var rim := std(Color(0.70, 0.72, 0.76), 0.9, 0.26)
+		var rim := std(Color(0.84, 0.60, 0.25), 0.35, 0.42) # satin gold
 		rim.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_wheel_mats = {
 			"tyre": std(Color(0.030, 0.031, 0.034), 0.0, 0.78), "rim": rim,
@@ -147,6 +151,8 @@ static func add_wheel(pivot: Node3D, side: float) -> Node3D:
 	mi.mesh = mesh(WHEEL)
 	dress(mi, _wheel_mats)
 	mi.rotation.y = 0.0 if side > 0.0 else PI
+	mi.scale.x = wide
+	mi.position.x = -side * 0.115 * (wide - 1.0) # half the width of the tyre
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	spin.add_child(mi)
 	return spin
@@ -175,7 +181,7 @@ static func add_flames(parent: Node3D) -> Node3D:
 	mat.shader = load("res://shaders/nitro_flame.gdshader")
 	var quad := QuadMesh.new()
 	quad.material = mat
-	for sx in [-0.475, -0.365, 0.365, 0.475]: # pipe positions from add_trim() in tools/build_race_car.py
+	for sx in [-0.475, -0.365, 0.365, 0.475]: # pipe positions from round_parts() in tools/build_race_car.py
 		var mi := MeshInstance3D.new()
 		mi.mesh = quad
 		mi.custom_aabb = AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 1.4)) # the shader places the quad

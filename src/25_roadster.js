@@ -1,5 +1,5 @@
 /* =========================================================
-   ROADSTER (hero model, v3): low-poly wedge supercar modelled in Blender (tools/build_car.py → assets/car.glb),
+   ROADSTER (hero model, v3): low-poly wedge supercar modelled in Blender (assets/car.glb),
    with the game's own lathe tyres, 5-spoke rims + brake discs, HDR lamps and a warm headlight throw
    ========================================================= */
 const CAR_PROFILES = {

@@ -104,7 +104,7 @@ signal landed(impact: float)
 signal scraped(speed: float)
 
 const RaceCar := preload("res://scripts/race_car.gd")
-const CAR_COLOR_PAINT := Color(0.62, 0.025, 0.035)
+const CAR_COLOR_PAINT := Color(0.72, 0.065, 0.055)
 const DAMAGE_PER_HIT := 0.032 # dent(): uniform damage added per m/s of closing speed
 const HUD_CYAN := Color("5fe3f0")
 
@@ -816,7 +816,6 @@ func _build_shell() -> Node3D:
 func set_livery(color := CAR_COLOR_PAINT, number := 27) -> void:
 	var paint: ShaderMaterial = _paint_mats[0]
 	paint.set_shader_parameter("base_color", color)
-	paint.set_shader_parameter("livery_color", Color(0.05, 0.05, 0.06) if color.get_luminance() > 0.45 else null) # as in RaceCar.body_mats
 	for m in _paint_mats:
 		m.set_shader_parameter("number", number)
 
@@ -836,7 +835,7 @@ func _apply_damage_uniform() -> void:
 
 
 func _build_wheels() -> void:
-	var caliper_mat := _std_mat(Color(0.72, 0.42, 0.05), 0.45, 0.4)
+	var caliper_mat := _std_mat(Color(0.45, 0.07, 0.06), 0.0, 0.5)
 	for i in WHEEL_COUNT:
 		var w: Dictionary = WHEELS[i]
 		var side := 1.0 if w.x > 0.0 else -1.0
@@ -845,7 +844,7 @@ func _build_wheels() -> void:
 		pivot.position = Vector3(w.x, WHEEL_R, w.z)
 		_visual.add_child(pivot)
 		_wheel_pivots.append(pivot)
-		_wheel_spins.append(RaceCar.add_wheel(pivot, side))
+		_wheel_spins.append(RaceCar.add_wheel(pivot, side, 1.0 if w.front else RaceCar.WIDE_REAR))
 		# brake caliper: fixed to the pivot, seen through the spokes
 		var cal_mesh := BoxMesh.new()
 		cal_mesh.size = Vector3(0.045, 0.10, 0.12)
@@ -863,7 +862,7 @@ func _build_lights() -> void:
 
 	# headlight halos at the nose fenders: fixed quads facing forward, so they read from the front
 	# (oncoming/rivals) and are back-face culled from the chase camera like the web build's halos
-	for sx in [-0.72, 0.72]:
+	for sx in [] if RaceCar.clean else [-0.72, 0.72]: # by day the lamps themselves are enough
 		var halo_mat := StandardMaterial3D.new()
 		halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -875,7 +874,7 @@ func _build_lights() -> void:
 		qm.material = halo_mat
 		var halo := MeshInstance3D.new()
 		halo.mesh = qm
-		halo.position = Vector3(sx, 0.648, -1.97)
+		halo.position = Vector3(sx, 0.40, -2.16)
 		halo.rotation.y = PI # QuadMesh faces +Z; flip to face forward (-Z)
 		_visual.add_child(halo)
 

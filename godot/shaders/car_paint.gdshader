@@ -17,6 +17,7 @@ uniform float roughness : hint_range(0.0, 1.0) = 0.30;
 uniform float clearcoat : hint_range(0.0, 1.0) = 1.0;
 uniform float clearcoat_roughness : hint_range(0.0, 1.0) = 0.08;
 
+uniform float gain = 1.0; // darker paint under the night maps' strong lights
 uniform float damage : hint_range(0.0, 1.0) = 0.0;
 
 uniform float scratch_scale = 0.85;
@@ -296,6 +297,11 @@ void fragment() {
 	float rim_w = abs(neon_rim_side) * fres * side_w * neon_rim_strength * neon_rim_gain;
 	EMISSION = neon_rim_color * rim_w * 0.08;
 
+	// baked shade in gaps and openings, tinted instead of grey so the paint stays lively
+	float open = clamp(COLOR.r * 1.25, 0.0, 1.0);
+	albedo *= mix(vec3(0.30, 0.24, 0.34), vec3(1.0), open) * gain;
+	cc *= open;
+	SPECULAR = 0.5 * open * open; // no sky shine inside the openings
 	ALBEDO = clamp(albedo, vec3(0.0), vec3(1.0));
 	METALLIC = clamp(metal, 0.0, 1.0);
 	ROUGHNESS = clamp(rough, 0.04, 1.0);
