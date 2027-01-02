@@ -77,6 +77,8 @@ Captures go to `godot/captures/` (git-ignored).
   moves with the bushes and trees in one shared wind (`shaders/plains.gdshaderinc`).
   The golden-hour sky, its clouds and the mountains are all drawn by `shaders/day_sky.gdshader`. A farm
   stands behind the fence every 600 m or so (`_build_farms`), with a gap in the trees in front of it.
+  Trees and bushes are Blender models (`../tools/build_plains_trees.py`), painted in three flat tones like
+  the clouds by `shaders/plains_tree.gdshader`; their colours are in `_build_scatter`.
 
 A new map needs an entry in the exporter and its id in `Route.IDS`.
 

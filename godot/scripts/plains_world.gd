@@ -584,24 +584,9 @@ func _build_scatter() -> void:
 			var k := rng.randf_range(0.9, 1.5)
 			tufts.append([s, _on_hill(s, side * (route.road_half + rng.randf_range(2.6, 5.5)), rng.randf() * TAU, Vector3(k * 0.8, k, k * 0.8)), _tint(rng)])
 			s += rng.randf_range(1.5, 5.0)
-	var leaf := _sway(Color(0.33, 0.44, 0.20), 6.0, 0.8)
-	var pine := _sway(Color(0.20, 0.34, 0.24), 6.0, 0.8)
-	var trunk := _sway(Color(0.34, 0.24, 0.20), 6.0, 0.8)
-	var bush_leaf := _sway(Color(0.33, 0.44, 0.20), 1.3, 0.22)
 	var stone := _flat(Color(0.52, 0.48, 0.44))
 	stone.vertex_color_use_as_albedo = true
 
-	var crown := _kit_begin()
-	for b in [[Vector3(0, 5.0, 0), 2.6], [Vector3(1.7, 4.0, 0.5), 1.8], [Vector3(-1.4, 4.2, -0.9), 1.9]]:
-		_blob(crown, b[0], b[1])
-	var bole := _kit_begin()
-	_st_cylinder_y(bole, Vector3.ZERO, 0.32, 0.2, 4.0, 6)
-	var cones := _kit_begin()
-	for c in [[1.4, 2.3, 3.6], [3.3, 1.8, 3.2], [5.1, 1.25, 3.0]]:
-		_st_cylinder_y(cones, Vector3(0, c[0], 0), c[1], 0.02, c[2], 8)
-	var bush := _kit_begin()
-	for b in [[Vector3(0, 0.55, 0), 0.8], [Vector3(0.7, 0.4, 0.2), 0.6], [Vector3(-0.6, 0.35, -0.3), 0.55]]:
-		_blob(bush, b[0], b[1])
 	var rock := _kit_begin()
 	_blob(rock, Vector3(0, 0.25, 0), 0.8)
 	var off_farms := func(it: Array) -> bool:
@@ -613,10 +598,17 @@ func _build_scatter() -> void:
 	for it in trees[0] + trees[1] + rocks + bushes: # footprints for tests/plains_test.gd
 		var o: Vector3 = (it[1] as Transform3D).origin
 		_record_prop("scatter", "s%.0f" % it[0], o.x, o.z, Vector2.RIGHT, Vector2.DOWN, 0.5, 0.5, o.y, o.y + 2.0)
-	_chunked_multimesh(_kit_commit(crown, leaf), trees[0], "TreeCrowns", true)
-	_chunked_multimesh(_kit_commit(cones, pine), trees[1], "Pines", true)
-	_chunked_multimesh(_kit_commit(bole, trunk), trees[0] + trees[1], "Trunks", true) # tinted too: the shader reads the instance colour
-	_chunked_multimesh(_kit_commit(bush, bush_leaf), bushes, "Bushes", true, 350.0)
+	# broad trees in four kinds, mixed along the road; a few have turned amber
+	var kinds := {"oak": [], "elm": [], "amber": [], "poplar": []}
+	for i in trees[0].size():
+		kinds[["oak", "elm", "oak", "poplar", "elm", "oak", "amber", "elm", "poplar", "oak", "amber"][i * 7 % 11]].append(trees[0][i])
+	var green := [Color(0.72, 0.70, 0.33), Color(0.46, 0.53, 0.28), Color(0.28, 0.36, 0.31)]
+	_plant("oak", kinds.oak, green)
+	_plant("elm", kinds.elm, [Color(0.78, 0.72, 0.36), Color(0.54, 0.55, 0.29), Color(0.33, 0.38, 0.31)])
+	_plant("elm", kinds.amber, [Color(0.98, 0.72, 0.36), Color(0.83, 0.49, 0.27), Color(0.52, 0.32, 0.33)])
+	_plant("poplar", kinds.poplar, [Color(0.74, 0.73, 0.38), Color(0.47, 0.56, 0.32), Color(0.27, 0.38, 0.33)])
+	_plant("pine", trees[1], [Color(0.50, 0.60, 0.37), Color(0.28, 0.44, 0.33), Color(0.19, 0.29, 0.32)])
+	_plant("bush", bushes, [Color(0.66, 0.60, 0.30), Color(0.47, 0.48, 0.26), Color(0.31, 0.34, 0.27)], 1.3, 0.22, 350.0)
 	_chunked_multimesh(_kit_commit(rock, stone), rocks, "Rocks", true, 400.0)
 	_build_meadow(tufts)
 
@@ -689,14 +681,22 @@ func _grass_mesh(blades: int, of: int, radius: float, height: float, curved: boo
 	return _kit_commit(st, mat)
 
 
-## Material for a plant that moves in the wind, see wind_sway.gdshader.
-func _sway(col: Color, bend_height: float, bend: float) -> ShaderMaterial:
+## Trees or bushes of one model from tools/build_plains_trees.py. tones: sunlit, middle, shaded.
+func _plant(model: String, items: Array, tones: Array, bend_height := 6.0, bend := 0.8, vis_range_end := 0.0) -> void:
 	var m := ShaderMaterial.new()
-	m.shader = load("res://shaders/wind_sway.gdshader")
-	m.set_shader_parameter("color", col)
+	m.shader = load("res://shaders/plains_tree.gdshader")
+	m.set_shader_parameter("noise_tex", _noise_tex)
+	m.set_shader_parameter("leaf_lit", tones[0])
+	m.set_shader_parameter("leaf_color", tones[1])
+	m.set_shader_parameter("leaf_shade", tones[2])
+	m.set_shader_parameter("light_dir", Basis.from_euler(SUN_ANGLES * (PI / 180.0)).z)
+	m.set_shader_parameter("disc_dir", Basis.from_euler(DISC_ANGLES * (PI / 180.0)).z)
 	m.set_shader_parameter("bend_height", bend_height)
 	m.set_shader_parameter("bend", bend)
-	return m
+	var mesh := _tree_load_mesh(model).duplicate() as Mesh # two kinds can share a model
+	mesh.surface_set_material(0, m)
+	# white instance colour: the browser renderer takes an unset one as black and loses the vertex colours
+	_chunked_multimesh(mesh, items.map(func(it): return [it[0], it[1], Color.WHITE, it[2]]), model.capitalize(), true, vis_range_end, true, true)
 
 
 func _tint(rng: RandomNumberGenerator) -> Color:
